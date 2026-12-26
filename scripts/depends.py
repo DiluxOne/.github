@@ -10,7 +10,11 @@ with no pull request of its own, is done when its parts are. A blocker of
 the engine's own repository (org.CENTRAL) that merged a released type
 (next-version.py's BUMP_OF_TYPE, or a `!`) is done for another repository
 only once the newest published release carries its merge commit; inside the
-engine's repository the merge is enough. A blocker closed as not planned,
+engine's repository the merge is enough. So is a part of a split (#1370:
+split.part_of its body) in another repository of the organisation, merged
+with a released type too: done for the part it blocks once the newest published vX.Y.Z
+release of its repository carries its merge commit; a repository that never
+published one, and a part in the same repository, wait for the merge alone. A blocker closed as not planned,
 or reverted (reopened, or its merged pull request reverted by a merged
 `revert:` one) holds the issue, which asks whoever decides there, once: go
 on without it, or drop it.
@@ -215,7 +219,9 @@ def judge(b, home, central=None):
     issue of HOME: ("done", ""), ("wait", why) or ("ask", why). Pure.
 
     B: {ref, state, state_reason, unreadable, reverted, released (None when
-    no release is needed), prs: [{merged, labels, title}], parts: [B]}."""
+    no release is needed), part (#1370: a split's part in another
+    repository that publishes releases, whose merge waits for one), prs:
+    [{merged, labels, title}], parts: [B]}."""
     central = central or org.CENTRAL
     if b.get("unreadable"):
         return "wait", "unreadable"
@@ -238,6 +244,9 @@ def judge(b, home, central=None):
     if got and got[0].lower() == central.lower() and (home or "").lower() != central.lower():
         if any(p.get("merged") and released_type(p.get("title")) for p in prs) and not b.get("released"):
             return "wait", "release"
+    if b.get("part") and (home or "").lower() != str((got or ("",))[0]).lower() \
+            and any(p.get("merged") and released_type(p.get("title")) for p in prs) and not b.get("released"):
+        return "wait", "release"
     return "done", ""
 
 
@@ -264,7 +273,7 @@ def changed(sealed, live):
 WHY = {
     "open": "still open: it starts on its own once {n} closes as completed",
     "pull request": "closed, but the autopilot's pull request for it is not merged: it starts once that one merges",
-    "release": "merged, but no published release of the engine carries it yet: it starts once that release is out",
+    "release": "merged, but no published release of its repository carries it yet: it starts once that release is out",
     "unreadable": "could not be read: it waits, and the sweep reads it again",
     "milestone": "still open on its milestone: it starts on its own once {n} closes",
     "not planned": "closed as not planned: whoever decides here says whether it goes on without it or is dropped",
@@ -457,6 +466,9 @@ class Reader:
                 return self.fixture.get(key, {})
             if path not in self.fixture or self.fixture[path] is None:
                 raise RuntimeError(f"HTTP 404 Not Found: {path}")
+            if isinstance(self.fixture[path], str) and self.fixture[path].startswith("HTTP "):
+                # A fixture's failed read other than a 404 (a 5xx, a rate limit).
+                raise RuntimeError(f"{self.fixture[path]}: {path}")
             return self.fixture[path]
         env = dict(os.environ)
         if repo and repo.lower() != self.home.lower() and os.environ.get("DEPS_TOKEN"):
@@ -525,13 +537,32 @@ class Reader:
             items = (self.api(f"search/issues?q={_quote(q)}", repo) or {}).get("items") or []
         return any(re.search(rf"\bReverts #{pr}\b", str(i.get("body") or "")) for i in items)
 
-    def released(self, repo, sha):
-        """Whether the newest published vX.Y.Z release of REPO carries SHA."""
+    def newest(self, repo):
+        """The newest published vX.Y.Z tag of REPO, "" when it published none."""
         rels = self.api(f"repos/{repo}/releases?per_page=100", repo) or []
         tags = [r.get("tag_name") for r in rels if not r.get("draft") and not r.get("prerelease") and VERSION.match(str(r.get("tag_name") or ""))]
-        if not tags or not sha:
+        return max(tags, key=lambda t: tuple(int(x) for x in VERSION.match(t).groups())) if tags else ""
+
+    def publishes(self, repo):
+        """Whether REPO has published a vX.Y.Z release (#1370). Its releases
+        read with a token that cannot (DEPS_TOKEN reads issues and pull
+        requests alone, so a private repository's releases answer 404) count
+        as none: the merge is enough, as before, never a wait forever. Any
+        other failed read (a 5xx, a rate limit, the network) is not known,
+        and raises: the blocker is unreadable, waits, and the sweep reads it
+        again, never a part started before its release."""
+        try:
+            return bool(self.newest(repo))
+        except RuntimeError as err:
+            if "HTTP 404" in str(err):
+                return False
+            raise
+
+    def released(self, repo, sha):
+        """Whether the newest published vX.Y.Z release of REPO carries SHA."""
+        top = self.newest(repo)
+        if not top or not sha:
             return False
-        top = max(tags, key=lambda t: tuple(int(x) for x in VERSION.match(t).groups()))
         status = (self.api(f"repos/{repo}/compare/{top}...{sha}", repo) or {}).get("status")
         return status in ("behind", "identical")
 
@@ -557,6 +588,14 @@ class Reader:
             central = org.CENTRAL
             if repo.lower() == central.lower() and self.home.lower() != central.lower() \
                     and any(released_type(p.get("title")) for p in merged):
+                b["released"] = all(self.released(repo, p.get("sha")) for p in merged if released_type(p.get("title")))
+            elif repo.lower() != self.home.lower() and any(released_type(p.get("title")) for p in merged) \
+                    and split_part_of(issue.get("body")) and self.publishes(repo):
+                # #1370: a part of another repository that publishes
+                # releases, merged with a type a release carries: done once
+                # its release carries the merge. Any other type never
+                # brings a release, and its merge is enough.
+                b["part"] = True
                 b["released"] = all(self.released(repo, p.get("sha")) for p in merged if released_type(p.get("title")))
         except (RuntimeError, ValueError, KeyError) as err:
             return {"ref": r, "private": b.get("private"), "unreadable": str(err)[:200]}
@@ -633,6 +672,11 @@ def repo_of(d, default):
     u = str(d.get("repository_url") or "")
     m = re.search(r"/repos/([^/]+/[^/]+)$", u)
     return m.group(1) if m else default
+
+
+def split_part_of(body):
+    """The parent a part's BODY names (split.part_of), "" when it is no part's."""
+    return _load("split_depends", "split.py").part_of(body)
 
 
 def receipts():
@@ -713,6 +757,11 @@ def self_test():
            (judge(feat, h, "o/.github"), judge({**feat, "released": True}, h, "o/.github"), judge(feat, "o/.github", "o/.github"),
             judge({**feat, "prs": [{"merged": True, "title": "docs: x"}]}, h, "o/.github")),
            (("wait", "release"), ("done", ""), ("done", ""), ("done", "")))
+    part = {"ref": "o/x#4", "state": "closed", "state_reason": "completed", "part": True, "prs": [{"merged": True, "title": "fix: a"}]}
+    check_("#1370 a part of another repository waits for its release, not at home, nor of a type no release carries",
+           (judge(part, h), judge({**part, "released": True}, h), judge(part, "o/x"), judge({**part, "part": False}, h),
+            judge({**part, "prs": [{"merged": True, "title": "docs: a"}]}, h)),
+           (("wait", "release"), ("done", ""), ("done", ""), ("done", ""), ("done", "")))
     check_("released types", [released_type(t) for t in ("feat: a", "fix(x): a", "docs!: a", "docs: a", "chore: a")], [True, True, True, False, False])
     check_("a circle named in order", check("o/r#3", ["o/x#4"], {"o/x#4": {"exists": True, "blocked_by": ["o/r#3"]}}, "o"),
            ["a circle: #3 → o/x#4 → #3"])

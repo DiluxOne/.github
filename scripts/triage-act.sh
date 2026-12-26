@@ -32,35 +32,14 @@
 # category says so on the board and stops; `unrun <why>` says it for the
 # workflow's own fallbacks (over the cap, a classifier that failed).
 #
-# A maintainer's own Bug (C2, #564) is not an outside reporter's report:
-# `own-bug` runs before the triage, and when the issue's Type is Bug and its
-# author's role on the repository is maintain or admin, nothing classifies
-# it, no reproduction's state goes on its board, and no reproduction starts
-# (the autopilot's test-first still writes its failing test). Complete (G1,
-# scripts/issue-schema.py), and its author one `who-decides` lets add
-# `accepted` (#624, deciders.py may accepted, which the autopilot asks
-# again), it is accepted with its writing, once a Spec it already has
-# passes G3 (#1202 C4, issue-schema.py check --stage spec; one that fails
-# is neither sealed nor accepted: `awaiting-acceptance`, and a reply that
-# says what G3 needs; with no Spec yet, the autopilot writes it): its PRD sealed
-# on the receipts branch in its author's name (receipts.py seal-prd,
-# ACCEPTED_HOW=own-bug, with SEAL_TOKEN, which writes contents), then
-# `accepted`, and the board; the gate (issue-gate.sh) and the autopilot
-# (autopilot.py lane) read that seal as the author's acceptance. An author
-# who-decides does not let accept (or who cannot be told) gets no seal and
-# no `accepted`: `awaiting-acceptance`, and a reply naming who may accept.
-# Incomplete, it gets `incomplete` from the G1 check and waits on its author
-# like any other. It writes own=true|false and accepted=true|false to
-# GITHUB_OUTPUT; a read that fails is no maintainer's: the triage reads it.
-# `own-bug-check` only prints yes or no (issue-accepted.yml's G1 check
-# leaves a complete one to the triage). Environment: AUTHOR, BODY (a file
-# holding the issue's body), NUMBER, GITHUB_REPOSITORY, GH_TOKEN, SEAL_TOKEN,
-# POLICY_REF (optional); DECIDERS_PY stands in for deciders.py in the
-# self-test.
+# A Bug written with the maintain or admin role is triaged as any other
+# (#1508): the triage answers it and its verdict starts the reproduction;
+# nothing accepts it with its writing any more (#564's path, retired). Issues
+# already sealed `own-bug` keep that acceptance (receipts.py, issue-gate.sh,
+# autopilot.py read it); nothing writes a new one, and the G1 check sends
+# such a Bug, complete, to the fit check like any other.
 #
 #   triage-act.sh                 act
-#   triage-act.sh own-bug         a maintainer's own Bug: accept it, or not
-#   triage-act.sh own-bug-check   whether the issue is one (yes|no)
 #   triage-act.sh unrun <why>     the board says the triage could not run
 #   triage-act.sh --test          self-test, with a stand-in for gh
 set -euo pipefail
@@ -94,30 +73,6 @@ next_steps() {
   printf '**What happens next.** This triage reads every new issue first. %s %s' "$NEXT" "$who"
 }
 
-# Whether issue $NUMBER is a maintainer's own Bug (#564): its Type is Bug and
-# AUTHOR's role on the repository is maintain or admin (the REST answer's
-# role_name; its legacy `permission` says write for maintain). Prints yes or
-# no; a read that fails prints no, so the triage reads it as any other.
-own_bug() {
-  local type role
-  [[ "${AUTHOR:-}" =~ ^[A-Za-z0-9-]{1,39}$ ]] || { echo no; return 0; }
-  type=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER" --jq '.type.name // ""' 2>/dev/null) || { echo no; return 0; }
-  [ "$type" = Bug ] || { echo no; return 0; }
-  role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$AUTHOR/permission" --jq '.role_name // .permission' 2>/dev/null) || { echo no; return 0; }
-  case $role in admin | maintain) echo yes;; *) echo no;; esac
-}
-
-# The issue's board, created or updated (receipts.py board): the one bot
-# comment that starts with its marker.
-board_upsert() {
-  local board id
-  board=$(python3 "$(dirname "${BASH_SOURCE[0]}")/receipts.py" board) || return 1
-  # shellcheck disable=SC2016 # jq's env, not the shell's.
-  id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .id' 2>/dev/null | tail -1)
-  if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$board" >/dev/null
-  else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$board" >/dev/null; fi
-}
-
 # The triage's outcome, on the board's state (#803): $1 the `triage` key's
 # JSON. A triage that ran clears the board's wait on a triage that had not
 # (a maintainer's re-run), and no other. A board that cannot be written is
@@ -146,78 +101,6 @@ unrun() {
     '{who: [$who | splits("[[:space:]]+") | select(test("^[A-Za-z0-9-]{1,39}$"))], what: "the triage could not run: re-run its job or triage the issue by hand", url: $url, step: "triage"}') \
     python3 "$(dirname "${BASH_SOURCE[0]}")/receipts.py" waits >/dev/null \
     || echo "::warning::#$NUMBER's board could not say whom it waits on."
-}
-
-own_accept() {
-  local out=${GITHUB_OUTPUT:-/dev/null} here ready reply
-  here=$(dirname "${BASH_SOURCE[0]}")
-  if [ "$(own_bug)" != yes ]; then
-    { echo "own=false"; echo "accepted=false"; } >> "$out"
-    echo "Issue #$NUMBER: not a maintainer's own Bug; the triage reads it."
-    return 0
-  fi
-  echo "own=true" >> "$out"
-  ready=$(python3 "$here/issue-schema.py" check < "$BODY" 2>/dev/null | jq -r '.ok // false' 2>/dev/null || true)
-  if [ "$ready" != true ]; then
-    echo "accepted=false" >> "$out"
-    reply="You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction. It is \`incomplete\` for now: the G1 comment says what is missing. Once it is complete, add \`accepted\` and the autopilot codes it in the organisation's runners, starting from a failing test."
-    gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
-    echo "Issue #$NUMBER: a maintainer's own Bug, incomplete; it waits on its author."
-    return 0
-  fi
-  # Only an author `who-decides` lets add `accepted` (#624): the autopilot
-  # asks the same before it starts, so a seal it would refuse is never
-  # written. Exit 1 (no) or 2 (could not be read) is no; the issue waits on
-  # those who decide, like any other.
-  local decider=${DECIDERS_PY:-$here/deciders.py} may_rc=0 who
-  python3 "$decider" may accepted "$AUTHOR" >/dev/null 2>&1 || may_rc=$?
-  if [ "$may_rc" -ne 0 ]; then
-    echo "accepted=false" >> "$out"
-    who=$(python3 "$decider" who accepted 2>/dev/null) || who="a maintainer who-decides allows"
-    gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
-    gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null 2>&1 || true
-    board_upsert || echo "::warning::#$NUMBER's board could not be written."
-    reply="You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction. The repository's \`who-decides\` setting does not let you accept it yourself, so it is not sealed in your name: it waits for an acceptance, which ${who} may give (the \`accepted\` label); then the autopilot codes it in the organisation's runners, starting from a failing test."
-    gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
-    echo "Issue #$NUMBER: a maintainer's own Bug, but who-decides does not let @$AUTHOR accept it (exit $may_rc); it waits on those who decide."
-    return 0
-  fi
-  # The seal first: the gate and the autopilot read the acceptance from it.
-  # A Spec already written passes G3 before it (#1202 C4, receipts.py
-  # seal-prd: exit 3 and its errors): one that would stop the autopilot at
-  # its draft waits here instead, on its author, with what G3 needs; a Bug
-  # with no Spec yet goes on, and the autopilot writes it. This job has no
-  # checkout of the repository: its kind is none (KIND, when given), and the
-  # threat trigger's organisation entries apply. A check that cannot run
-  # (exit 2) is no G3 verdict: it reads as a seal that failed.
-  local sealed seal_rc=0 errors
-  sealed=$(GH_TOKEN=${SEAL_TOKEN:-${GH_TOKEN:-}} ACCEPTED_BY=$AUTHOR ACCEPTED_HOW=own-bug ISSUE_TYPE=Bug KIND=${KIND:-} python3 "$here/receipts.py" seal-prd 2>/dev/null) || seal_rc=$?
-  if [ "$seal_rc" -eq 3 ]; then
-    errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
-    echo "accepted=false" >> "$out"
-    gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
-    gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null 2>&1 || true
-    reply="You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction. Its Spec does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so it is not sealed nor accepted yet. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` and the autopilot codes it in the organisation's runners, starting from a failing test."
-    gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
-    echo "Issue #$NUMBER: a maintainer's own Bug whose Spec fails G3 ($errors); the seal waits on its author."
-    return 0
-  fi
-  if [ "$seal_rc" -ne 0 ]; then
-    echo "accepted=false" >> "$out"
-    echo "::warning::#$NUMBER's PRD could not be sealed; it waits for its author's \`accepted\`."
-    gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "You wrote this Bug with the maintain or admin role, so it skips the outside reporter's triage and reproduction; its PRD could not be sealed now, so add \`accepted\` yourself to start the autopilot.")" >/dev/null
-    return 0
-  fi
-  gh label create accepted --repo "$GITHUB_REPOSITORY" --color 0E8A16 --description "A maintainer accepted it: the autopilot may start" >/dev/null 2>&1 || true
-  gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label accepted >/dev/null
-  for l in awaiting-acceptance incomplete; do
-    gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true
-  done
-  echo "accepted=true" >> "$out"
-  board_upsert || echo "::warning::#$NUMBER's board could not be written."
-  reply="You wrote this Bug with the maintain or admin role, so it is accepted with its writing: no triage classifies it and no reproduction runs, and its PRD is sealed in your name. The autopilot codes it now in the organisation's runners, starting from a failing test."
-  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$reply")" >/dev/null
-  echo "Issue #$NUMBER: a maintainer's own Bug, accepted and sealed by @$AUTHOR."
 }
 
 act() {
@@ -490,56 +373,6 @@ if [ "${1:-}" = "--test" ]; then
   if grep -q "issue comment 7 .*What happens next" "$log"; then echo "ok   C1 (#801) and the triage goes on: its reply is posted"; else echo "FAIL C1 (#801) a board edited by hand stops the triage:"; cat "$log"; fail=1; fi
   : > "$log"; if ( VERDICT='{"category":"bug_unconfirmed","layer":"cli"}' REPLY=x SUMMARY=s NUMBER=7 GITHUB_REPOSITORY=o/r MAINTAINER=boss MODEL=m act >/dev/null 2>&1; grep -qE -- "--add-label|needs-triage" "$log" ); then echo "FAIL C1 (#801) #803 a bug report gets no label at all"; cat "$log"; fail=1; else echo "ok   C1 (#801) #803 a bug report gets no label at all"; fi
   if ! grep -q "label create bug:unconfirmed" "$log"; then echo "ok   C1 (#801) bug:unconfirmed is no longer created"; else echo "FAIL C1 (#801) bug:unconfirmed is still created"; fail=1; fi
-  # C2 (#564): a maintainer's own Bug is accepted with its writing.
-  prd=$(mktemp); printf '### Problem\n\nIt breaks.\n\n### Scope\n\n- Fix it.\n\n### Out of scope\n\n- Nothing.\n\n### Acceptance criteria\n\n- C1: Given a page, when it loads, then it does not break.\n\n### Criticality\n\nNormal\n' > "$prd"
-  half=$(mktemp); printf '### Problem\n\nIt breaks.\n' > "$half"
-  # who-decides (#624): a stand-in for deciders.py, which logs what it was
-  # asked, and when; MAY_RC is its answer to `may`.
-  decider=$(mktemp)
-  printf '#!/usr/bin/env python3\nimport os, sys\nopen(os.environ["DECIDER_LOG"], "a").write("deciders " + " ".join(sys.argv[1:]) + " " + os.environ.get("NUMBER", "") + "\\n")\nif sys.argv[1] == "who":\n    print("@carol")\nsys.exit(int(os.environ.get("MAY_RC", "0")) if sys.argv[1] == "may" else 0)\n' > "$decider"
-  o() {
-    : > "$log"; seals=$(mktemp -d); outf=$(mktemp)
-    ( export DECIDERS_PY=$decider DECIDER_LOG=$log RECEIPTS_FIXTURE=$seals AUTOPILOT_JSON=null LABELS_JSON='[]' HELD='' GITHUB_OUTPUT=$outf NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR=${WHO:-boss} BODY=${B:-$prd}; own_accept >/dev/null 2>&1 ) || true
-  }
-  for role in maintain admin; do
-    HAS_TYPE=Bug PERM=$role o
-    sealed=$(cat "$seals"/issues/7/prd-*.json 2>/dev/null || echo '{}')
-    if grep -q "^own=true" "$outf" && grep -q "^accepted=true" "$outf" && grep -q -- "--add-label accepted" "$log" \
-       && [ "$(jq -r '.accepted_by + " " + .how' <<<"$sealed")" = "boss own-bug" ] \
-       && ! grep -qE -- "--add-label [^ ]*(bug:unconfirmed|repro:no-way|layer:|needs-triage)" "$log"; then
-      echo "ok   C2 a Bug by a $role author: accepted and sealed by the author, no bug:unconfirmed, no repro:no-way"
-    else echo "FAIL C2 a Bug by a $role author: accepted and sealed by the author, no bug:unconfirmed, no repro:no-way:"; cat "$log" "$outf"; fail=1; fi
-  done
-  HAS_TYPE=Bug PERM=maintain o
-  if grep -q "issue comment 7 .*accepted with its writing" "$log" && grep -q "issue comment 7 .*dx-board" "$log" && grep -q -- "--remove-label awaiting-acceptance" "$log"; then echo "ok   C2 its reply says so, its board shows the seal, awaiting-acceptance comes off"; else echo "FAIL C2 its reply says so, its board shows the seal, awaiting-acceptance comes off:"; cat "$log"; fail=1; fi
-  for case_ in "write Bug" "maintain Feature" "admin " "read Bug"; do
-    HAS_TYPE=${case_#* } PERM=${case_%% *} o
-    if grep -q "^own=false" "$outf" && ! grep -qE -- "add-label|issue comment" "$log" && [ -z "$(ls "$seals")" ]; then echo "ok   C2 role ${case_%% *}, Type ${case_#* }: left to the triage, unchanged"; else echo "FAIL C2 role ${case_%% *}, Type ${case_#* }: left to the triage, unchanged:"; cat "$log" "$outf"; fail=1; fi
-  done
-  HAS_TYPE=Bug PERM=maintain o
-  if grep -q "^deciders may accepted boss 7$" "$log" && [ "$(grep -n "^deciders may accepted boss" "$log" | cut -d: -f1)" -lt "$(grep -n -- "--add-label accepted" "$log" | cut -d: -f1)" ]; then echo "ok   C1 (#624) who-decides is asked for the author, before the seal and the label"; else echo "FAIL C1 (#624) who-decides is asked for the author, before the seal and the label:"; cat "$log"; fail=1; fi
-  for rc in 1 2; do
-    HAS_TYPE=Bug PERM=maintain MAY_RC=$rc o
-    if grep -q "^own=true" "$outf" && grep -q "^accepted=false" "$outf" && [ -z "$(ls "$seals")" ] && ! grep -q -- "--add-label accepted" "$log" \
-       && grep -q -- "--add-label awaiting-acceptance" "$log" && grep -q "issue comment 7 .*does not let you accept it yourself.*@carol may give" "$log" \
-       && ! grep -qE -- "--add-label [^ ]*(bug:unconfirmed|layer:)" "$log"; then
-      echo "ok   C1 (#624) who-decides says no (exit $rc): no seal, no accepted, it waits on who decides, named"
-    else echo "FAIL C1 (#624) who-decides says no (exit $rc): no seal, no accepted, it waits on who decides, named:"; cat "$log" "$outf"; fail=1; fi
-  done
-  HAS_TYPE=Bug PERM_FAILS=1 o
-  if grep -q "^own=false" "$outf"; then echo "ok   C2 a role that cannot be read is no maintainer's"; else echo "FAIL C2 a role that cannot be read is no maintainer's"; fail=1; fi
-  HAS_TYPE=Bug PERM=maintain B=$half o
-  if grep -q "^own=true" "$outf" && grep -q "^accepted=false" "$outf" && ! grep -qE -- "--add-label" "$log" && [ -z "$(ls "$seals")" ] && grep -q "issue comment 7 .*incomplete" "$log"; then echo "ok   C2 an incomplete one is not accepted, gets no triage label, and waits on its author"; else echo "FAIL C2 an incomplete one is not accepted, gets no triage label, and waits on its author:"; cat "$log" "$outf"; fail=1; fi
-  # #1202 C4: a Spec that fails G3 is neither sealed nor accepted, and the reply says what G3 needs.
-  badspec=$(mktemp); { cat "$prd"; printf '\n### Spec: approach\n\nFix it.\n\n### Spec: files\n\na.py\n\n### Spec: tests\n\n- none yet\n'; } > "$badspec"
-  HAS_TYPE=Bug PERM=maintain B=$badspec o
-  if grep -q "^own=true" "$outf" && grep -q "^accepted=false" "$outf" && [ -z "$(ls "$seals")" ] && ! grep -q -- "--add-label accepted" "$log" \
-     && grep -q "issue comment 7 .*does not pass G3.*no test named for C1" "$log"; then
-    echo "ok   #1202 C4 a Spec that fails G3: no seal, no accepted, the reply says what G3 needs"
-  else echo "FAIL #1202 C4 a Spec that fails G3: no seal, no accepted, the reply says what G3 needs:"; cat "$log" "$outf"; fail=1; fi
-  rm -f "$badspec"
-  if [ "$(HAS_TYPE=Bug PERM=admin NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR=boss own_bug)" = yes ] && [ "$(HAS_TYPE=Bug PERM=write NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR=alice own_bug)" = no ] && [ "$(HAS_TYPE=Bug PERM=admin NUMBER=7 GITHUB_REPOSITORY=o/r AUTHOR='a b' own_bug)" = no ]; then echo "ok   C2 own-bug-check: yes for a maintainer's Bug only"; else echo "FAIL C2 own-bug-check: yes for a maintainer's Bug only"; fail=1; fi
-  rm -f "$prd" "$half" "$decider"
   # C5 (#564): the first reply says what happens next and whom it waits on.
   VERDICT='{"category":"enhancement"}' REPLY="Nice idea." SUMMARY=s t "C5 the first reply opens with what happens next" "issue comment 7 --repo o/r --body \*\*What happens next.\*\* This triage reads every new issue first. Then a maintainer decides whether to accept it .*Nice idea"
   VERDICT='{"category":"enhancement"}' REPLY=x SUMMARY=s t "C5 the triage, then the acceptance, then the autopilot in the organisation's runners" "triage reads.*decides whether to accept it.*the autopilot writes the code in the organisation's runners"
@@ -572,8 +405,6 @@ if [ "${1:-}" = "--test" ]; then
 fi
 
 case "${1:-}" in
-  own-bug) own_accept ;;
-  own-bug-check) own_bug ;;
   unrun) unrun "${2:-failed}" ;;
   *) act ;;
 esac
