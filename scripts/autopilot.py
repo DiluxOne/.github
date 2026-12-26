@@ -7483,6 +7483,19 @@ ACCEPT_ASK_MARK = "<!-- dx-accept-asked -->"
 WIDENING_NOT_ASKED = "widening not asked: "
 
 
+# #1742: the characters ask_key takes as one: quotes of any kind and the
+# backtick (one_line turns a backtick into a single quote).
+ASK_QUOTES = re.compile("[\"'`\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u00ab\u00bb\u2039\u203a]")
+
+
+def ask_key(text):
+    """The text G7 compares a widening and an answer by (#1742): stripped
+    and cut at 300 characters, as second_record cuts each ask, then every
+    quote and backtick as one character, every run of spaces as one, and
+    case ignored. Nothing else is taken as equal. Pure."""
+    return " ".join(ASK_QUOTES.sub("'", str(text or "").strip()[:300]).split()).casefold()
+
+
 def engine_refusal(asks, record, head=""):
     """What the second review's RECORD at HEAD leaves unanswered of the
     engine's ASKS (#1421, autonomy.engine_asks), "" when nothing: no
@@ -7504,18 +7517,27 @@ def engine_refusal(asks, record, head=""):
         said = one_line(str(record.get("summary") or ""), 300)
         return f"{EVIDENCE_MISSING}the second review blocks{': ' + said if said else ''}"
     asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
-    named = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
+    named, keys = [], set()
     own = record.get("widens") if isinstance(record.get("widens"), list) else []
+    lines = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
     for w in own:
         w = str(w).strip()
-        line = w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w
-        if w and line not in named:
+        if w:
+            lines.append(w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w)
+    # #1742: the same widening written two ways (second_record writes
+    # `widens` with single quotes, the asks as the model wrote them) is
+    # one line, named once, as first written.
+    for line in lines:
+        if ask_key(line) not in keys:
+            keys.add(ask_key(line))
             named.append(line)
-    # second_record keeps each ask cut at 300 characters: both sides are
-    # cut the same way, so a longer ask can still be answered `yes`.
-    cut = lambda a: str(a).strip()[:300]
-    asked = {cut(k): v for k, v in asked.items()}
-    unasked = [a for a in named if asked.get(cut(a)) != "yes"]
+    # Both sides are read through ask_key (#1742); a line is answered only
+    # when every answer under its key is `yes`: two answers that become
+    # the same text and disagree leave it unanswered.
+    answers = {}
+    for k, v in asked.items():
+        answers.setdefault(ask_key(k), set()).add(v)
+    unasked = [a for a in named if answers.get(ask_key(a)) != {"yes"}]
     if unasked:
         return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
     return ""
