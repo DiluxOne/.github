@@ -334,3 +334,52 @@ def test_c5_the_label_stays_and_nothing_is_merged(monkeypatch):
         ok, done = unstop(monkeypatch, labels, board, intact, by_bot)
         assert ok is False, cause
         assert done == {"removed": [], "boards": [], "redone": []}, (cause, done)
+
+
+# C6 ------------------------------------------------------------------------
+
+WRITES = ("issues", "pull-requests")
+
+
+def every_job():
+    for path in sorted((ROOT / ".github/workflows").glob("*.y*ml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for name, job in (data.get("jobs") or {}).items():
+            yield path.name, name, job or {}
+
+
+def writes(job):
+    """What of WRITES the job's token, or a token it creates, can write."""
+    perms = job.get("permissions")
+    found = set()
+    if perms in ("write-all",) or perms is None and "uses" not in job:
+        found.add("unknown permissions")
+    if isinstance(perms, dict):
+        found |= {k for k in WRITES if perms.get(k) == "write"}
+    for step in job.get("steps") or []:
+        if str(step.get("uses") or "").startswith("actions/create-github-app-token"):
+            w = step.get("with") or {}
+            found |= {k for k in WRITES if w.get(f"permission-{k}") == "write"}
+            if not any(str(k).startswith("permission-") for k in w):
+                found.add("an App token with every permission of its installation")
+    return found
+
+
+def test_c6_no_job_that_holds_dilux_gates_key_can_write_issues_or_pull_requests():
+    holders = [(f, n, j) for f, n, j in every_job() if "DX_GATE_PRIVATE_KEY" in yaml.safe_dump(j)]
+    assert holders, "a job holds dilux-gate's key"
+    for f, n, j in holders:
+        assert "uses" not in j and j.get("secrets") != "inherit", f"{f}:{n} passes the key's environment on"
+        assert writes(j) == set(), f"{f}:{n} holds dilux-gate's key and can write {sorted(writes(j))}"
+
+
+def test_c6_the_follow_job_holds_the_writing_token_and_not_the_key():
+    jobs = workflow("merge-verdict.yml")["jobs"]
+    follow_job = jobs.get("follow") or {}
+    assert follow_job, "merge-verdict.yml has no job `follow`"
+    text = yaml.safe_dump(follow_job)
+    assert "DX_GATE" not in text and not follow_job.get("environment"), "follow never holds dilux-gate's key"
+    assert writes(follow_job) == set(WRITES), writes(follow_job)
+    assert (follow_job.get("permissions") or {}) == {"contents": "read"}, follow_job.get("permissions")
+    again = workflow("issues.yml")["jobs"].get("verdict-again") or {}
+    assert again and "secrets." not in yaml.safe_dump(again) and writes(again) == set(), again
