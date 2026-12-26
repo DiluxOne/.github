@@ -11,7 +11,7 @@ import json
 import subprocess
 import sys
 
-from steps import ROOT
+from steps import ROOT, run, step, workflow
 
 SCRIPT = ROOT / "scripts" / "family-compat.py"
 
@@ -88,3 +88,84 @@ def test_c1_no_family_view_fails_closed_with_a_section_and_skips_without(tmp_pat
 def test_c1_the_script_carries_its_own_test():
     out = subprocess.run([sys.executable, str(SCRIPT), "--test"], capture_output=True, text=True)
     assert out.returncode == 0, out.stdout + out.stderr
+
+
+def test_c2_the_new_function_added_and_the_old_kept_passes(tmp_path):
+    compat = load()
+    head = section(["export_row", "export_rows", "import_row"], [])
+    assert compat.check(BASE, head, view(SHOP)) == []
+    (tmp_path / "base.md").write_text("# API\n\n## Repo family\n\n" + BASE, encoding="utf-8")
+    (tmp_path / "head.md").write_text("# API\n\n## Repo family\n\n" + head, encoding="utf-8")
+    (tmp_path / "view.json").write_text(json.dumps(view(SHOP)), encoding="utf-8")
+    out = subprocess.run([sys.executable, str(SCRIPT), "check", "--base", str(tmp_path / "base.md"), "--head", str(tmp_path / "head.md"),
+                          "--family", str(tmp_path / "view.json")], capture_output=True, text=True)
+    assert out.returncode == 0, out.stdout
+
+
+def test_c2_the_old_one_goes_once_no_release_nor_main_needs_it():
+    compat = load()
+    moved = {"repo": "o/shop", "private": False,
+             "release": {"tag": "v1.5.0", "section": section(["cart"], ["export_rows"])},
+             "main": section(["cart"], ["export_rows"])}
+    old_and_new = section(["export_row", "export_rows", "import_row"], [])
+    assert compat.check(old_and_new, section(["export_rows", "import_row"], []), view(moved)) == []
+    # Main moved on, its release not yet: still refused, by the release.
+    half = dict(moved, release={"tag": "v1.4.0", "section": section(["cart"], ["export_row"])})
+    lines = compat.check(old_and_new, section(["export_rows", "import_row"], []), view(half))
+    assert len(lines) == 1 and "v1.4.0" in lines[0]
+
+
+def _repo(tmp_path, base_md, head_md):
+    work = tmp_path / "work"
+    work.mkdir(parents=True)
+    git = lambda *a: subprocess.run(["git", "-C", str(work), *a], check=True, capture_output=True, text=True).stdout.strip()
+    git("init", "-q")
+    git("config", "user.email", "t@t")
+    git("config", "user.name", "t")
+    (work / "AGENTS.md").write_text(base_md, encoding="utf-8")
+    git("add", "AGENTS.md")
+    git("commit", "-qm", "base")
+    base = git("rev-parse", "HEAD")
+    (work / "AGENTS.md").write_text(head_md, encoding="utf-8")
+    (work / ".dx-verify").mkdir()
+    (work / ".dx-verify" / "verify.json").write_text(json.dumps({"head": "abc", "rc": 0}), encoding="utf-8")
+    (work / ".dx-verify" / "pre-pr.log").write_text("make pre-pr passed\n", encoding="utf-8")
+    return work, base
+
+
+def _verify_step(tmp_path, head, family=None):
+    work, base = _repo(tmp_path, "# API\n\n## Repo family\n\n" + BASE, "# API\n\n## Repo family\n\n" + head)
+    s = step("autopilot.yml", "The family's contracts (#1370)", job="verify")
+    ran = run(s, tmp_path, env={"VIEW": json.dumps(family if family is not None else view(SHOP)), "DX_BASE": base})
+    return ran, json.loads((work / ".dx-verify" / "verify.json").read_text()), (work / ".dx-verify" / "pre-pr.log").read_text()
+
+
+def test_c2_the_verify_job_passes_the_old_one_kept(tmp_path):
+    ran, result, _ = _verify_step(tmp_path, section(["export_row", "export_rows", "import_row"], []))
+    assert ran.code == 0 and result["rc"] == 0
+
+
+def test_c1_the_verify_job_fails_a_removal_naming_both(tmp_path):
+    ran, result, log = _verify_step(tmp_path, section(["import_row"], []))
+    assert result["rc"] == 1
+    assert "`export_row`" in log and "o/shop" in log and "v1.4.0" in log
+
+
+def test_c1_the_verify_job_fails_closed_with_no_view(tmp_path):
+    work, base = _repo(tmp_path, "## Repo family\n" + BASE, "## Repo family\n" + BASE)
+    ran = run(step("autopilot.yml", "The family's contracts (#1370)", job="verify"), tmp_path, env={"VIEW": "", "DX_BASE": base})
+    assert json.loads((work / ".dx-verify" / "verify.json").read_text())["rc"] == 1
+
+
+def test_the_wiring_reads_before_the_agent_and_checks_after():
+    wf = workflow("autopilot.yml")
+    draft = wf["jobs"]["draft"]
+    assert draft["outputs"]["family-compat"] == "${{ steps.compat.outputs.view }}"
+    read = step("autopilot.yml", "The family's releases (#1370)", job="draft")["run"]
+    assert "families.py members --at release" in read and "family-compat.py view" in read
+    verify = wf["jobs"]["verify"]
+    assert verify["permissions"] == {"contents": "read"}
+    assert "needs.draft.outputs.family-read == 'yes'" in verify["if"]
+    names = [x.get("name") for x in verify["steps"]]
+    assert names.index("make pre-pr") < names.index("The family's contracts (#1370)") < names.index("Its verdict")
+    assert "verdict != 'fail'" in next(x for x in wf["jobs"]["apply"]["steps"] if x.get("id") == "end")["env"]["PREPR_PASSED"]

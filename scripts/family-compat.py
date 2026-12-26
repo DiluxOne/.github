@@ -101,17 +101,24 @@ def check(base, head, view):
 
 def build_view(main_doc, release_doc, repo):
     """VIEW from what `families.py members` wrote on `main` and `--at
-    release` (each member's section, the release's with its `tag`). Pure."""
+    release` (each member's section, the release's with its `tag`). It goes
+    through a job output into a step's environment, which a log prints:
+    from a public REPO, a private member is "a private repository of the
+    family", with no tag (its sections are not read there anyway). Pure."""
     rel = {str(m.get("repo", "")).lower(): m for m in (release_doc or {}).get("members") or [] if isinstance(m, dict)}
-    rows, private = [], True
-    for m in (main_doc or {}).get("members") or []:
-        if not isinstance(m, dict) or not m.get("repo"):
-            continue
-        if m["repo"].lower() == repo.lower():
-            private = m.get("private") is not False
+    docs = [m for m in (main_doc or {}).get("members") or [] if isinstance(m, dict) and m.get("repo")]
+    mine = next((m for m in docs if m["repo"].lower() == repo.lower()), None)
+    private = mine is None or mine.get("private") is not False
+    rows = []
+    for m in docs:
+        hidden = m.get("private") is not False
         r = rel.get(m["repo"].lower()) or {}
         release = {"tag": r["tag"], "section": r.get("section") or ""} if r.get("tag") else None
-        rows.append({"repo": m["repo"], "private": m.get("private") is not False, "main": m.get("section") or "", "release": release})
+        if hidden and not private:
+            rows.append({"repo": PRIVATE, "private": True, "main": m.get("section") or "",
+                         "release": {"tag": "", "section": release["section"]} if release else None})
+            continue
+        rows.append({"repo": m["repo"], "private": hidden, "main": m.get("section") or "", "release": release})
     return {"repo": repo, "private": private, "members": rows}
 
 
@@ -166,9 +173,11 @@ def _test():
     eq("private hidden", "o/u" in check(base, head, {"repo": "o/r", "private": False, "members": [dict(m, private=True)]})[0], False)
     v = build_view({"members": [{"repo": "o/r", "private": False, "section": ""}, {"repo": "o/u", "private": True, "section": "s"}]},
                    {"members": [{"repo": "o/u", "tag": "v2.0.0", "section": "r"}]}, "o/r")
-    eq("view", v, {"repo": "o/r", "private": False, "members": [
+    eq("view: a private member aliased from a public repository", v, {"repo": "o/r", "private": False, "members": [
         {"repo": "o/r", "private": False, "main": "", "release": None},
-        {"repo": "o/u", "private": True, "main": "s", "release": {"tag": "v2.0.0", "section": "r"}}]})
+        {"repo": PRIVATE, "private": True, "main": "s", "release": {"tag": "", "section": "r"}}]})
+    eq("view: named from a private one", build_view({"members": [{"repo": "o/r", "private": True}, {"repo": "o/u", "private": True}]},
+                                                    {"members": [{"repo": "o/u", "tag": "v2.0.0"}]}, "o/r")["members"][1]["repo"], "o/u")
     eq("fail closed", run_check("## Repo family\n", "## Repo family\n", None)[0], 1)
     eq("no section skips", run_check("# A\n", "# A\n", None)[0], 0)
     for f in fails:
