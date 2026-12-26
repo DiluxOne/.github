@@ -172,7 +172,7 @@ def again(monkeypatch, prs, checks_at):
     fake = Fake(answer)
     monkeypatch.setattr(ap, "gh", fake)
     redone = []
-    monkeypatch.setattr(ap, "decision_redo", lambda repo, pr, head, *a, **k: redone.append((pr, head)) or ("rerun", "1"), raising=False)
+    monkeypatch.setattr(ap, "decision_redo", lambda repo, pr, head, *a, **k: redone.append((pr, head, k.get("board", True))) or ("rerun", "1"), raising=False)
     for k, v in {"GITHUB_REPOSITORY": REPO, "NUMBER": "7"}.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("PR", raising=False)
@@ -186,7 +186,8 @@ def test_c2_a_persons_accepted_decides_the_verdict_again_at_that_head(monkeypatc
            {"number": 11, "state": "CLOSED", "headRefOid": "c" * 40}]
     code, redone, calls = again(monkeypatch, prs, {HEAD: [check("failure", ASKED)], other: [check("failure", "Gates failed")],
                                                    "c" * 40: [check("failure", ASKED)]})
-    assert code == 0 and redone == [(9, HEAD)], (redone, calls)
+    # The run's token cannot write the board: verdict-again leaves it.
+    assert code == 0 and redone == [(9, HEAD, False)], (redone, calls)
     # Nothing pushed, no run of the verdict started by hand: only the decision.
     assert not any("rerun" in " ".join(c) or "dispatches" in " ".join(c) or c[:1] == ["push"] for c in calls), calls
 
@@ -215,6 +216,8 @@ def test_c2_decision_redo_reruns_the_heads_decision_and_marks_the_board(monkeypa
     assert status == "rerun", calls
     assert ["api", "-X", "POST", f"repos/{REPO}/actions/jobs/77/rerun"] in calls, calls
     assert boards == [(9, "pr", {"decision_rerun_head": HEAD})], boards
+    boards.clear()
+    assert ap.decision_redo(REPO, 9, HEAD, board=False)[0] == "rerun" and boards == [], boards
 
 
 def test_c2_the_issues_workflow_asks_it_on_accepted():

@@ -331,7 +331,7 @@ jobs:
           {
             echo "conclusion=$(jq -r '.conclusion // ""' "$RUNNER_TEMP/verdict.json")"
             echo "summary<<$delim"
-            jq -r '.summary // ""' "$RUNNER_TEMP/verdict.json" | head -c 4000
+            jq -r '(.summary // "")[0:4000]' "$RUNNER_TEMP/verdict.json"
             echo
             echo "$delim"
           } >> "$GITHUB_OUTPUT"
