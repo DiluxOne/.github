@@ -53,7 +53,7 @@ def fake_gh(issues, mine, calls, states, queued=None):
     def read(*args):
         calls.append(args)
         if args[:2] == ("api", "graphql"):
-            n = int(args[-1].split("=", 1)[1])
+            n = int(args[-1].removeprefix("p="))
             got = queued.get(n, False)
             if isinstance(got, Exception):
                 raise got
