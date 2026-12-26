@@ -12540,7 +12540,7 @@ Clamp the value in Sum::add.
                agent_env.get("DX_PULLS")],
               [True, True, "${{ github.workspace }}/.dx-io/pulls.json"])
         check("#287: the jobs with the key run no agent, on GitHub's fresh runners",
-              (sorted(keyed), {jobs[j]["runs-on"] for j in keyed if j != "where"}), (["apply", "draft", "family", "parts", "prep", "rate-limited", "where", "workflows"], {"ubuntu-latest"}))
+              (sorted(keyed), {jobs[j]["runs-on"] for j in keyed if j != "where"}), (["apply", "draft", "parts", "prep", "rate-limited", "where", "workflows"], {"ubuntu-latest"}))
         steps = lambda job: jobs[job]["steps"]
         sid = lambda job, key: next(i for i, st in enumerate(steps(job)) if st.get("id") == key)
         tree = lambda job: next(st for st in steps(job) if st.get("name") == "The working tree")["run"]

@@ -37,10 +37,8 @@ def test_c7_only_the_engines_trusted_jobs_mint_a_token_for_the_list():
     # under the maintainer's option A.
     # #1369: the draft job, the `parts` job and the sweep read the family of
     # a split among it (the maintainer's option 1 on #1700); none of them
-    # runs a model. #1370: the `family` job reads it again in every round
-    # after the draft, for the `verify` job's family check, with no model
-    # and none of the pull request's code checked out.
-    assert sorted(minting) == [("autopilot-sweep.yml", "sweep"), ("autopilot.yml", "draft"), ("autopilot.yml", "family"), ("autopilot.yml", "parts"), ("autopilot.yml", "prep"),
+    # runs a model.
+    assert sorted(minting) == [("autopilot-sweep.yml", "sweep"), ("autopilot.yml", "draft"), ("autopilot.yml", "parts"), ("autopilot.yml", "prep"),
                                ("org-drift.yml", "families"), ("org-drift.yml", "family-proposal")], minting
     # None runs on a pull request's event: the autopilot's start is an
     # issue's, the daily check and the proposal a schedule's.

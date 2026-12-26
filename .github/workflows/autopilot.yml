@@ -160,9 +160,10 @@ name: Autopilot
 # pre-pr` once, whole, at the head the agent left (up to 350 minutes),
 # then Test first as `check` does (#1149), and `apply` marks the pull
 # request ready only on their pass. When the agent's own
-# check passed at that head, `verify` is skipped, unless the draft job (or,
-# in every round after it, the `family` job) read a family (#1370): then it
-# runs the family check alone
+# check passed at that head, `verify` is skipped, unless the draft job read
+# a family (#1370, in the round that drafts the part, with the draft job's
+# reads and tokens alone, the Spec's option A): then it runs the family
+# check alone
 # (scripts/family-compat.py: no name another repository of the family
 # uses in its newest published release or on its `main` is removed),
 # which turns a pass into a fail like any red check. On a failure or a time-out
@@ -3049,178 +3050,6 @@ jobs:
           f="${DX_RATE_NOTE:-}"
           if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
 
-  # --- every round after the draft: the family's contracts, read again ----
-  # #1370: the `verify` job checks a part of a family against the view the
-  # draft job read before the agent ran; in a fix round there is no draft
-  # job, so this one reads the same view again, with the same tokens and
-  # steps, before the agent runs, and the check runs in every round that
-  # judges the pull request (a removal that fails once fails again while
-  # it stays). It checks out none of the pull request's code: it reads
-  # AGENTS.md sections through the API alone.
-  family:
-    name: Autopilot · the family's contracts
-    needs: [prep]
-    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.mode != 'start' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions: {}
-    outputs:
-      rate-limited: ${{ steps.rate.outputs.reset }}
-      read: ${{ steps.family.outputs.read }}
-      compat: ${{ steps.compat.outputs.view }}
-    steps:
-      - name: App token
-        id: bot
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          repositories: ${{ github.event.repository.name }}
-          permission-contents: read
-
-      - name: The organisation's scripts and policy
-        env:
-          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
-        run: |
-          set -euo pipefail
-          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
-          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
-          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
-          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
-          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
-
-      - name: The waiting gh (#925)
-        env:
-          TIMEOUT: 15
-        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
-
-      - name: The family section (#1369)
-        id: famsec
-        env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: |
-          set -euo pipefail
-          section=no
-          if grep -qs '^def model_view' .dx-central/scripts/split.py; then
-            section=$(python3 .dx-central/scripts/families.py section) || section=failed
-          fi
-          echo "section=$section" >> "$GITHUB_OUTPUT"
-      - name: App token (the family list, read only)
-        id: famlist
-        if: steps.famsec.outputs.section == 'yes'
-        continue-on-error: true
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: .families
-          permission-contents: read
-      # Metadata alone, of every repository: it names none, so no name
-      # prints with the action's inputs.
-      - name: App token (metadata, every repository)
-        id: fammeta
-        if: steps.famsec.outputs.section == 'yes'
-        continue-on-error: true
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          permission-metadata: read
-      - name: The family's repositories (#1369)
-        id: famnames
-        if: steps.famsec.outputs.section == 'yes'
-        env:
-          FAMILIES_TOKEN: ${{ steps.famlist.outputs.token }}
-          REPOS_TOKEN: ${{ steps.fammeta.outputs.token }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          # No mask (above), and its stderr is dropped: a traceback could
-          # quote the list in this public log. Its names are those this
-          # log may show.
-          python3 .dx-central/scripts/families.py names --unmasked --out "$RUNNER_TEMP/family-names.json" 2>/dev/null || { echo "read=failed" >> "$GITHUB_OUTPUT"; exit 0; }
-          names=$(cat "$RUNNER_TEMP/family-names.json.names")
-          # A family of one repository is none.
-          if [ "$(jq '.members | length' "$RUNNER_TEMP/family-names.json")" -gt 1 ] && [ -n "$names" ]; then echo "names=$names" >> "$GITHUB_OUTPUT"; else echo "read=none" >> "$GITHUB_OUTPUT"; fi
-      - name: App token (the family's AGENTS.md, read only)
-        id: famcode
-        if: steps.famnames.outputs.names != ''
-        continue-on-error: true
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          repositories: ${{ steps.famnames.outputs.names }}
-          permission-contents: read
-      - name: The family (#1369)
-        id: family
-        env:
-          SECTION: ${{ steps.famsec.outputs.section }}
-          READ: ${{ steps.famnames.outputs.read }}
-          NAMES: ${{ steps.famnames.outputs.names }}
-          FAMILIES_TOKEN: ${{ steps.famlist.outputs.token }}
-          REPOS_TOKEN: ${{ steps.famcode.outputs.token }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          # none: no family; yes: $RUNNER_TEMP/family.json.
-          # #1370, in a round after the draft: a read that fails is not
-          # known to be no family, so it is `yes` with no view (the check
-          # fails closed when the base has a section, and skips without).
-          case $SECTION in no) echo "read=none" >> "$GITHUB_OUTPUT"; exit 0 ;; yes) ;; *) echo "read=yes" >> "$GITHUB_OUTPUT"; echo "view=none" >> "$GITHUB_OUTPUT"; exit 0 ;; esac
-          if [ "$READ" = none ]; then echo "read=none" >> "$GITHUB_OUTPUT"; exit 0; fi
-          if [ -n "$READ" ] || [ -z "$NAMES" ] || [ -z "$REPOS_TOKEN" ]; then echo "read=yes" >> "$GITHUB_OUTPUT"; echo "view=none" >> "$GITHUB_OUTPUT"; exit 0; fi
-          # The visibility is the one the metadata token read (famnames): this
-          # token is scoped to the public names, so a private member's
-          # metadata answers 404 to it (review of #1700).
-          python3 .dx-central/scripts/families.py members --sections-of "$NAMES" --from "$RUNNER_TEMP/family-names.json" --out "$RUNNER_TEMP/family.json" 2>/dev/null || { echo "read=yes" >> "$GITHUB_OUTPUT"; echo "view=none" >> "$GITHUB_OUTPUT"; exit 0; }
-          echo "read=yes" >> "$GITHUB_OUTPUT"
-      # #1370: what the part is checked against, read here, before the
-      # agent runs, with the same token: each member's section at its
-      # newest published vX.Y.Z release beside the one on `main`. A read
-      # that fails leaves no view, and the `verify` job's check fails
-      # closed (scripts/family-compat.py).
-      - name: The family's releases (#1370)
-        id: compat
-        if: steps.family.outputs.read == 'yes' && steps.family.outputs.view != 'none'
-        env:
-          NAMES: ${{ steps.famnames.outputs.names }}
-          REPOS_TOKEN: ${{ steps.famcode.outputs.token }}
-          OWNER: ${{ github.repository_owner }}
-        run: |
-          set -euo pipefail
-          [ -f .dx-central/scripts/family-compat.py ] || exit 0
-          python3 .dx-central/scripts/families.py members --at release --sections-of "$NAMES" --from "$RUNNER_TEMP/family-names.json" --out "$RUNNER_TEMP/family-release.json" 2>/dev/null || { echo "::warning::The family's releases could not be read: the part's family check fails closed."; exit 0; }
-          python3 .dx-central/scripts/family-compat.py view --main "$RUNNER_TEMP/family.json" --release "$RUNNER_TEMP/family-release.json" --repo "$GITHUB_REPOSITORY" --out "$RUNNER_TEMP/family-compat.json"
-          eof="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-          { echo "view<<$eof"; cat "$RUNNER_TEMP/family-compat.json"; echo; echo "$eof"; } >> "$GITHUB_OUTPUT"
-
-      # The job's spend of the App's shared budget, in its summary (#1200).
-      - name: The API calls it spent
-        if: always()
-        env:
-          GH_TOKEN: ${{ steps.bot.outputs.token }}
-        run: |
-          # Only a waiting gh that knows --spent (an older one passes it on
-          # to gh, #1205), and a report never fails the job.
-          w="$RUNNER_TEMP/dx-gh/gh"
-          if grep -qs -e --spent "$w"; then
-            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
-          fi
-
-      # GitHub's API rate limit (#925): a reset past this job's time, noted
-      # by scripts/gh-wait.sh with no API call (the limit is spent then),
-      # for the `rate-limited` job.
-      - name: The rate limit's reset (#925)
-        id: rate
-        if: always()
-        run: |
-          f="${DX_RATE_NOTE:-}"
-          if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
-
   # --- the work, by the agent, with no key ----------------------------------
   work:
     name: Autopilot (${{ inputs.mode }}) · the work
@@ -3672,11 +3501,11 @@ jobs:
   # own check passed at that head.
   verify:
     name: Autopilot · make pre-pr in full
-    needs: [where, prep, draft, family, work]
+    needs: [where, prep, draft, work]
     # #1370: also after a check the agent passed, for the family check
-    # alone, when the draft job (start) or the family job (every round
-    # after it) read a family.
-    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && (needs.work.outputs.verify == 'true' || (needs.work.outputs.checked == 'true' && (needs.draft.outputs.family-read == 'yes' || needs.family.outputs.read == 'yes'))) }}
+    # alone, when the draft job read a family (the Spec's option A: the
+    # reads the draft job already makes, no other job holds a token for it).
+    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && (needs.work.outputs.verify == 'true' || (needs.work.outputs.checked == 'true' && needs.draft.outputs.family-read == 'yes')) }}
     runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
     timeout-minutes: 360
     permissions:
@@ -3826,15 +3655,15 @@ jobs:
 
       # #1370: a part of a family removes no name another member uses in
       # its newest published release or on its `main` (the view the draft
-      # job read before the agent ran, or in a later round the family
-      # job). A failure turns `make pre-pr`'s
+      # job read before the agent ran; the Spec's option A adds no job or
+      # token to read it again in a later round). A failure turns `make pre-pr`'s
       # pass into a fail, with what breaks at the end of its output, so it
       # goes back to a fix round like any red check. With no view it fails
       # closed (scripts/family-compat.py).
       - name: The family's contracts (#1370)
-        if: needs.draft.outputs.family-read == 'yes' || needs.family.outputs.read == 'yes'
+        if: needs.draft.outputs.family-read == 'yes'
         env:
-          VIEW: ${{ needs.draft.outputs.family-compat || needs.family.outputs.compat }}
+          VIEW: ${{ needs.draft.outputs.family-compat }}
           DX_BASE: ${{ needs.work.outputs.base }}
         run: |
           set -euo pipefail
@@ -4583,8 +4412,8 @@ jobs:
   # behind it (the workflow's concurrency), as it would wait on the limit.
   rate-limited:
     name: "Autopilot · left to the rate limit · #${{ needs.prep.outputs.issue || inputs.issue }}"
-    needs: [prep, spec, draft, split, parts, family, work, verify, apply, workflows]
-    if: ${{ always() && (needs.prep.outputs.issue || inputs.issue) != '' && format('{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}', needs.prep.outputs.rate-limited, needs.spec.outputs.rate-limited, needs.draft.outputs.rate-limited, needs.split.outputs.rate-limited, needs.parts.outputs.rate-limited, needs.family.outputs.rate-limited, needs.work.outputs.rate-limited, needs.verify.outputs.rate-limited, needs.apply.outputs.rate-limited, needs.workflows.outputs.rate-limited) != '' }}
+    needs: [prep, spec, draft, split, parts, work, verify, apply, workflows]
+    if: ${{ always() && (needs.prep.outputs.issue || inputs.issue) != '' && format('{0}{1}{2}{3}{4}{5}{6}{7}{8}', needs.prep.outputs.rate-limited, needs.spec.outputs.rate-limited, needs.draft.outputs.rate-limited, needs.split.outputs.rate-limited, needs.parts.outputs.rate-limited, needs.work.outputs.rate-limited, needs.verify.outputs.rate-limited, needs.apply.outputs.rate-limited, needs.workflows.outputs.rate-limited) != '' }}
     runs-on: ubuntu-latest # fresh: it holds the key, and sleeps on no shared runner (#287)
     timeout-minutes: 80
     permissions: {}
@@ -4604,7 +4433,7 @@ jobs:
       - name: Until the limit resets
         id: reset
         env:
-          RESETS: ${{ needs.prep.outputs.rate-limited }} ${{ needs.spec.outputs.rate-limited }} ${{ needs.draft.outputs.rate-limited }} ${{ needs.split.outputs.rate-limited }} ${{ needs.parts.outputs.rate-limited }} ${{ needs.family.outputs.rate-limited }} ${{ needs.work.outputs.rate-limited }} ${{ needs.verify.outputs.rate-limited }} ${{ needs.apply.outputs.rate-limited }} ${{ needs.workflows.outputs.rate-limited }}
+          RESETS: ${{ needs.prep.outputs.rate-limited }} ${{ needs.spec.outputs.rate-limited }} ${{ needs.draft.outputs.rate-limited }} ${{ needs.split.outputs.rate-limited }} ${{ needs.parts.outputs.rate-limited }} ${{ needs.work.outputs.rate-limited }} ${{ needs.verify.outputs.rate-limited }} ${{ needs.apply.outputs.rate-limited }} ${{ needs.workflows.outputs.rate-limited }}
         run: |
           set -euo pipefail
           at=0
