@@ -355,7 +355,9 @@ def report(changes, base, is_marked, since_base=None, pr_base=None):
     elif broken:
         lines.append(f"{len(broken)} change(s) break a caller pinned to {base}, and the pull request is not marked as breaking: "
                      "put `!` before the `:` of its title (it then carries `type:breaking`, and the next version is a major), "
-                     "or keep what a caller uses.")
+                     "or keep what a caller uses. A label or an edit does not run it again (#1740): "
+                     "on your own pull request, mark it and push a commit (an empty one will do); "
+                     "on the autopilot's, mark it, and the check reads the mark on the autopilot's next push.")
     else:
         lines.append("No change breaks a caller." if since_base is None else "No change of this pull request breaks a caller.")
     return lines, fails

@@ -12,7 +12,9 @@ name: Engine API (callers)
 # request. It runs on a push only, never on a label or an edit (#1740): a run
 # a label starts supersedes the check suite the published review went in, and
 # GitHub then holds the pull request blocked with every check green. A mark
-# added after it failed is read when the check runs again. No secret,
+# added after it failed is read on the next push (an empty commit will do; on
+# the autopilot's pull request, its next push): a re-run replays the old
+# event's title and labels. No secret,
 # `contents: read`; the title and the labels are untrusted and travel through
 # `env:` only.
 

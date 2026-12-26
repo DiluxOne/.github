@@ -385,3 +385,30 @@ def test_c3_no_change_passes(repo):
 def test_c3_a_workflow_that_is_not_reusable_is_not_surface(repo):
     write(repo, {".github/workflows/pull-request.yml": None, ".github/workflows/other.yml": NOT_REUSABLE})
     assert check(repo).returncode == 0
+
+
+# #1740: a label or an edit starts no run, so a mark put after the check
+# failed is read on the next push (the event payload, no new permission).
+def test_1740_c2_marked_passes_and_unmarked_says_how_to_mark_and_run_again(repo):
+    _break(repo)
+    assert check(repo, "feat!: drop gone.yml").returncode == 0
+    assert check(repo, "feat: drop gone.yml", '["type:breaking"]').returncode == 0
+    out = check(repo, "feat: drop gone.yml", '["type:feat"]')
+    assert out.returncode == 1, out.stdout + out.stderr
+    said = out.stdout
+    assert "put `!` before the `:` of its title" in said
+    # How the check runs again: a label or an edit does not start it.
+    assert "A label or an edit does not run it again" in said
+    assert "push a commit (an empty one will do)" in said
+    assert "the autopilot's next push" in said
+
+
+def test_1740_c2_the_mark_comes_from_the_event_payload_with_no_new_permission():
+    import yaml
+    doc = yaml.safe_load((ROOT / ".github/workflows/engine-api.yml").read_text())
+    job = doc["jobs"]["check"]
+    assert doc["permissions"] == {"contents": "read"}
+    assert job["permissions"] == {"contents": "read"}
+    step = next(s for s in job["steps"] if "TITLE" in (s.get("env") or {}))
+    assert step["env"]["TITLE"] == "${{ github.event.pull_request.title }}"
+    assert "github.event.pull_request.labels" in step["env"]["LABELS"]
