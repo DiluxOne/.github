@@ -29,7 +29,7 @@ change together. This script holds only what the reader does not.
                      which names repositories, goes to FILE alone, for the
                      private repository's issue; stdout says only whether
                      it passed
-  families.py members --out FILE [--sections-of NAMES [--from NAMES_FILE]]
+  families.py members --out FILE [--sections-of NAMES [--from NAMES_FILE]] [--at release]
                      the family of GITHUB_REPOSITORY (#1369, trusted runs
                      only; FAMILIES_TOKEN, REPOS_TOKEN read-only, OWNER):
                      each repository's name, visibility and `## Repo
@@ -39,7 +39,10 @@ change together. This script holds only what the reader does not.
                      repository's visibility are the ones `names` wrote to
                      NAMES_FILE, and REPOS_TOKEN reads only the AGENTS.md
                      of NAMES (a token scoped to them cannot read a private
-                     repository's metadata, review of #1700)
+                     repository's metadata, review of #1700); with --at
+                     release (#1370), each section is the one of the
+                     repository's newest published vX.Y.Z release, with its
+                     `tag` ("" and no section when it has published none)
   families.py names --out FILE [--unmasked]
                      the same with no section, read with FAMILIES_TOKEN and
                      REPOS_TOKEN (metadata alone): stdout carries only the
@@ -59,6 +62,7 @@ import json
 import re
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -96,13 +100,15 @@ def section(agents_md):
     return False
 
 
-def get_file(token, repo, path, opener=None, api=API):
-    """A file of REPO read through the contents API: ("found", text),
-    ("absent", "") on a 404 of the file or the repository, or ("failed",
-    why) on any other error or a timeout. Absent is not a failed read."""
+def get_file(token, repo, path, opener=None, api=API, ref=""):
+    """A file of REPO read through the contents API, at REF (a tag) when
+    given, else on its default branch: ("found", text), ("absent", "") on a
+    404 of the file or the repository, or ("failed", why) on any other
+    error or a timeout. Absent is not a failed read."""
     if not token:
         return "failed", "no token to read it"
-    req = urllib.request.Request(f"{api}/repos/{repo}/contents/{path}",
+    at = f"?ref={urllib.parse.quote(ref, safe='')}" if ref else ""
+    req = urllib.request.Request(f"{api}/repos/{repo}/contents/{path}{at}",
                                  headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github.raw",
                                           "X-GitHub-Api-Version": "2022-11-28"})
     try:
@@ -244,6 +250,37 @@ def verify(root):
     return out
 
 
+# A published release's tag (#1370), as depends.py reads it.
+VERSION = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
+
+
+def newest_tag(releases):
+    """The newest published vX.Y.Z tag of RELEASES (GitHub's list: drafts
+    and pre-releases left out), "" when none. Pure."""
+    tags = [str(r.get("tag_name") or "") for r in releases or [] if isinstance(r, dict)
+            and not r.get("draft") and not r.get("prerelease") and VERSION.match(str(r.get("tag_name") or ""))]
+    return max(tags, key=lambda t: tuple(int(x) for x in VERSION.match(t).groups())) if tags else ""
+
+
+def released_agents(token, repo, opener=None, api=API):
+    """(kind, tag, text): REPO's AGENTS.md at its newest published vX.Y.Z
+    release (#1370): ("found", tag, text), ("absent", "", "") when it has
+    published none (it is read on `main` alone), ("absent", tag, "") when
+    that release has no AGENTS.md, or ("failed", "", why)."""
+    status, rels = get_json(token, f"/repos/{repo}/releases?per_page=100", opener, api)
+    if status == 404:
+        return "absent", "", ""
+    if status != 200 or not isinstance(rels, list):
+        return "failed", "", f"status {status}"
+    tag = newest_tag(rels)
+    if not tag:
+        return "absent", "", ""
+    kind, text = get_file(token, repo, "AGENTS.md", opener=opener, api=api, ref=tag)
+    if kind == "failed":
+        return "failed", "", text
+    return kind, tag, text
+
+
 def section_text(agents_md):
     """The text of AGENTS_MD's family section, up to the next heading of
     its level or above, outside fenced code; "" when it has none. Pure."""
@@ -298,13 +335,14 @@ def members(list_token, repos_token, owner, repo, opener=None, api=API, sections
     return True, {"members": out, "tickets": fam.get("tickets") or ""}
 
 
-def with_sections(doc, repos_token, only, opener=None, api=API):
+def with_sections(doc, repos_token, only, opener=None, api=API, at=""):
     """(ok, doc): DOC (what `names` wrote: the members, their visibility,
     no section) with the `## Repo family` section of each repository in
     ONLY (`owner/name`s, lower case) read with REPOS_TOKEN, the others'
     "". No metadata is read again: a token scoped to ONLY answers 404 for
     a private repository outside it (review of #1700). Not ok when DOC is
-    not a family or an AGENTS.md could not be read."""
+    not a family or an AGENTS.md could not be read. AT `release` (#1370):
+    each one read at its newest published vX.Y.Z release, with its `tag`."""
     rows = (doc or {}).get("members") if isinstance(doc, dict) else None
     if not isinstance(rows, list):
         return False, {}
@@ -312,12 +350,19 @@ def with_sections(doc, repos_token, only, opener=None, api=API):
     for m in rows:
         if not isinstance(m, dict) or not m.get("repo") or not isinstance(m.get("private"), bool):
             return False, {}
-        agents = ""
+        agents, tag = "", {}
         if m["repo"].lower() in only:
-            kind, agents = get_file(repos_token, m["repo"], "AGENTS.md", opener=opener, api=api)
+            if at == "release":
+                kind, t, agents = released_agents(repos_token, m["repo"], opener=opener, api=api)
+                tag = {"tag": t}
+            else:
+                kind, agents = get_file(repos_token, m["repo"], "AGENTS.md", opener=opener, api=api)
             if kind == "failed":
                 return False, {}
-        out.append({"repo": m["repo"], **({"id": m["id"]} if isinstance(m.get("id"), int) else {}), "private": m["private"], "section": section_text(agents)})
+        elif at == "release":
+            tag = {"tag": ""}
+        out.append({"repo": m["repo"], **({"id": m["id"]} if isinstance(m.get("id"), int) else {}), "private": m["private"], **tag,
+                    "section": section_text(agents)})
     return True, {"members": out, "tickets": doc.get("tickets") or ""}
 
 
@@ -456,12 +501,32 @@ def _test():
         {"members": [dict(base["members"][0], id=1), dict(base["members"][1], id=2)]}, "t", {"o/x"}, opener=scoped)[1]["members"]], [1, 2])
     check("#1700 members: without --from, the same token fails", members("t", "t", "o", "o/x", opener=scoped, sections={"o/x"})[0], False)
     check("#1700 members --from: a file that is no family fails", with_sections({}, "t", {"o/x"}, opener=scoped)[0], False)
+    def released(req, timeout=30):
+        url = req.full_url
+        if url.endswith("/repos/o/x/releases?per_page=100"):
+            return io.BytesIO(json.dumps([{"tag_name": "v1.2.0"}, {"tag_name": "v1.10.0"}, {"tag_name": "v2.0.0", "draft": True},
+                                          {"tag_name": "v3.0.0-rc1"}]).encode())
+        if url.endswith("/repos/o/x/contents/AGENTS.md?ref=v1.10.0"):
+            return io.BytesIO(b"## Repo family\nOffers then.\n")
+        if url.endswith("/repos/o/y/releases?per_page=100"):
+            return io.BytesIO(b"[]")
+        return scoped(req, timeout)
+    check("#1370 members --at release: the newest published vX.Y.Z, its tag and section; none, no tag",
+          with_sections(base, "t", {"o/x"}, opener=released, at="release")[1]["members"],
+          [{"repo": "o/x", "private": False, "tag": "v1.10.0", "section": "Offers then."}, {"repo": "o/y", "private": True, "tag": "", "section": ""}])
+    check("#1370 newest tag", newest_tag([{"tag_name": "v0.9.0"}, {"tag_name": "x"}, {"tag_name": "v0.10.1", "prerelease": True}]), "v0.9.0")
+    check("#1370 a release list unread fails", with_sections(base, "t", {"o/x"}, opener=raising(urllib.error.HTTPError("u", 500, "x", {}, io.BytesIO())),
+                                                              at="release")[0], False)
     check("#1369 members: a metadata unread is no family", members("t", "t", "o", "o/x", opener=fam_world("/repos/o/y"))[0], False)
     check("C5 a public one fails", daily("t", "t", "o", opener=world(False))[0], False)
     for f in fails:
         print("FAIL", f)
     print(f"families.py: {'all checks pass' if not fails else str(len(fails)) + ' failed'}")
     return 1 if fails else 0
+
+
+def _flag(argv, name):
+    return argv[argv.index(name) + 1] if name in argv[:-1] else ""
 
 
 def main(argv):
@@ -526,6 +591,12 @@ def main(argv):
             # Only the AGENTS.md of these (names alone, comma separated),
             # the repositories the job's token reads (review of #1700).
             only = {f"{owner}/{n.strip()}".lower() for n in argv[argv.index("--sections-of") + 1].split(",") if n.strip()}
+        if _flag(argv, "--at") not in ("", "release"):
+            print("members --at takes `release` alone", file=sys.stderr)
+            return 64
+        if _flag(argv, "--at") == "release" and ("--from" not in argv[:-1] or only is True):
+            print("members --at release needs --sections-of and --from", file=sys.stderr)
+            return 64
         if "--from" in argv[:-1] and only is not True:
             # The visibility `names` read with the metadata token: this
             # job's token reads the AGENTS.md of ONLY alone.
@@ -534,7 +605,8 @@ def main(argv):
                     base = json.load(fh)
             except (OSError, ValueError):
                 base = None
-            ok, doc = with_sections(base, os.environ.get("REPOS_TOKEN", ""), only)
+            ok, doc = with_sections(base, os.environ.get("REPOS_TOKEN", ""), only,
+                                    at="release" if _flag(argv, "--at") == "release" else "")
         else:
             ok, doc = members(os.environ.get("FAMILIES_TOKEN", ""), os.environ.get("REPOS_TOKEN", ""), owner,
                               os.environ.get("GITHUB_REPOSITORY", ""), sections=only)

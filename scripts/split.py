@@ -1191,6 +1191,10 @@ def budget_wait(split, lim=None):
 # pull request's head: nothing could be validated.
 UNCHECKED = "unchecked"
 
+# #1370: the whole flow's failure, as its own item of end's detail.
+FLOW = "the whole flow"
+
+
 def end(split, all_ids, validate, lim=None):
     """What follows once no part is open. VALIDATE(row, criterion) says
     whether one criterion holds on main (True, False, None when it cannot
@@ -1199,7 +1203,8 @@ def end(split, all_ids, validate, lim=None):
     `wait` (a part not merged, or a state unknown), `unchecked` (no check
     ran for them), `ask` (criteria with no owner and no reason, or the extra
     parts spent), `extra` (the criteria not met, for one more part), or
-    `close`. Pure but for VALIDATE."""
+    `close`. With `extra` and `ask`, the whole flow's failure is its own
+    item, FLOW, after the criteria (#1370). Pure but for VALIDATE."""
     lim = lim or limits()
     rows = (split or {}).get("parts") or []
     live = [r for r in rows if r.get("state") != "dropped"]
@@ -1224,28 +1229,38 @@ def end(split, all_ids, validate, lim=None):
     carrier = next((r for r in live if r.get("key") == (split or {}).get("carrier")), None) or (live[-1] if live else None)
     flow = validate(carrier, "flow") if carrier else False
     if unknown or flow is None:
-        return "wait", unknown + (["the whole flow"] if flow is None else [])
+        return "wait", unknown + ([FLOW] if flow is None else [])
     # No check ran at the merge commit nor at the pull request's head: it
     # cannot be validated, and waiting would never tell (review of #1607):
     # the board says so, and the parent does not close.
     if unchecked or flow == UNCHECKED:
-        return "unchecked", unchecked + (["the whole flow"] if flow == UNCHECKED else [])
+        return "unchecked", unchecked + ([FLOW] if flow == UNCHECKED else [])
     if not unmet and flow:
         return "close", []
     # The whole flow failed with every criterion met alone: the parts work
     # alone and fail together; the carrier's criteria go to one more part.
     unmet = unmet or [c for c in (carrier or {}).get("criteria") or [] if c not in reasons] or [c for c in all_ids if c not in reasons][-1:]
+    unmet = unmet + ([] if flow else [FLOW])
     if int((split or {}).get("extra_parts") or 0) >= int(lim["extra-parts"]):
         return "ask", unmet
     return "extra", unmet
 
 
-def extra_body(parent_body, missing, parent_ref, n, flow_test=""):
-    """The PRD of one more part, with the criteria not met on main. Pure."""
+def extra_body(parent_body, missing, parent_ref, n, flow_test="", flow_failed=False):
+    """The PRD of one more part, with the criteria not met on main and,
+    with FLOW_FAILED (#1370), the whole flow's test that failed there with
+    every part merged. Pure."""
     lines = criteria(parent_body)
     crit = section(parent_body, "Criticality").strip() or "Normal"
     flow = f"\n- Carries the whole flow's test, `{path_text(flow_test)}`, again." if flow_test else ""
-    return (f"### Problem\n\n{section(parent_body, 'Problem').strip()}\n\nOnce every part of {parent_ref} merged, these criteria were not met on `main`: {', '.join(missing)}.\n\n"
+    said = f"Once every part of {parent_ref} merged, these criteria were not met on `main`: {', '.join(missing)}."
+    if flow_failed:
+        # #1370: what failed is the journey across the parts, whatever each
+        # criterion says alone: the part carries them again, and the test.
+        test = f"`{path_text(flow_test)}`" if flow_test else "(its path was not recorded)"
+        said = (f"Once every part of {parent_ref} merged, the whole flow's test {test} failed on `main` with every part merged. "
+                f"This part carries these criteria again, with that test: {', '.join(missing)}.")
+    return (f"### Problem\n\n{section(parent_body, 'Problem').strip()}\n\n{said}\n\n"
             f"### Scope\n\n- Extra part {n} of {parent_ref}, accepted with it (the delegated lane): what is missing on `main` for {', '.join(missing)}.{flow}\n\n"
             "### Out of scope\n\n- What the other parts already delivered.\n\n"
             "### Acceptance criteria\n\n" + "\n".join(lines[c] if lines[c].startswith("-") else f"- {lines[c]}" for c in missing if c in lines) + "\n\n"
@@ -1309,8 +1324,9 @@ def sweep_pass(split, parent_body, io, lim=None, with_end=True, parent_ref="the 
         # The intent first, counted (review of #1607): a pass that fails
         # after it finishes this part, and never passes the cap.
         split["extra_parts"] = k
-        split["pending_extra"] = {"title": f"What is missing on main (extra part {k})", "criteria": detail, "carrier": True,
-                                  "body": extra_body(parent_body, detail, parent_ref, k, split.get("flow_test"))}
+        crit = [c for c in detail if c != FLOW]
+        split["pending_extra"] = {"title": f"What is missing on main (extra part {k})", "criteria": crit, "carrier": True,
+                                  "body": extra_body(parent_body, crit, parent_ref, k, split.get("flow_test"), flow_failed=FLOW in detail)}
         if io.get("board"):
             io["board"](split)
         finish_extra(split, io)
@@ -1321,9 +1337,11 @@ def sweep_pass(split, parent_body, io, lim=None, with_end=True, parent_ref="the 
             f"nor at its pull request's head. Run its checks again, or `/split drop {detail[0]}: <reason>`.")}
     elif action == "ask" and split.get("end_asked") != detail and not waits:
         split["end_asked"] = detail
+        crit = [c for c in detail if c != FLOW] or detail
+        flow = f" (the whole flow's test `{path_text(split.get('flow_test'))}` fails on main)" if FLOW in detail and split.get("flow_test") else ""
         waits = {"role": "whoever decides here", "what": (
-            f"{', '.join(detail)} are not met on main after {int(split.get('extra_parts') or 0)} extra part(s), or have no part: "
-            f"`/split move {' '.join(detail)} to #N`, `/split new` or `/split drop {detail[0]}: <reason>`.")}
+            f"{', '.join(crit)} are not met on main{flow} after {int(split.get('extra_parts') or 0)} extra part(s), or have no part: "
+            f"`/split move {' '.join(crit)} to #N`, `/split new` or `/split drop {crit[0]}: <reason>`.")}
     return split, waits, said
 
 
