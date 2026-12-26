@@ -417,8 +417,14 @@ jobs:
             case $rc in 0) ;; 3) echo "::warning::the candidates of acceptance: a search gave less than it found (above)." ;; *) echo "::error::the candidates of acceptance could not be searched (above), so a repository to sweep may be missed."; exit "$rc" ;; esac
             cut -d' ' -f1 "$RUNNER_TEMP/found.txt" >> "$RUNNER_TEMP/repos.txt"
             # #1369 C4: an open record of a split, in the private repository
-            # that holds it (the family's `tickets`, or `.families`).
-            gh search issues "among its family" --match title --owner "$OWNER" --state open --limit 1000 --json repository --jq '.[].repository.nameWithOwner' >> "$RUNNER_TEMP/repos.txt"
+            # that holds it (the family's `tickets`, or `.families`). Only
+            # those the bot opened: an issue anyone else opens with that
+            # title adds no repository. With no bot configured, none.
+            if [ -n "${DX_BOT_APP:-}" ]; then
+              gh search issues "among its family" --match title --author "app/$DX_BOT_APP" --owner "$OWNER" --state open --limit 1000 --json repository --jq '.[].repository.nameWithOwner' >> "$RUNNER_TEMP/repos.txt"
+            else
+              echo "::warning::DX_BOT_APP is not set: the records of a split are not searched, so their repositories are not swept."
+            fi
           fi
           list=$({ grep -E "^$OWNER/[A-Za-z0-9._-]+\$" "$RUNNER_TEMP/repos.txt" || true; } | sort -u | jq -Rnc '[inputs | select(length > 0)]')
           echo "To sweep: $list"

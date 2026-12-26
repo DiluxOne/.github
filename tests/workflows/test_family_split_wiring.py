@@ -149,6 +149,33 @@ def test_the_sweep_orders_a_splits_record_with_the_familys_token():
     assert "among its family" in step("autopilot-sweep.yml", "list", job="repos")["run"]
 
 
+# A search that answers as GitHub's would: the bot's record in o/tickets,
+# and an issue with the same title someone else opened in o/other, which
+# only a search without the bot's author filter returns.
+FAKE_SEARCH = """case "$*" in
+  *"among its family"*)
+    case "$*" in *"--author app/dilux-bot "*) ;; *"--author"*) exit 0 ;; *) echo o/other ;; esac
+    echo o/tickets ;;
+esac
+"""
+
+
+def test_the_sweep_lists_only_the_repositories_of_records_the_bot_opened(tmp_path):
+    # Merge verdict of #1700: an issue anyone opens with the record's
+    # title must add no repository to the sweep.
+    ran = run(step("autopilot-sweep.yml", "list", job="repos"), tmp_path, central=False, stubs={"gh": FAKE_SEARCH},
+              files={".dx-central/scripts/autopilot.py": ""},
+              env={"GH_TOKEN": "t", "REPO": "", "OWNER": "o", "DX_BOT_APP": "dilux-bot"})
+    assert ran.code == 0, ran.stderr
+    assert json.loads(ran.output["list"]) == ["o/tickets"], ran.output
+    # With no bot configured, no record's repository is listed.
+    ran = run(step("autopilot-sweep.yml", "list", job="repos"), tmp_path / "nobot", central=False, stubs={"gh": FAKE_SEARCH},
+              files={".dx-central/scripts/autopilot.py": ""},
+              env={"GH_TOKEN": "t", "REPO": "", "OWNER": "o", "DX_BOT_APP": ""})
+    assert ran.code == 0, ran.stderr
+    assert json.loads(ran.output["list"]) == [], ran.output
+
+
 FAKE_FAMILIES = """import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("families_real", {real!r})
 mod = importlib.util.module_from_spec(spec)
