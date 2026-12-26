@@ -13372,6 +13372,14 @@ Clamp the value in Sum::add.
            engine_refusal([], None, "h")],
           ["second review missing", "second review missing", "evidence missing", "widening not asked",
            "widening not asked: Widens: a secret", "", ""])
+    q_ask = "Widens: a token for `.families` in a job"
+    q_rec = dict(eng_rec, widens=[one_line(q_ask[len("Widens: "):])], asked={eng_asks[0]: "yes", eng_asks[1]: "yes", q_ask: "yes"})
+    check("#1742 ask_key and engine_refusal: quotes, backticks, spaces and case alike; a word or a disagreeing answer refuses",
+          [ask_key(" A  \u2018b\u2019 `c` \"d\" "), ask_key("a b c") == ask_key("a 'b' c"), engine_refusal(eng_asks, q_rec, "h"),
+           engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask.replace("`", "'"): "no"})), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask: "unsure"})), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(q_rec, widens=["a token for '.families' in two jobs"]), "h").split(":")[0]],
+          ["a 'b' 'c' 'd'", False, "", "widening not asked", "widening not asked", "widening not asked"])
     check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
           [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
            engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],

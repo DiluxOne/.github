@@ -74,3 +74,15 @@ def test_c3_a_widening_that_differs_from_every_answer_in_a_word_is_refused():
     # Punctuation other than quotes is not folded either.
     rec = record([(CONTROL, "yes"), (ASK.replace(":", ";"), "yes")])
     assert ap.engine_refusal([CONTROL, ASK], rec, HEAD).startswith(ap.WIDENING_NOT_ASKED)
+
+
+def test_c4_two_answers_that_become_the_same_line_and_disagree_leave_it_refused():
+    for second in ("no", "unsure"):
+        for pair in ([(ASK, "yes"), (f"Widens: {QUOTED}", second)], [(f"Widens: {QUOTED}", second), (ASK, "yes")]):
+            rec = record([(CONTROL, "yes")] + pair)
+            assert len(rec["asked"]) == 3, rec
+            said = ap.engine_refusal([CONTROL, ASK], rec, HEAD)
+            assert said.startswith(ap.WIDENING_NOT_ASKED) and ".families" in said, said
+    by_hand = {"sha": HEAD, "blocking": False, "widens": [],
+               "asked": {CONTROL: "yes", ASK: "yes", ASK.upper().replace("`", '"'): "no"}}
+    assert ap.engine_refusal([CONTROL, ASK], by_hand, HEAD).startswith(ap.WIDENING_NOT_ASKED)
