@@ -1,0 +1,122 @@
+"""#1684: a lane issue whose Dependabot pull request merged is closed. When
+Dependabot's pull request that an open `dependabot-red` issue names has
+merged, its update is already on the default branch: the sweep closes the
+issue as completed with a comment that links the merged pull request, and
+the autopilot's open pull request of it with the same link, its branch left
+as it is. An issue a person holds, or whose autopilot pull request merged,
+is never closed by this rule; and when Dependabot's state cannot be read,
+nothing is closed and the run says so."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+PRODUCT = "DiluxOne/diluxone-users-wordpress"
+FIX = [{"step": "fix", "check": "unit", "url": "u", "conclusion": "failure", "why": "`unit` failed twice"}]
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / "autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    assert hasattr(mod, "dependabot_red_landed"), "the lane closes no issue whose Dependabot pull request merged"
+    return mod
+
+
+def dep_url(number):
+    return f"https://github.com/{PRODUCT}/pull/{number}"
+
+
+def lane_issue(ap, number, pr_number, **kw):
+    pr = {"number": pr_number, "title": "Bump vite", "headRefName": f"dependabot/npm_and_yarn/vite-{pr_number}",
+          "headRefOid": "b" * 40, "url": dep_url(pr_number)}
+    issue = {"number": number, "state": "OPEN", "stateReason": None, "labels": [{"name": "lane:dependabot-red"}],
+             "assignees": [], "url": f"https://github.com/{PRODUCT}/issues/{number}",
+             "body": ap.dependabot_red_issue(PRODUCT, pr, FIX)["body"]}
+    issue.update(kw)
+    return issue
+
+
+def mine_pr(number, closes, state="OPEN"):
+    return {"number": number, "url": f"https://github.com/{PRODUCT}/pull/{number}", "state": state,
+            "closingIssuesReferences": [{"number": closes}]}
+
+
+def fake_gh(issues, mine, calls, states):
+    """STATES: Dependabot's pull request number -> its state, or an
+    exception to raise when it is read, or None for an answer with no
+    state."""
+    def read(*args):
+        calls.append(args)
+        if args[:2] == ("pr", "list") and "app/dependabot" in args:
+            return "[]"
+        if args[:2] == ("issue", "list"):
+            return json.dumps(issues)
+        if args[:2] == ("pr", "list"):
+            return json.dumps(mine)
+        if args[:2] == ("pr", "view"):
+            got = states.get(int(args[2]), RuntimeError("HTTP 404"))
+            if isinstance(got, Exception):
+                raise got
+            return json.dumps({"url": dep_url(int(args[2]))} if got is None else {"state": got, "url": dep_url(int(args[2]))})
+        return ""
+    return read
+
+
+def offline(ap, monkeypatch):
+    monkeypatch.setattr(ap.autonomy, "lane_open", lambda *a: (True, "open"))
+    monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda: {})
+    monkeypatch.setattr(ap, "dependabot_red_script", lambda script, args, env: (1, "not here", "") if script == "autonomy.py" else (0, "", ""))
+    monkeypatch.setattr(ap, "issue_comments", lambda repo, number: [])
+
+
+def closes(calls, kind):
+    return [c for c in calls if c[:2] == (kind, "close")]
+
+
+def comment(call):
+    return call[call.index("--comment") + 1]
+
+
+def test_c1_an_open_lane_issue_whose_dependabot_pull_request_merged_closes_as_completed(monkeypatch):
+    ap = load("autopilot_1684_c1")
+    offline(ap, monkeypatch)
+    issues = [lane_issue(ap, 336, 332), lane_issue(ap, 340, 338),
+              lane_issue(ap, 342, 339, state="CLOSED", stateReason="COMPLETED")]
+    states = {332: "MERGED", 338: "OPEN", 339: "MERGED"}
+    got = ap.dependabot_red_landed(issues, [], {n: {"state": s, "url": dep_url(n)} for n, s in states.items()})
+    assert [(i["number"], url) for i, url, _ in got["close"]] == [(336, dep_url(332))] and got["unread"] == []
+    # A Dependabot pull request closed unmerged gives nothing (out of scope).
+    assert ap.dependabot_red_landed(issues[:1], [], {332: {"state": "CLOSED", "url": dep_url(332)}}) == {"close": [], "unread": []}
+    calls = []
+    failed, held = ap.dependabot_red_merged(PRODUCT, True, fake_gh(issues, [], calls, states))
+    assert failed == [] and held == [336]
+    done = closes(calls, "issue")
+    assert [c[2] for c in done] == ["336"]
+    assert done[0][done[0].index("--reason") + 1] == "completed"
+    assert dep_url(332) in comment(done[0]) and ap.AI_LINE in comment(done[0])
+    # Each open lane issue's Dependabot pull request is read exactly; a closed issue's is not read.
+    assert sorted(c[2] for c in calls if c[:2] == ("pr", "view")) == ["332", "338"]
+    # Without --apply it only says what it would do.
+    calls = []
+    assert ap.dependabot_red_merged(PRODUCT, False, fake_gh(issues, [], calls, states)) == ([], [336])
+    assert not closes(calls, "issue") and not closes(calls, "pr")
+    # The sweep's pass runs it.
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh(issues, [], calls, states)) == []
+    assert [c[2] for c in closes(calls, "issue")] == ["336"]
+    # A URL that is not the repository's pull request falls back to its number.
+    assert "#332" in ap.dependabot_red_merged_comment("javascript:x", 332)
+
+
+def test_c1_a_stopped_issue_whose_dependabot_pull_request_merged_closes_as_completed_not_unplanned(monkeypatch):
+    ap = load("autopilot_1684_c1_stopped")
+    offline(ap, monkeypatch)
+    lane = {"name": "lane:dependabot-red"}
+    issues = [lane_issue(ap, 336, 332, labels=[lane, {"name": "needs-human"}])]
+    calls = []
+    assert ap.dependabot_red_apply(PRODUCT, True, fake_gh(issues, [], calls, {332: "MERGED"})) == []
+    done = closes(calls, "issue")
+    assert [(c[2], c[c.index("--reason") + 1]) for c in done] == [("336", "completed")]

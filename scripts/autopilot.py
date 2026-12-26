@@ -17150,6 +17150,89 @@ def dependabot_red_dedupe(repo, apply=False, read=None):
     return failed
 
 
+def dependabot_red_landed(issues, mine, states):
+    """The open lane issues whose Dependabot pull request merged (#1684):
+    ISSUES, the lane's issues (number, state, labels, assignees, url, body,
+    read as dependabot_red_items reads them, by the lane's marker), MINE,
+    the autopilot's pull requests (number, url, state,
+    closingIssuesReferences), and STATES, Dependabot's pull request number
+    (the marker's) -> what was read of it ({"state", "url"}, or None when it
+    could not be read). {"close": [(issue, Dependabot's url, its open
+    autopilot pull requests)], "unread": [(issue, Dependabot's number)]}:
+    an open issue whose Dependabot pull request is `MERGED` is to close (C1,
+    C2); one whose state could not be read is unread (C4). A Dependabot
+    pull request closed unmerged or still open gives nothing. Pure."""
+    out = {"close": [], "unread": []}
+    for i in sorted(issues or [], key=lambda i: int((i or {}).get("number") or 0)):
+        m = autonomy.DEPENDABOT_MARKER.search((i or {}).get("body") or "")
+        if not m or m.group(1) != DEPENDABOT_LANE or str(i.get("state") or "").upper() != "OPEN":
+            continue
+        number = int(m.group(2))
+        prs = [p for p in mine or [] if isinstance(p, dict)
+               and any(int((r or {}).get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+        got = (states or {}).get(number)
+        if not isinstance(got, dict) or not got.get("state"):
+            out["unread"].append((i, number))
+        elif str(got.get("state")).upper() == "MERGED":
+            out["close"].append((i, str(got.get("url") or ""), [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]))
+    return out
+
+
+def dependabot_red_merged_comment(url, number=0):
+    """The comment on a lane issue, and on the autopilot's pull request of
+    it, when the sweep closes them because Dependabot's pull request merged
+    (#1684): the update is already on the default branch, with the merged
+    pull request's full URL (else `#<NUMBER>`), and the AI line. Pure."""
+    url = str(url or "")
+    link = url if re.fullmatch(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/\d+", url) else f"#{int(number or 0)}"
+    return (f"Closed as completed: the update is already on the default branch through Dependabot's merged pull request {link} "
+            f"(the `{DEPENDABOT_LANE}` lane). Closed by the engine; no branch was deleted or pushed to.\n\n{AI_LINE}")
+
+
+def dependabot_red_merged(repo, apply=False, read=None):
+    """Close the open lane issues of REPO whose Dependabot pull request
+    merged (#1684, dependabot_red_landed): Dependabot's state read with
+    `gh pr view` for each open lane issue; each one's open autopilot pull
+    request first, never its branch (no --delete-branch), then the issue,
+    as completed, with the merged pull request's link. One line per act on
+    stdout; returns (failed, held): the acts that failed, and the numbers
+    of the lane issues it closed, would close or could not read, which the
+    sweep's other paths leave. Raised when a list cannot be read."""
+    read = read or gh
+    failed, held = [], []
+    issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
+                             "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
+    mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
+                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+    states = {}
+    for i in dependabot_red_landed(issues, mine, {})["unread"]:
+        n = i[1]
+        try:
+            got = json.loads(read("pr", "view", str(n), "--repo", repo, "--json", "state,url") or "{}")
+            states[n] = got if isinstance(got, dict) and got.get("state") else None
+        except (RuntimeError, OSError, ValueError) as err:
+            print(f"{repo}: Dependabot's #{n} could not be read ({str(err)[:200]})")
+            states[n] = None
+    got = dependabot_red_landed(issues, mine, states)
+    for issue, url, prs in got["close"]:
+        n = issue.get("number")
+        held.append(n)
+        dep = autonomy.DEPENDABOT_MARKER.search(issue.get("body") or "").group(2)
+        print(f"{repo}#{n}: Dependabot's #{dep} merged: closed as completed with "
+              + ", ".join([f"#{p.get('number')}" for p in prs] + ["its issue"]))
+        if not apply:
+            continue
+        text = dependabot_red_merged_comment(url, dep)
+        try:
+            for p in prs:
+                read("pr", "close", str(p["number"]), "--repo", repo, "--comment", text)
+            read("issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment", text)
+        except (RuntimeError, OSError, KeyError) as err:
+            print(f"::warning::{repo}#{n}: closing it as completed failed ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+    return failed, held
+
+
 def dependabot_red_busy(repo, number, read):
     """runs-busy's ids of the lane issue's autopilot runs queued or in
     progress (#1429), joined; a read that fails counts as busy."""
@@ -17458,6 +17541,12 @@ def dependabot_red_apply(repo, apply=False, read=None):
     # lane is open or not: this starts nothing, it only closes what another
     # issue of the same group already does.
     failed += dependabot_red_dedupe(repo, apply, read)
+    # #1684: an open lane issue whose Dependabot pull request merged closes
+    # as completed, whether the lane is open or not: its update is on the
+    # default branch already. What it closes or could not read is left by
+    # the paths below (never closed as not planned over it).
+    landed_failed, held = dependabot_red_merged(repo, apply, read)
+    failed += landed_failed
     ok, why_open = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
     if not ok:
         # #1429 C3: no issue opened, no check re-run, none accepted; the
@@ -17465,6 +17554,8 @@ def dependabot_red_apply(repo, apply=False, read=None):
         print(f"{repo}: {why_open}: no red Dependabot pull request is taken.")
     opened = {}
     for pr, issue in dependabot_red_items(repo, read):
+        if issue and issue.get("number") in held:
+            continue
         n = pr.get("number")
         steps = []
         key = dependabot_group_key(pr.get("headRefName"))
