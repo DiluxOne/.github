@@ -160,7 +160,11 @@ name: Autopilot
 # pre-pr` once, whole, at the head the agent left (up to 350 minutes),
 # then Test first as `check` does (#1149), and `apply` marks the pull
 # request ready only on their pass. When the agent's own
-# check passed at that head, `verify` is skipped. On a failure or a time-out
+# check passed at that head, `verify` is skipped, unless the draft job read
+# a family (#1370): then it runs the family check alone
+# (scripts/family-compat.py: no name another repository of the family
+# uses in its newest published release or on its `main` is removed),
+# which turns a pass into a fail like any red check. On a failure or a time-out
 # the pull request stays a draft: dilux-bot comments what failed (make's
 # failure lines and those before them, wherever they are in the log, #679)
 # and the output's last lines (dx-autopilot-prepr), the run is free on the pull request's board (#802), and the
