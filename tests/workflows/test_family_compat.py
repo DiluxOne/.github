@@ -11,7 +11,7 @@ import json
 import subprocess
 import sys
 
-from steps import ROOT, run, step, workflow
+from steps import ROOT, evaluate, run, step, workflow
 
 SCRIPT = ROOT / "scripts" / "family-compat.py"
 
@@ -186,3 +186,54 @@ def test_make_pre_pr_runs_unless_verify_need_is_false(tmp_path):
                               env={"PATH": "/usr/bin:/bin", **env})
         assert done.returncode == 0, done.stderr
         assert ("RAN" in done.stdout) is ran, (env, done.stdout)
+
+
+def _if(expr, ctx):
+    return evaluate(expr.strip().removeprefix("${{").removesuffix("}}"), ctx)
+
+
+def _fix_round_ctx(**over):
+    """The paths the jobs' `if`s read in a fix round: no draft job ran."""
+    ctx = {"needs.prep.outputs.go": "true", "needs.prep.outputs.mode": "fix", "needs.work.outputs.verify": "false",
+           "needs.work.outputs.checked": "true", "needs.draft.outputs.family-read": "", "needs.family.outputs.read": "yes"}
+    ctx.update(over)
+    return ctx
+
+
+def test_a_fix_round_after_a_failed_family_check_fails_again(tmp_path):
+    """Review of #1754: the draft job runs in `start` alone, so in a fix
+    round the family job reads the view again, `verify` runs for the check,
+    and a removal that failed once fails again while it stays."""
+    wf = workflow("autopilot.yml")
+    family, verify = wf["jobs"]["family"], wf["jobs"]["verify"]
+    assert _if(family["if"], _fix_round_ctx()) is True
+    assert _if(family["if"], _fix_round_ctx(**{"needs.prep.outputs.mode": "start"})) is False
+    assert "family" in verify["needs"]
+    assert _if(verify["if"], _fix_round_ctx()) is True
+    assert _if(verify["if"], _fix_round_ctx(**{"needs.family.outputs.read": "none"})) is False
+    s = step("autopilot.yml", "The family's contracts (#1370)", job="verify")
+    assert _if(s["if"], _fix_round_ctx()) is True
+    work, base = _repo(tmp_path, "# API\n\n## Repo family\n\n" + BASE, "# API\n\n## Repo family\n\n" + section(["import_row"], []))
+    ran = run(s, tmp_path, exprs={"needs.family.outputs.compat": json.dumps(view(SHOP)), "needs.work.outputs.base": base})
+    assert json.loads((work / ".dx-verify" / "verify.json").read_text())["rc"] == 1
+    assert "`export_row`" in (work / ".dx-verify" / "pre-pr.log").read_text()
+
+
+def test_the_family_job_reads_with_no_code_and_a_failed_read_fails_closed(tmp_path):
+    """It holds the bot's tokens, so it checks out none of the pull
+    request's code; a read that fails is no view, never no family."""
+    wf = workflow("autopilot.yml")
+    family = wf["jobs"]["family"]
+    assert family["permissions"] == {}
+    assert family["outputs"]["read"] == "${{ steps.family.outputs.read }}" and family["outputs"]["compat"] == "${{ steps.compat.outputs.view }}"
+    assert not any("actions/checkout" in str(x.get("uses", "")) for x in family["steps"])
+    s = step("autopilot.yml", "The family (#1369)", job="family")
+    for i, (env, read) in enumerate((({"SECTION": "no"}, "none"), ({"SECTION": "failed"}, "yes"), ({"SECTION": "yes", "READ": "none"}, "none"),
+                                     ({"SECTION": "yes", "READ": "failed"}, "yes"), ({"SECTION": "yes", "NAMES": ""}, "yes"))):
+        ran = run(s, tmp_path / str(i), env={"READ": "", "NAMES": "x", "REPOS_TOKEN": "t", **env})
+        assert ran.code == 0, ran.stderr
+        assert ran.output.get("read") == read, (env, ran.output)
+        assert ran.output.get("view", "") == ("none" if read == "yes" else ""), (env, ran.output)
+    compat = step("autopilot.yml", "The family's releases (#1370)", job="family")
+    assert "steps.family.outputs.view != 'none'" in compat["if"]
+    assert compat["run"] == step("autopilot.yml", "The family's releases (#1370)", job="draft")["run"]

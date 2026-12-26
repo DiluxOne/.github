@@ -271,4 +271,9 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
         {"permission-contents": "read", "permission-issues": "write"}, {"permission-actions": "write", "permission-metadata": "read"},
         {"permission-contents": "read"}, {"permission-metadata": "read"}, {"permission-contents": "read", "permission-issues": "read"},
         {"permission-contents": "read", "permission-issues": "write"}]}
-    assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "work", "verify", "apply", "workflows", "rate-limited"}
+    # #1370: in every round after the draft, the family read again with the
+    # draft job's tokens (the list, every repository's metadata, the
+    # sections of those its log may name), and no code checked out.
+    assert jobs["family"] == {"permissions": {}, "secrets": ["DILUX_BOT_PRIVATE_KEY"], "apps": [
+        {"permission-contents": "read"}, {"permission-contents": "read"}, {"permission-metadata": "read"}, {"permission-contents": "read"}]}
+    assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "family", "work", "verify", "apply", "workflows", "rate-limited"}
