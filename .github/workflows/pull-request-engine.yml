@@ -32,6 +32,10 @@ name: Pull request engine
 #                 scripts and read the pull request as data (the review's
 #                 and the screenshots' jobs that run its code hold no secret,
 #                 as before).
+#   merged-note   (dilux-bot, on the run of a push to main, #1421 C8) the
+#                 engine's own change that needed the second review merged
+#                 with no person's step: whoever accepted its issue is told
+#                 once, on the pull request (autopilot.py merged-note).
 #   mirror        (GITHUB_TOKEN, `checks: write`, no secret) a job of a
 #                 `workflow_run` run reports on main's commit: each job's
 #                 result goes on the head under its name of before
@@ -338,3 +342,35 @@ jobs:
           FORK: ${{ needs.read.outputs.fork }}
           GATES_OK: ${{ needs.read.outputs.gates-ok }}
         run: python3 scripts/pr-run.py mirror
+
+  # #1421 C8: the engine's own change that needed the second review (a
+  # `person-only` path, or a widening) merged with no person's step: on
+  # the run of the push to main, whoever accepted its issue is told once,
+  # on the pull request, what it changed and how to undo it (autopilot.py
+  # merged-note; its marker makes a re-run post nothing). main's own
+  # scripts at the pushed commit, nothing of a pull request's.
+  merged-note:
+    name: engine · merged note
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.name == 'Pull request' && github.repository == 'DiluxOne/.github'
+    runs-on: ubuntu-latest # fresh: it runs on workflow_run
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-pull-requests: write
+          permission-issues: read
+      - name: Tell whoever accepted it
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          SHA: ${{ github.event.workflow_run.head_sha }}
+        run: python3 scripts/autopilot.py merged-note

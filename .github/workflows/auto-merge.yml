@@ -663,7 +663,9 @@ jobs:
           # The lane it was worked under, read from GitHub's history: its
           # caps apply. A reproduced bug's test must be, at the head, the
           # one that failed: its SHA-256 against the sealed PRD's.
-          if ! LANE=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" lane); then
+          # #1421 C9: in DiluxOne/.github, a policy lane's issue a person
+          # accepted is decided as theirs (`human-issue`).
+          if ! LANE=$(DECISION=true python3 "$RUNNER_TEMP/central/scripts/autopilot.py" lane); then
             person "$LANE"
           fi
           export LANE REPRO_SHA256="" REPRO_OUTCOME=""
@@ -795,6 +797,12 @@ jobs:
             GH_TOKEN="$elsewhere_token" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" elsewhere-read > "$RUNNER_TEMP/elsewhere.json" || : > "$RUNNER_TEMP/elsewhere.json"
           fi
           export ELSEWHERE="$RUNNER_TEMP/elsewhere.json"
+          # #1421 C6: the change never judges itself. The engine's change that
+          # touches a control or widens merges only on the verdict from main
+          # (merge-verdict.yml, dilux-gate's `Merge verdict`): `decide` turns
+          # its merge on only once these rules of the base branch require
+          # that check by dilux-gate's id (main's org.yml), and otherwise
+          # waits "decided from main".
           if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide); then
             # The decision on the receipts first (#804): a write that fails
             # enables nothing.
@@ -828,6 +836,27 @@ jobs:
             case $why in
               "evidence missing: "*)
                 if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" evidence-stop; then exit 0; fi ;;
+              # #1421 C5: the engine's change still widens what its issue
+              # does not ask once its rounds are spent: the issue asks, in
+              # words, whether each is wanted (`needs-human`), never a merge.
+              "widening not asked: "*)
+                if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" widening-stop; then exit 0; fi ;;
+              # #1421 C9: the engine's change of an issue accepted by policy
+              # that touches a control or widens asks for `accepted` on its
+              # issue, never for a merge.
+              "accept asked: "*)
+                if [ -n "${ROUND_TOKEN:-}" ] && GH_TOKEN="$ROUND_TOKEN" WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" accept-ask; then exit 0; fi ;;
+              # #1421 C2: the engine's change has no second review at this
+              # head: the review of this head is asked again (its job runs
+              # the second review), and nobody is asked to merge; asked
+              # already, the board waits on the engine.
+              # #1421 C6: it waits on the verdict from main (merge-verdict.yml),
+              # never on a person and never on a round.
+              "decided from main: "*)
+                echo "Not merged: $why."; exit 0 ;;
+              "second review missing: "*)
+                if [ -n "${ROUND_TOKEN:-}" ]; then GH_TOKEN="$ROUND_TOKEN" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" rereview || true; fi
+                echo "Not merged: $why."; exit 0 ;;
             esac
             # #1345 C5: a description changed after the review asks for a
             # full review of it, once per change (review:full, then an edit).

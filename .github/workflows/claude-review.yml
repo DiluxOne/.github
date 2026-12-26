@@ -2142,8 +2142,10 @@ jobs:
           fi
 
       # #1391 C6: whether the second review is paid for. Only on the
-      # autopilot's own pull request of a product, or Dependabot's there
-      # (#1467, auto-merge.yml decides it as well), and only when a reason
+      # autopilot's own pull request (of a product, or #1421 of
+      # DiluxOne/.github, where a `person-only` path or a widening asks it,
+      # autonomy.engine_asks), or Dependabot's in a product (#1467,
+      # auto-merge.yml decides it as well), and only when a reason
       # holds (git's, read here as auto-merge.yml reads them: the files, the
       # issue's and the pull request's labels, the kind's sensitive code)
       # or the first review's record at this head is unsure or says yes
@@ -2168,8 +2170,8 @@ jobs:
           asked=false
           own=false
           case ",$LABELS," in *,autopilot,*) [ "$AUTHOR" != "$DX_BOT_LOGIN" ] || own=true ;; esac
-          if [ "$AUTHOR" = "dependabot[bot]" ] && [[ "$BRANCH" == dependabot/* ]]; then own=true; fi
-          if [ "$own" = true ] && [ "$GITHUB_REPOSITORY" != DiluxOne/.github ] && grep -q second-asked .dx-central/scripts/autopilot.py; then
+          if [ "$AUTHOR" = "dependabot[bot]" ] && [[ "$BRANCH" == dependabot/* ]] && [ "$GITHUB_REPOSITORY" != DiluxOne/.github ]; then own=true; fi
+          if [ "$own" = true ] && grep -q second-asked .dx-central/scripts/autopilot.py; then
             t="$RUNNER_TEMP/second"; mkdir -p "$t"
             asked=true
             if git diff --name-only "$BASE...$SHA" > "$t/files" \
@@ -2191,8 +2193,20 @@ jobs:
                 [ "$rc" -le 1 ] || echo unknown > "$t/sensitive"
               fi
               git show "$BASE:.github/autonomy.yml" > "$t/autonomy.yml" 2>/dev/null || : > "$t/autonomy.yml"
+              # #1421: in DiluxOne/.github, what the change widens
+              # (no-widening.py, as auto-merge.yml reads it for a person's
+              # issue); one it cannot tell is a widening (C12).
+              echo unknown > "$t/widening"
+              if [ "$GITHUB_REPOSITORY" = DiluxOne/.github ]; then
+                rc=0; python3 .dx-central/scripts/no-widening.py check "$BASE" "$SHA" human-issue > "$t/widening" || rc=$?
+                case $rc in
+                  0) : > "$t/widening" ;;
+                  1) [ -s "$t/widening" ] || echo unknown > "$t/widening" ;;
+                  *) echo unknown > "$t/widening" ;;
+                esac
+              fi
               asked=$(REPO_AUTONOMY="$t/autonomy.yml" FILES="$t/files" PR_LABELS="$t/pr-labels" ISSUE_LABELS="$t/issue-labels" SENSITIVE="$t/sensitive" \
-                      CRITERIA_VERDICT="$t/record.json" BODY="$t/body.md" python3 .dx-central/scripts/autopilot.py second-asked) || asked=true
+                      WIDENING="$t/widening" CRITERIA_VERDICT="$t/record.json" BODY="$t/body.md" python3 .dx-central/scripts/autopilot.py second-asked) || asked=true
             fi
           fi
           echo "asked=$asked" >> "$GITHUB_OUTPUT"
@@ -2521,7 +2535,22 @@ jobs:
           [ -n "$issue" ] || issue=$(python3 .dx-central/scripts/autopilot.py closing-issue --only 2>/dev/null) || issue=""
           : > "$RUNNER_TEMP/issue.md"
           [ -z "$issue" ] || gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/issue.md" || true
-          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" OUT=.dx-central/second-brief.md bash .dx-central/scripts/second-review-brief.sh
+          # #1421: in DiluxOne/.github, what the change asks of this review
+          # (each control it touches, each widening git reads, from main's
+          # scripts and policy); one it cannot tell is "unknown" (C12).
+          : > "$RUNNER_TEMP/asks"
+          if [ "$GITHUB_REPOSITORY" = DiluxOne/.github ]; then
+            git diff --name-only "$BASE...$HEAD" > "$RUNNER_TEMP/asks-files" || : > "$RUNNER_TEMP/asks-files"
+            rc=0; python3 .dx-central/scripts/no-widening.py check "$BASE" "$HEAD" human-issue > "$RUNNER_TEMP/asks-widening" || rc=$?
+            case $rc in
+              0) : > "$RUNNER_TEMP/asks-widening" ;;
+              1) [ -s "$RUNNER_TEMP/asks-widening" ] || echo unknown > "$RUNNER_TEMP/asks-widening" ;;
+              *) echo unknown > "$RUNNER_TEMP/asks-widening" ;;
+            esac
+            FILES="$RUNNER_TEMP/asks-files" WIDENING="$RUNNER_TEMP/asks-widening" python3 .dx-central/scripts/autopilot.py engine-asks > "$RUNNER_TEMP/asks" \
+              || echo "Widens: unknown: whether it widens a permission, a secret, a lane or a limit could not be told" > "$RUNNER_TEMP/asks"
+          fi
+          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" OUT=.dx-central/second-brief.md bash .dx-central/scripts/second-review-brief.sh
 
       - name: The Claude token (#1400)
         id: token
@@ -2566,7 +2595,7 @@ jobs:
             --max-budget-usd 3
             --allowedTools "Read,Glob,Grep"
             --permission-mode dontAsk
-            --json-schema '{"type":"object","additionalProperties":false,"required":["blocking","proves","tests","summary"],"properties":{"blocking":{"type":"boolean"},"proves":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"boolean"},"no-way-back":{"type":"boolean"}}},"tests":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"array","items":{"type":"string","maxLength":200}},"no-way-back":{"type":"array","items":{"type":"string","maxLength":200}}}},"summary":{"type":"string","maxLength":1500}}}'
+            --json-schema '{"type":"object","additionalProperties":false,"required":["blocking","proves","tests","widens","asked","summary"],"properties":{"blocking":{"type":"boolean"},"proves":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"boolean"},"no-way-back":{"type":"boolean"}}},"tests":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"array","items":{"type":"string","maxLength":200}},"no-way-back":{"type":"array","items":{"type":"string","maxLength":200}}}},"widens":{"type":"array","maxItems":20,"items":{"type":"string","maxLength":300}},"asked":{"type":"array","maxItems":40,"items":{"type":"object","additionalProperties":false,"required":["ask","answer"],"properties":{"ask":{"type":"string","maxLength":300},"answer":{"type":"string","enum":["yes","no","unsure"]}}}},"summary":{"type":"string","maxLength":1500}}}'
 
       # #1400 C4: the model refused this step for its token's usage limit,
       # and the job has token-switch-minutes left: the same step runs once
@@ -2629,7 +2658,7 @@ jobs:
             --max-budget-usd 3
             --allowedTools "Read,Glob,Grep"
             --permission-mode dontAsk
-            --json-schema '{"type":"object","additionalProperties":false,"required":["blocking","proves","tests","summary"],"properties":{"blocking":{"type":"boolean"},"proves":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"boolean"},"no-way-back":{"type":"boolean"}}},"tests":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"array","items":{"type":"string","maxLength":200}},"no-way-back":{"type":"array","items":{"type":"string","maxLength":200}}}},"summary":{"type":"string","maxLength":1500}}}'
+            --json-schema '{"type":"object","additionalProperties":false,"required":["blocking","proves","tests","widens","asked","summary"],"properties":{"blocking":{"type":"boolean"},"proves":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"boolean"},"no-way-back":{"type":"boolean"}}},"tests":{"type":"object","additionalProperties":false,"required":["access","no-way-back"],"properties":{"access":{"type":"array","items":{"type":"string","maxLength":200}},"no-way-back":{"type":"array","items":{"type":"string","maxLength":200}}}},"widens":{"type":"array","maxItems":20,"items":{"type":"string","maxLength":300}},"asked":{"type":"array","maxItems":40,"items":{"type":"object","additionalProperties":false,"required":["ask","answer"],"properties":{"ask":{"type":"string","maxLength":300},"answer":{"type":"string","enum":["yes","no","unsure"]}}}},"summary":{"type":"string","maxLength":1500}}}'
 
       # Its record on the pull request. An answer missing (the model did not
       # finish, or no model is named) is no review (#1624): no record, the

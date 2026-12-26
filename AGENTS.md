@@ -189,11 +189,22 @@ Rules for any coding agent working in `DiluxOne/.github`.
   the review policies) that widens no permission, lane or limit, which
   `scripts/no-widening.py` checks from git before G7 merges it. An
   autopilot pull request of an issue a person accepted (#1229) merges here
-  on its own too when the review is green and it widens no permission,
-  secret, lane or limit, unless it touches what defines the controls
-  (`person-only` in policy/autonomy.yml: the policies, the review, its
-  rules and profiles, the gates, the workflows, this file): those are
-  still a person's to merge.
+  on its own too when the review is green: `accepted` is the person's only
+  step (#1421). When it touches what defines the controls (`person-only`
+  in policy/autonomy.yml: the policies, the review, its rules and
+  profiles, the gates, the workflows, this file) or widens a permission,
+  secret, lane or limit, a second review by another model must not block
+  and must find the accepted issue asks for each one; what the issue does
+  not ask for goes back to the autopilot, and then is asked in words on
+  the issue. Nobody is asked for a merge; whoever accepted it is told once
+  it merges, with how to undo it. The change never judges itself: such a
+  change merges only on the verdict of `main`, dilux-gate's check
+  `Merge verdict`, which `.github/workflows/merge-verdict.yml` writes from
+  `main`'s file with `main`'s scripts (G7's rule for the engine and the
+  second review inside), and which the ruleset of `main` requires by
+  dilux-gate's App; until that rule is there, such a change does not
+  merge. An issue
+  labelled `security` is still a person's to merge.
 - Workflows are reusable (`on: workflow_call`) unless they are specific to this
   repository. Name them after what they do; add a stack suffix (`-wp`) only
   when the steps are stack-specific.

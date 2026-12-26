@@ -2939,7 +2939,7 @@ def rollup_rest(read, repo, number, rollup, head=""):
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
 # changes, so a verdict an older engine gave is decided again.
-DECIDE_VERSION = "1545.1"
+DECIDE_VERSION = "1421.2"
 
 
 def verdict_digest(text=None, version=DECIDE_VERSION):
@@ -7333,13 +7333,22 @@ def review_record(path):
     return record if isinstance(record, dict) else None
 
 
-def second_review_asked(policy, files, labels, sensitive, record, body=""):
+def second_review_asked(policy, files, labels, sensitive, record, body="", widening=None):
     """Whether the second review, by another model, is paid for (#1391 C6):
     only in a product (autonomy.is_product), and only when a reason asks
     for one (autonomy.evidence_asked: git's reasons from FILES, LABELS and
     SENSITIVE, and the first review's RECORD at the head) or the issue
     (BODY) is marked Critical. Every `no` and nothing from git: False.
-    The controls (a person's anyway) ask none. Pure."""
+    The controls (a person's anyway) ask none. #1421: in the engine, when
+    autonomy.engine_asks holds (a `person-only` path in FILES, a line of
+    WIDENING, None being "unknown", C12, a reason) or the issue is
+    Critical; a `security` label (a person's, C10) asks none, and a change
+    that touches no control and widens nothing pays for none (C7). Pure."""
+    if policy.get("engine") and policy.get("where"):
+        if autonomy.person_reasons(policy, [], labels, [], []):
+            return False
+        asks = autonomy.engine_asks(policy, files, widening, sensitive, autonomy.review_reasons(record))
+        return bool(asks) or criticality(body or "") == "critical"
     if not autonomy.is_product(policy):
         return False
     if autonomy.controls(policy, files, []):
@@ -7361,9 +7370,20 @@ def second_record(answer, head):
         return None
     proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
     tests = answer.get("tests") if isinstance(answer.get("tests"), dict) else {}
+    # #1421: what it finds the change widens (its own reading, beside
+    # git's) and, for each ask (autonomy.engine_asks), whether the sealed
+    # issue asks for it: `yes`, `no` or `unsure`; anything else is dropped,
+    # which G7 reads as not asked.
+    widens = answer.get("widens") if isinstance(answer.get("widens"), list) else []
+    asked = {}
+    for item in answer.get("asked") if isinstance(answer.get("asked"), list) else []:
+        if isinstance(item, dict) and isinstance(item.get("ask"), str) and item.get("answer") in ("yes", "no", "unsure"):
+            asked.setdefault(item["ask"].strip()[:300], item["answer"])
     return {"sha": head, "blocking": answer.get("blocking") is not False,
             "proves": {k: proves.get(k) is True for k in ("access", "no-way-back")},
             "tests": {k: [str(p)[:200] for p in (tests.get(k) or []) if isinstance(p, str)][:5] for k in ("access", "no-way-back")},
+            "widens": [one_line(w, 300) for w in widens if isinstance(w, str) and w.strip()][:20],
+            "asked": dict(list(asked.items())[:40]),
             "summary": one_line(str(answer.get("summary") or ""), 1500)}
 
 
@@ -7402,16 +7422,328 @@ def second_comment(record, run_url=""):
     said = "does not block" if record.get("blocking") is False else "blocks"
     proved = ", ".join(k for k, v in (record.get("proves") or {}).items() if v) or "nothing"
     run = f" ([run]({run_url}))" if run_url else ""
+    # #1421: what the change widens and whether the issue asks for it.
+    asked = record.get("asked") or {}
+    widens = record.get("widens") or []
+    lines = "".join(f"- {one_line(a, 300)}: {'asked by the issue' if v == 'yes' else 'not asked' if v == 'no' else 'unsure'}\n"
+                    for a, v in asked.items())
+    lines += "".join(f"- It widens, as it reads it: {one_line(w, 300)}\n" for w in widens)
+    lines = f"\n{lines}" if lines else ""
     text = (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
-            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n\n"
+            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n{lines}\n"
             f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
     return text
+
+
+SECOND_MISSING = "second review missing: "
+ACCEPT_ASKED = "accept asked: "
+
+
+def decision_lane(policy, lane, issue):
+    """The lane G7 decides the engine's change under (#1421 C9): LANE, but
+    `human-issue` for an issue of a policy lane whose `accepted` a person
+    added last (person_accepted), in the organisation's own repository
+    only: a person accepted what the policy alone did not carry. Pure."""
+    if policy.get("engine") and policy.get("where") and lane and lane not in autonomy.PERSON_LANES and person_accepted(issue or {}):
+        return LANE
+    return lane
+
+
+def accept_ask_text(why, repo, issue, pr):
+    """#1421 C9: the issue's comment when the engine's change PR, of an
+    issue accepted by policy, touches a control or widens: what it
+    changes, and that `accepted` on the issue (its link) carries it, to
+    its second review; nothing else waits on a person. Pure."""
+    what = str(why or "")
+    what = what[len(ACCEPT_ASKED):] if what.startswith(ACCEPT_ASKED) else what
+    what = what.split(": only an issue a person accepted", 1)[0]
+    lines = "\n".join(f"- {one_line(p, 300)}" for p in evidence_pieces(what)[:8]) or f"- {one_line(what, 300)}"
+    return (f"{ACCEPT_ASK_MARK}\n#{pr} changes what an issue accepted by policy does not carry here (#1421):\n\n{lines}\n\n"
+            f"If it is wanted, a maintainer who decides here adds `accepted` to https://github.com/{repo}/issues/{issue}: "
+            f"a second review, by another model, then reads whether this issue asks for each one. Nothing else waits on a person.\n\n{AI_LINE}")
+
+
+ACCEPT_ASK_MARK = "<!-- dx-accept-asked -->"
+WIDENING_NOT_ASKED = "widening not asked: "
+
+
+def engine_refusal(asks, record, head=""):
+    """What the second review's RECORD at HEAD leaves unanswered of the
+    engine's ASKS (#1421, autonomy.engine_asks), "" when nothing: no
+    record of this head is "second review missing: …" (it runs at the
+    head, nobody is asked, C2); a record that blocks is "evidence
+    missing: …" with its summary, a fix round (C3); a control or a
+    widening the record does not answer `yes` (the sealed issue asks for
+    it), and a widening of its own reading (`widens`) it does not answer
+    `yes`, is "widening not asked: …", each by name (C4). Only the
+    record's structured keys are read (C11). Pure."""
+    asks = [str(a) for a in asks or []]
+    if not asks:
+        return ""
+    shown = "; ".join(asks)[:300]
+    if not isinstance(record, dict) or not record.get("sha") or (head and record.get("sha") != head):
+        at = f" at {head[:7]}" if head else ""
+        return f"{SECOND_MISSING}it is asked for {shown}, and no second review read this head{at}: it runs at the head"
+    if record.get("blocking") is not False:
+        said = one_line(str(record.get("summary") or ""), 300)
+        return f"{EVIDENCE_MISSING}the second review blocks{': ' + said if said else ''}"
+    asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
+    named = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
+    own = record.get("widens") if isinstance(record.get("widens"), list) else []
+    for w in own:
+        w = str(w).strip()
+        line = w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w
+        if w and line not in named:
+            named.append(line)
+    # second_record keeps each ask cut at 300 characters: both sides are
+    # cut the same way, so a longer ask can still be answered `yes`.
+    cut = lambda a: str(a).strip()[:300]
+    asked = {cut(k): v for k, v in asked.items()}
+    unasked = [a for a in named if asked.get(cut(a)) != "yes"]
+    if unasked:
+        return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
+    return ""
+
+
+# #1421 C6: the change never judges itself. The verdict on the engine's
+# change that touches a control or widens is dilux-gate's check `Merge
+# verdict` (#1529, org.yml `identities.gate`), which the ruleset of `main`
+# requires by dilux-gate's `integration_id`: merge-verdict.yml writes it
+# from `main`'s file (`workflow_run`), with `main`'s scripts and policy,
+# this rule (engine_verdict) and the second review inside, reading the pull
+# request from the API and binding the verdict to its head SHA. No second
+# verdict, App or environment. Until main requires it, G7 in the pull
+# request's own run turns no such merge on ("decided from main").
+ENGINE_MERGE_CHECK = "Merge verdict"
+DECIDED_FROM_MAIN = "decided from main: "
+# The states a required check passes on, as GitHub reads them.
+CHECK_PASSES = ("success", "neutral", "skipped")
+
+
+def engine_merge_source(event, ref, default_branch):
+    """#1421 C6: whether the run that decides is the one only `main` can
+    run: a `workflow_run`, which GitHub runs from the default branch's own
+    file, on that branch. Every other event (a pull request's own run, a
+    `pull_request_target`, a run of another ref) is not. Pure."""
+    default = str(default_branch or "").strip()
+    if not default or event != "workflow_run":
+        return False
+    return ref in (f"refs/heads/{default}", default)
+
+
+def engine_merge_ready(rules, app_id, context=ENGINE_MERGE_CHECK):
+    """#1421 C6: whether the settings the maintainer creates exist: the
+    rules of the default branch (REST `rules/branches/<branch>`, a list)
+    require CONTEXT from the App APP_ID by its `integration_id`. A check
+    of that name from another App, or from any App, is not it; anything
+    unreadable is not ready. Pure."""
+    try:
+        app = int(str(app_id).strip())
+    except ValueError:
+        return False
+    if not isinstance(rules, list):
+        return False
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.get("type") != "required_status_checks":
+            continue
+        for c in ((rule.get("parameters") or {}).get("required_status_checks") or []):
+            if isinstance(c, dict) and c.get("context") == context and c.get("integration_id") == app:
+                return True
+    return False
+
+
+def gate_app_id(conf=None):
+    """dilux-gate's App id (org.yml `identities.gate.id`, #1529), the App
+    whose `Merge verdict` main's ruleset requires: "" when org.yml names
+    none."""
+    gate = ((org.load() if conf is None else conf).get("identities") or {}).get("gate") or {}
+    return str(gate.get("id") or "")
+
+
+def engine_guard(env, conf=None):
+    """#1421 C6: G7's guard in `decide`, from its environment: whether the
+    base branch's rules (REQUIRED_CHECKS, the file of JSON lines
+    auto-merge.yml reads) require `Merge verdict` from dilux-gate (its id
+    from main's org.yml, gate_app_id; GATE_APP_ID only in a test),
+    engine_merge_ready. Nothing, or anything unreadable, is no guard: the
+    command line fails closed."""
+    env = env or {}
+    app = env.get("GATE_APP_ID") or gate_app_id(conf)
+    return engine_merge_ready(read_json_lines(env.get("REQUIRED_CHECKS", "")), app)
+
+
+def required_unmet(required, checks, head, own=ENGINE_MERGE_CHECK):
+    """#1421 C6: what of the default branch's REQUIRED checks ({context,
+    integration_id}, from its rules) did not pass at HEAD in CHECKS (REST
+    check runs). Read by the App that wrote each, never by name alone: a
+    check of the same name from another App does not count; OWN (the
+    verdict itself) is not asked of itself. The last run of each counts.
+    Pure."""
+    out = []
+    for req in required or []:
+        if not isinstance(req, dict) or not req.get("context") or req.get("context") == own:
+            continue
+        app = req.get("integration_id")
+        runs = [c for c in checks or [] if isinstance(c, dict) and c.get("name") == req["context"]
+                and (not c.get("head_sha") or c.get("head_sha") == head)
+                and (app is None or (c.get("app") or {}).get("id") == app)]
+        if not runs:
+            out.append(f"{req['context']}: no run at {head[:7]}")
+            continue
+        last = runs[-1]
+        state = last.get("conclusion") if last.get("status", "completed") == "completed" else "pending"
+        if state not in CHECK_PASSES:
+            out.append(f"{req['context']}: {state or 'pending'}")
+    return out
+
+
+def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record):
+    """#1421 C6: the verdict from `main` on pull request PR (REST) at HEAD,
+    the run's head SHA, with main's POLICY: ("skip", why) when the pull
+    request is not open on DEFAULT at that head (nothing to say);
+    ("success", why) when it is not the engine's change that touches a
+    control or widens (another's, or one with no ask: decided as today;
+    an issue labelled `security` is a person's to merge, as today, C10);
+    ("failure", why) when main's rule refuses it: its ISSUE (ISSUE_QUERY's
+    shape) no longer accepted by a person (C9), its text not the SEALED
+    one, a REQUIRED check not passed at HEAD by its App (required_unmet),
+    or the second review's RECORD at HEAD leaving an ask unanswered
+    (engine_refusal, C2-C4); ("review", why) when only the second review
+    of main's job is missing; ("success", why) when it holds. FILES and
+    WIDENING (None or "unknown": a widening, C12) are read from git by
+    main's scripts. Only structured keys are read, never text (C11). Pure."""
+    pr = pr if isinstance(pr, dict) else {}
+    if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != default or not head \
+            or (pr.get("head") or {}).get("sha") != head:
+        return "skip", f"#{pr.get('number', '?')} is not open on {default} at {head[:7]}: nothing to say"
+    labels = [str(l.get("name") or "") for l in pr.get("labels") or [] if isinstance(l, dict)]
+    if not engine_own_pull(pr):
+        return "success", "not the autopilot's pull request: its checks and its reviewers decide it, as today"
+    asks = autonomy.engine_asks(policy, list(files or []), None if widening is None else list(widening))
+    if not asks:
+        return "success", "it touches no control and widens nothing: G7 decides it, as today"
+    issue = issue if isinstance(issue, dict) else {}
+    issue_labels = [str(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or []) if isinstance(n, dict)]
+    held = [l for l in issue_labels + labels if l in (policy.get("person-merges") or ["security"])]
+    if held:
+        return "success", f"its issue is labelled {held[0]}: a person merges it, as today"
+    shown = "; ".join(asks)[:400]
+    if not person_accepted(issue):
+        return "failure", (f"{ACCEPT_ASKED}{shown}: only an issue a person accepted carries it; "
+                           "add `accepted` to its issue if it is wanted")
+    if not sealed:
+        return "failure", "its issue's text is not the one sealed when it was accepted: it is no longer accepted"
+    unmet = required_unmet(required, checks, head)
+    if unmet:
+        return "failure", "a required check did not pass at the head: " + "; ".join(unmet)[:400]
+    if not isinstance(record, dict) or not record.get("sha"):
+        return "review", f"the second review of main's job reads {head[:7]} for {shown}"
+    refused = engine_refusal(asks, record, head)
+    if refused:
+        return "failure", refused
+    return "success", f"merges by main's rule: a second review that does not block and finds the issue asks for {shown}"
+
+
+def engine_own_pull(pull):
+    """#1421 C6: whether PULL (REST) is the autopilot's own pull request,
+    opened by the bot and labelled `autopilot`: the only one whose merge
+    verdict carries the engine's rule; any other keeps the gates' verdict
+    alone, and merge-verdict.yml reads nothing more of it. Pure."""
+    pull = pull if isinstance(pull, dict) else {}
+    labels = [str(l.get("name") or "") for l in pull.get("labels") or [] if isinstance(l, dict)]
+    return (pull.get("user") or {}).get("login") in BOT_LOGINS and "autopilot" in labels
+
+
+QUEUE_BRANCH = re.compile(r"^gh-readonly-queue/[^/].*/pr-(\d+)-[0-9a-f]{7,64}$")
+
+
+def merge_group_pr(head_branch):
+    """#1421 C6: the pull request a merge group's branch is for
+    (`gh-readonly-queue/<base>/pr-<n>-<sha>`), or None. Pure."""
+    m = QUEUE_BRANCH.match(str(head_branch or ""))
+    return int(m.group(1)) if m else None
+
+
+def carried_verdict(runs, head, app_id, context=ENGINE_MERGE_CHECK):
+    """#1421 C6: the merge group's verdict, carried from the pull request's
+    HEAD: the last check run CONTEXT at HEAD written by the App APP_ID
+    (RUNS, REST check runs), ("success", why) only when it passed; any
+    other App's run of that name, or none, is a failure. Pure."""
+    try:
+        app = int(str(app_id).strip())
+    except ValueError:
+        return "failure", "dilux-gate's App id is not known (org.yml identities.gate.id)"
+    mine = [r for r in runs or [] if isinstance(r, dict) and r.get("name") == context and (r.get("app") or {}).get("id") == app
+            and r.get("head_sha") == head]
+    if not mine:
+        return "failure", f"no verdict from main at the pull request's head {head[:7]}"
+    if mine[-1].get("conclusion") == "success":
+        return "success", f"the verdict from main at the pull request's head {head[:7]}"
+    return "failure", f"the verdict from main at {head[:7]} is {mine[-1].get('conclusion') or 'pending'}"
+
+
+ENGINE_MERGED_MARK = "<!-- dx-engine-merged -->"
+
+
+def merged_note(asks, accepter, sha, pr):
+    """The pull request's comment once the engine's change that needed the
+    second review merged (#1421 C8): a mention of ACCEPTER (whoever added
+    `accepted` last, a person; "" mentions nobody), each control it
+    changed and each widening (ASKS, as autonomy.engine_asks names them),
+    and how to undo it: a pull request that reverts the merge commit SHA.
+    Nothing in it asks for a step. Pure."""
+    who = f"@{accepter}" if accepter else "Whoever accepted its issue"
+    lines = "\n".join(f"- {one_line(a, 300)}" for a in list(asks or [])[:20]) or "- (none named)"
+    return (f"{ENGINE_MERGED_MARK}\n{who}: #{pr} merged with no person's step, after a second review by another model found its issue "
+            f"asks for what it changes in the engine's controls or widens (#1421):\n\n{lines}\n\n"
+            f"To undo it, open a pull request that reverts it: `git revert {sha}` (or GitHub's Revert button on #{pr}). "
+            f"Nothing waits on you: this is so you know.\n\n{AI_LINE}")
+
+
+def merged_note_plan(pulls, comments, issue, sha, bots=None):
+    """#1421 C8: (pull request, note) to post once SHA, a push to main, is
+    the merge of the engine's change that needed the second review; None
+    otherwise. PULLS: the pull requests the commit belongs to (REST); the
+    one whose merge commit is SHA, opened by the bot and labelled
+    `autopilot`. COMMENTS: its comments (REST); the bot's second-review
+    record at its head names what was asked (`asked`, Controls and
+    Widens); the note's marker already there by the bot: None (a re-run
+    posts nothing). ISSUE: the issue it closed, autonomy.ISSUE_QUERY's
+    shape, whose last `accepted` added by a person is mentioned. Pure."""
+    bots = tuple(bots or BOT_LOGINS)
+    pull = next((p for p in pulls or [] if isinstance(p, dict) and p.get("merge_commit_sha") == sha and p.get("merged_at")
+                 and (p.get("user") or {}).get("login") in bots
+                 and "autopilot" in [l.get("name") for l in p.get("labels") or [] if isinstance(l, dict)]), None)
+    if not pull:
+        return None
+    head = (pull.get("head") or {}).get("sha") or ""
+    mine = [c for c in comments or [] if isinstance(c, dict) and (c.get("user") or {}).get("login") in bots]
+    if any(str(c.get("body") or "").startswith(ENGINE_MERGED_MARK) for c in mine):
+        return None
+    record = None
+    for c in mine:
+        body = str(c.get("body") or "")
+        if body.startswith(SECOND_MARK):
+            for m in SECOND_RECORD.finditer(body):
+                try:
+                    rec = json.loads(m.group(1))
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get("sha") == head:
+                    record = rec
+    asks = [a for a in ((record or {}).get("asked") or {}) if str(a).startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
+    if not asks:
+        return None
+    event = autonomy.last_label_event(issue or {}, "accepted") or {}
+    actor = event.get("actor") or {}
+    accepter = actor.get("login") if event.get("__typename") == "LabeledEvent" and actor.get("__typename") == "User" else ""
+    return pull.get("number"), merged_note(asks, accepter or "", sha, pull.get("number"))
 
 
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False, second_review=False, elsewhere=None):
+           review_reasons=False, second_review=False, main_guard=None, elsewhere=None):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -7462,6 +7794,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     reason's test, run green by a required check (evidence_missing).
     What is missing is refused as "evidence missing: …", which
     fixable_refusal sends back to the autopilot as a round.
+    #1421 C6: MAIN_GUARD (engine_guard) is whether main's rules require its
+    own verdict (engine_merge_ready);
+    without it, the engine's change that touches a control or widens is
+    refused "decided from main: …" once everything else holds: it waits on
+    main's verdict, never on a person and never on a round. None: not
+    asked (the old callers).
     #1641: a criterion the sealed Spec places in another repository
     (issue-schema.py elsewhere_of) asks neither a test here nor the
     review's verdict: ELSEWHERE, the state of each placed issue
@@ -7500,11 +7838,24 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     person_lane = lane_name in autonomy.PERSON_LANES
     # #1391: a product's pull request of an issue a person accepted.
     product = person_lane and autonomy.is_product(policy)
+    # #1421: the engine's own pull request of an issue a person accepted:
+    # what used to be a person's asks the second review (engine_asks).
+    engine_own = person_lane and bool(policy.get("engine"))
     critical = criticality(body) == "critical"
-    if critical and not product:
+    if critical and not product and not engine_own:
         return False, "the issue is marked Critical: a person merges it"
     asks = []
-    if product:
+    engine = []
+    if engine_own:
+        # C10: a `security` (or another `person-merges`) label is still a
+        # person's, as today.
+        held = autonomy.person_reasons(policy, [], list(issue_labels or []) + list(pr_labels or []), [], [])
+        if held:
+            return False, autonomy.say_reasons(held)
+        engine = autonomy.engine_asks(policy, files, widening, sensitive, [] if review_reasons is False else review_reasons)
+        if critical:
+            engine.append("Critical: the issue is marked Critical")
+    elif product:
         held = autonomy.controls(policy, files, ["unknown"] if widening is None else list(widening))
         if held:
             return False, autonomy.say_reasons(held)
@@ -7531,7 +7882,15 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # The golden rule (#397, autonomy.py constitution_merge): a protected
     # path is a person's, but in the reproduced bug's lane when the change
     # widens no permission, lane or limit; then its own caps apply.
-    may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening))
+    may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening),
+                                            second=engine_own)
+    if not may and policy.get("engine") and policy.get("where") and not person_lane:
+        # #1421 C9: in the engine, a change of an issue accepted by policy
+        # that touches a control or widens asks for `accepted` on its issue;
+        # once a person adds it, it is a person's issue (decision_lane).
+        held = autonomy.engine_asks(policy, files, widening) or [f"{autonomy.ENGINE_CONTROLS}{p}" for p in protected[:3]]
+        return False, (f"{ACCEPT_ASKED}{'; '.join(held)[:400]}: only an issue a person accepted carries it; "
+                       "add `accepted` to its issue if it is wanted")
     if not may:
         return False, caps
     # Security-sensitive code (#287): a permission, a nonce, SQL, what runs
@@ -7558,7 +7917,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, f"complexity {complexity} is above the lane's {caps.get('max-complexity', 'none')}"
     # #1344: the reasons the review answers (its record at this head): one
     # answered yes or unsure, or not at all, is a person's.
-    if person_lane and not product and review_reasons is not False and review_reasons:
+    if person_lane and not product and not engine_own and review_reasons is not False and review_reasons:
         return False, autonomy.say_reasons(list(review_reasons))
     # G3 again, by the issue's Type: a Feature's Spec has its phases (#193).
     g3 = schema.check(body, "spec", issue_type=issue_type or None, threats=list(threats or []))
@@ -7607,6 +7966,10 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             missing.insert(0, f"`{TEST_FIRST_CHECK}` {said}{at}: each criterion's test must fail at the base and pass at the head")
         if missing:
             return False, EVIDENCE_MISSING + "; ".join(missing)
+    if engine:
+        refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
+        if refused:
+            return False, refused
     # #1641: the criteria placed in another repository, judged from their issues.
     met_elsewhere = []
     if placed:
@@ -7615,7 +7978,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             return False, "; ".join(f"{i}: {why}" for i, why in unmet_elsewhere) + " (G6)"
         if waits:
             return False, ELSEWHERE_WAIT + ", ".join(f"{i} {url}" for i, url in waits) + " (G6)"
+    if engine and main_guard is False:
+        return False, (f"{DECIDED_FROM_MAIN}it changes {'; '.join(engine)[:300]}, which only the verdict from main "
+                       f"(merge-verdict.yml, dilux-gate's check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
     passed = ", its required check green at the head" if head_checks is not None else ""
+    if engine:
+        passed += ", a second review that does not block and finds the issue asks for " + "; ".join(engine)[:300]
     if asks:
         passed += ", its evidence for " + ", ".join(dict.fromkeys(a["reason"] for a in asks)) + " (a second review and the reasons' tests)"
     if head_checks is not None and fixed:
@@ -9180,14 +9548,17 @@ def fixable_refusal(why):
     decide's reason: `criteria` (the review does not find a criterion
     met), `description` (the description does not match the code),
     `untested` (a criterion's test no required check runs, criteria_unmet),
-    `evidence` (#1391: a product's reason lacks its evidence, decide), or
-    "" for anything else, which stays a person's. Pure."""
+    `evidence` (#1391: a product's reason lacks its evidence, decide),
+    `widening` (#1421: the engine's change widens what its issue does not
+    ask for, each named), or "" for anything else, which stays a person's. Pure."""
     why = str(why or "").strip()
     if why.startswith(ELSEWHERE_WAIT):
         # #1641: nothing pushed here closes another repository's issue.
         return ""
     if why.startswith(EVIDENCE_MISSING):
         return "evidence"
+    if why.startswith(WIDENING_NOT_ASKED):
+        return "widening"
     if why == "the description does not match the code":
         return "description"
     if REFUSAL_CRITERIA.match(why):
@@ -9283,6 +9654,58 @@ def evidence_stop_apply(repo, pr, issue, why):
     if fixable_refusal(why) != "evidence" or not issue:
         return False
     gh("issue", "comment", str(issue), "--repo", repo, "--body", evidence_stop_text(why, pr))
+    gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
+    record_stop(repo, pr, "g7")
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    return True
+
+
+def widening_names(why):
+    """The controls and widenings a refusal "widening not asked: …" names
+    (#1421), one each, without their "Controls: " or "Widens: " prefix
+    kept apart: (kind, name). Pure."""
+    why = str(why or "")
+    if why.startswith(WIDENING_NOT_ASKED):
+        why = why[len(WIDENING_NOT_ASKED):]
+    out = []
+    for piece in evidence_pieces(why):
+        if piece.startswith(autonomy.ENGINE_CONTROLS):
+            out.append(("control", piece[len(autonomy.ENGINE_CONTROLS):].strip()))
+        elif piece.startswith(autonomy.ENGINE_WIDENS):
+            out.append(("widens", piece[len(autonomy.ENGINE_WIDENS):].strip()))
+        elif piece.strip():
+            out.append(("widens", piece.strip()))
+    return out
+
+
+def widening_stop_text(why, pr):
+    """The issue's comment when the engine's pull request PR spent its
+    rounds while G7 still refuses it for what its issue does not ask
+    (#1421 C5): each control and widening, named, with one question
+    answered in words ("Is <it> wanted for this issue? Answer yes or no
+    here."); nothing asks for a person's step on the pull request. An
+    answer `yes` from someone who decides is read by the next round as
+    part of what the issue asks. Pure."""
+    names = widening_names(why)[:8] or [("widens", one_line(why, 300))]
+    lines = "\n".join(f"- Is {one_line(n, 300)} wanted for this issue? Answer yes or no here." if k == "widens" else
+                      f"- Is the change to {one_line(n, 300)} wanted for this issue? Answer yes or no here." for k, n in names)
+    text = (f"#{pr} spent its rounds and still widens what this issue does not ask for, as the second review, by another model, "
+            f"reads it, so it waits for your answer.\n\n{lines}\n\nWhat this issue asks decides it here, not a person's step on #{pr}.")
+    return stop_body(text, f"::error::G7 refused #{pr}: {one_line(why, 240)}",
+                     "answer each question above in words, yes or no, with why; the autopilot goes on from your answer.")
+
+
+def widening_stop_apply(repo, pr, issue, why):
+    """#1421 C5: the stop of the engine's pull request PR whose rounds ran
+    out while G7 still refuses it for a widening its issue does not ask:
+    widening_stop_text on its issue ISSUE and `needs-human` on PR, the
+    stop path's label. False when WHY is not such a refusal. Raises when
+    a write fails."""
+    if fixable_refusal(why) != "widening" or not issue:
+        return False
+    # #1062 C5: widening_stop_text builds the stop with stop_body(): the
+    # log line it quotes and its one action.
+    gh("issue", "comment", str(issue), "--repo", repo, "--body", widening_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
     record_stop(repo, pr, "g7")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
@@ -9997,6 +10420,16 @@ def refusal_note(refusal):
     kind = refusal["kind"]
     if kind == "description":
         return f"G7, the merge decision, refused to merge it: {why}."
+    if kind == "widening":
+        return (f"G7, the merge decision, refused to merge it: {why}. Each of these is a control of the engine this change touches "
+                "or something it widens (a permission, a secret, a lane or a limit) that the second review, by another model, does not "
+                "find the accepted issue asks for (#1421). Take out of the change each one the issue's PRD and Spec do not ask for; keep "
+                "only what they ask, and make plain in the code and the description where they ask it. When the issue does need it and "
+                "does not say so, stop and say which widening it needs and why: its issue is asked in words.")
+    if kind == "evidence" and "the second review blocks" in why:
+        return (f"G7, the merge decision, refused to merge it: {why}. The second review, by another model, read the diff, the sealed "
+                "PRD and the Spec and found what is above (#1421). Fix it in the code and its tests, as the PRD and the Spec say it; "
+                "the second review reads the new head again.")
     if kind == "evidence":
         return (f"G7, the merge decision, refused to merge it: {why}. This change touches a reason (Security, Access, Rules or No way "
                 "back) that is proved by evidence, not by a person (#1391). For Access or Security, add a test that shows an unauthorised "
@@ -12891,6 +13324,46 @@ Clamp the value in Sum::add.
            dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "labels": ["needs-human"], "prs": []})[0],
            dependabot_red_step(DEPENDABOT_CENTRAL, dep, dep_fix, None)[0], dependabot_red_step("o/r", dict(dep, author={"login": "x"}), dep_fix, None)[0]],
           ["rerun", "open", "supersede", "close", "", ""])
+    eng_asks = ["Controls: policy/autonomy.yml", "Widens: x.yml: job a gets contents: write"]
+    eng_rec = {"sha": "h", "blocking": False, "widens": [], "asked": {a: "yes" for a in eng_asks}}
+    check("#1421 engine_refusal: missing, of another head, blocking, not asked, answered; nothing asked, nothing refused",
+          [engine_refusal(eng_asks, None, "h").split(":")[0], engine_refusal(eng_asks, dict(eng_rec, sha="o"), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(eng_rec, blocking=True), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(eng_rec, asked={eng_asks[0]: "yes", eng_asks[1]: "unsure"}), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(eng_rec, widens=["a secret"]), "h"), engine_refusal(eng_asks, eng_rec, "h"),
+           engine_refusal([], None, "h")],
+          ["second review missing", "second review missing", "evidence missing", "widening not asked",
+           "widening not asked: Widens: a secret", "", ""])
+    check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
+          [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
+           engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
+          [True, False, False, False])
+    eng_rules = [{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": ENGINE_MERGE_CHECK, "integration_id": 9}]}}]
+    gate_conf = {"identities": {"gate": {"app": "dilux-gate", "id": 9, "check": ENGINE_MERGE_CHECK}}}
+    check("#1421 C6 engine_merge_ready: main's rules require dilux-gate's check by its id; engine_guard fails closed",
+          [engine_merge_ready(eng_rules, "9"), engine_merge_ready(eng_rules, "8"), engine_merge_ready(eng_rules, ""), engine_merge_ready(None, "9"),
+           engine_guard({}, gate_conf), engine_guard({"GATE_APP_ID": "9"}, gate_conf), gate_app_id(gate_conf), gate_app_id({}),
+           ENGINE_MERGE_CHECK == verdict_identity()[0]],
+          [True, False, False, False, False, False, "9", "", True])
+    check("#1421 C6 required_unmet: by the App that owns the check, never by name; the verdict not asked of itself",
+          [required_unmet([{"context": "A", "integration_id": 1}, {"context": ENGINE_MERGE_CHECK, "integration_id": 9}],
+                          [{"name": "A", "app": {"id": 1}, "status": "completed", "conclusion": "success"}], "h"),
+           required_unmet([{"context": "A", "integration_id": 1}], [{"name": "A", "app": {"id": 2}, "conclusion": "success"}], "h")],
+          [[], ["A: no run at h"]])
+    check("#1421 C6 engine_own_pull: the bot's pull request labelled autopilot, nobody else's",
+          [engine_own_pull({"user": {"login": BOT}, "labels": [{"name": "autopilot"}]}), engine_own_pull({"user": {"login": BOT}, "labels": []}),
+           engine_own_pull({"user": {"login": "someone"}, "labels": [{"name": "autopilot"}]}), engine_own_pull(None)],
+          [True, False, False, False])
+    check("#1421 C6 merge_group_pr and carried_verdict: the pull request's head, by the App",
+          [merge_group_pr("gh-readonly-queue/main/pr-12-abcdef1"), merge_group_pr("feat/1-x"),
+           carried_verdict([{"name": ENGINE_MERGE_CHECK, "app": {"id": 9}, "head_sha": "h", "conclusion": "success"}], "h", "9")[0],
+           carried_verdict([{"name": ENGINE_MERGE_CHECK, "app": {"id": 8}, "head_sha": "h", "conclusion": "success"}], "h", "9")[0]],
+          [12, None, "success", "failure"])
+    check("#1421 C5 widening_names and widening_stop_text: each named, asked in words",
+          (widening_names("widening not asked: Widens: a: b; Controls: policy/x.yml"),
+           "Is a: b wanted for this issue? Answer yes or no here." in widening_stop_text("widening not asked: Widens: a: b", 3),
+           fixable_refusal("widening not asked: Widens: a: b")),
+          ([("widens", "a: b"), ("control", "policy/x.yml")], True, "widening"))
     check("#1654 dependabot_red_step: only a pull request that changes files supersedes; an empty or unread one leaves it open",
           [dependabot_red_step("o/r", dep, dep_fix, {"state": "OPEN", "prs": [{"state": "OPEN", "url": "u", "changedFiles": n}]})[0]
            for n in (1, 0, None, True, -1, "2")]
@@ -12979,6 +13452,75 @@ def gh(*args, input_text=None):
     return out.stdout
 
 
+def engine_cli(mode, repo, pol):
+    """#1421 C6, for merge-verdict.yml (the verdict from main), each read
+    from the API with the job's tokens, nothing of the pull request's run
+    taken as true. Writes `key=value` lines to stdout (GITHUB_OUTPUT).
+    engine-pr: the open pull request on DEFAULT whose head is HEAD_SHA
+      (pr, base, head, issue: the one it closes, when one), or nothing,
+      as for one that is not the autopilot's own (engine_own_pull).
+    engine-verdict: engine_verdict on PR at HEAD_SHA, FILES and WIDENING
+      (files of lines; WIDENING missing: unknown), SEALED (`match` when
+      receipts.py verify-prd said so), ANSWER (the second review's
+      structured answer of this job, a file; missing: none) -> state, why.
+    engine-carry: a merge group's (HEAD_BRANCH) verdict carried from its
+      pull request's head, by dilux-gate (APP_ID, or org.yml's
+      identities.gate.id; carried_verdict)."""
+    head = os.environ.get("HEAD_SHA", "")
+    default = os.environ.get("DEFAULT", "")
+    out = lambda k, v: print(f"{k}={one_line(str(v), 900)}")
+    if mode == "engine-carry":
+        number = merge_group_pr(os.environ.get("HEAD_BRANCH", ""))
+        if number is None:
+            out("state", "failure"); out("why", "not a merge group's branch"); return 0
+        pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+        at = (pull.get("head") or {}).get("sha") or ""
+        pages = json.loads(gh("api", f"repos/{repo}/commits/{at}/check-runs?check_name={urllib.parse.quote(ENGINE_MERGE_CHECK)}&per_page=100",
+                              "--paginate", "--slurp") or "[]")
+        runs = sorted((r for page in pages for r in page.get("check_runs") or []), key=lambda r: str(r.get("completed_at") or r.get("started_at") or ""))
+        state, why = carried_verdict(runs, at, os.environ.get("APP_ID", "") or gate_app_id())
+        out("state", state); out("why", f"#{number}: {why}")
+        return 0
+    if mode == "engine-pr":
+        try:
+            pulls = json.loads(gh("api", f"repos/{repo}/commits/{head}/pulls") or "[]")
+        except (RuntimeError, ValueError):
+            pulls = []  # a fork's head is not this repository's commit
+        pulls = pulls if isinstance(pulls, list) else []
+        pull = next((p for p in pulls if isinstance(p, dict) and p.get("state") == "open" and (p.get("head") or {}).get("sha") == head
+                     and (p.get("base") or {}).get("ref") == default), None)
+        if pull is None:
+            # A fork's head is not this repository's commit: its open pulls.
+            pages = json.loads(gh("api", f"repos/{repo}/pulls?state=open&base={urllib.parse.quote(default)}&per_page=100", "--paginate", "--slurp") or "[]")
+            pull = next((p for page in pages for p in page if (p.get("head") or {}).get("sha") == head), None)
+        if pull is None or not engine_own_pull(pull):
+            return 0  # nothing of the engine's: the gates' verdict alone
+        issue = gh("pr", "view", str(pull["number"]), "--repo", repo, "--json", "closingIssuesReferences",
+                   "--jq", "[.closingIssuesReferences[].number] | select(length == 1) | .[0]").strip()
+        out("pr", pull["number"]); out("base", (pull.get("base") or {}).get("sha") or ""); out("head", head); out("issue", issue)
+        return 0
+    read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+    number = os.environ.get("PR", "")
+    pull = json.loads(gh("api", f"repos/{repo}/pulls/{number}"))
+    issue_no = os.environ.get("ISSUE", "")
+    issue = autonomy.read_issue(repo, int(issue_no)) if issue_no.isdigit() else {}
+    rules = json.loads(gh("api", f"repos/{repo}/rules/branches/{urllib.parse.quote(default)}?per_page=100", "--paginate", "--slurp") or "[]")
+    required = [c for page in rules for rule in page if isinstance(rule, dict) and rule.get("type") == "required_status_checks"
+                for c in ((rule.get("parameters") or {}).get("required_status_checks") or [])]
+    pages = json.loads(gh("api", f"repos/{repo}/commits/{head}/check-runs?per_page=100", "--paginate", "--slurp") or "[]")
+    checks = sorted((r for page in pages for r in page.get("check_runs") or []), key=lambda r: str(r.get("completed_at") or r.get("started_at") or ""))
+    record = None
+    if os.environ.get("ANSWER") and os.path.exists(os.environ["ANSWER"]):
+        try:
+            answer = json.loads(open(os.environ["ANSWER"], encoding="utf-8").read() or "null")
+        except ValueError:
+            answer = None
+        record = second_record(answer, head)
+    widening = read_lines("WIDENING") if os.environ.get("WIDENING") and os.path.exists(os.environ["WIDENING"]) else None
+    state, why = engine_verdict(pol, pull, head, default, read_lines("FILES"), widening, issue,
+                                os.environ.get("SEALED", "") == "match", required, checks, record)
+    out("state", state); out("why", why)
+    return 0
 # #1440: the most open pull requests one list reads (gh follows every page
 # up to it); a list that reaches it says so, and the rest wait for the next
 # sweep.
@@ -18392,6 +18934,58 @@ def main(argv):
             return 1
         print(f"#{pr}: its description changed after the review: a full review of {head[:12]} is asked for (review:full and an edit).")
         return 0
+    if argv[:1] == ["accept-ask"]:
+        # #1421 C9, for auto-merge.yml: WHY, G7's "accept asked: …" on the
+        # engine's change of an issue accepted by policy: accept_ask_text on
+        # the issue PR closes, once (its marker). Exit 0 when asked or asked
+        # already, 1 when it is not such a refusal.
+        why = os.environ.get("WHY", "")
+        try:
+            if not why.startswith(ACCEPT_ASKED):
+                print(f"not a refusal that asks for accepted: {why}")
+                return 1
+            info = pr_json(repo, pr, "author,labels,closingIssuesReferences")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not an autopilot pull request of the bot's")
+                return 1
+            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+            if not issues:
+                print("no issue to ask it on")
+                return 1
+            number_ = issues[0]["number"]
+            if not any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
+                       for c in issue_comments(repo, number_)):
+                gh("issue", "comment", str(number_), "--repo", repo, "--body", accept_ask_text(why, repo, number_, pr))
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the ask could not be written ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its issue is asked for `accepted`; nobody is asked to merge it.")
+        return 0
+    if argv[:1] == ["widening-stop"]:
+        # #1421 C5, for auto-merge.yml once refusal-fix asked no round (the
+        # rounds spent): WHY, G7's refusal for a widening its issue does not
+        # ask, asked in words on the issue PR closes, and `needs-human`.
+        # Exit 0 when it stopped, 1 when it is not such a refusal.
+        why = os.environ.get("WHY", "")
+        try:
+            if fixable_refusal(why) != "widening":
+                print(f"not a refusal for a widening: {why}")
+                return 1
+            info = pr_json(repo, pr, "isDraft,author,labels,closingIssuesReferences")
+            labels = [l.get("name") for l in info.get("labels") or []]
+            if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+                print("not a ready autopilot pull request of the bot's")
+                return 1
+            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+            if not issues or not widening_stop_apply(repo, pr, issues[0]["number"], why):
+                print("no issue to say it on")
+                return 1
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the stop could not be written ({str(err)[:300]})")
+            return 1
+        print(f"#{pr}: its rounds are spent and it still widens what its issue does not ask: the issue asks, in words.")
+        return 0
     if argv[:1] == ["evidence-stop"]:
         # #1391 C10, for auto-merge.yml once refusal-fix asked no round (the
         # rounds spent): WHY, G7's evidence refusal, on the issue PR closes
@@ -19526,6 +20120,10 @@ def main(argv):
             return 1
         own, own_why = own_bug_status(repo, number, issue)
         name, why = which_lane(pol, issue, autonomy.read_run(issue, repo), repo, var, own, own_why)
+        if name and os.environ.get("DECISION") == "true":
+            # #1421 C9: G7 decides a policy lane's issue a person accepted
+            # as that person's.
+            name = decision_lane(pol, name, issue)
         print(name or why)
         if name:
             print(f"#{number}: lane {name}, {why}", file=sys.stderr)
@@ -19633,8 +20231,51 @@ def main(argv):
         # #1391 C6, for claude-review.yml: whether the second review runs.
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
         asked = second_review_asked(pol, read_lines("FILES"), read_lines("ISSUE_LABELS") + read_lines("PR_LABELS"), read_lines("SENSITIVE"),
-                                    review_record(os.environ.get("CRITERIA_VERDICT", "")), body)
+                                    review_record(os.environ.get("CRITERIA_VERDICT", "")), body,
+                                    widening=read_lines("WIDENING") if os.environ.get("WIDENING") else None)
         print("true" if asked else "false")
+        return 0
+    if argv[:1] == ["engine-source"]:
+        # #1421 C6, for merge-verdict.yml: exit 0 only in the run only main
+        # can run (engine_merge_source: EVENT, REF, DEFAULT).
+        if engine_merge_source(os.environ.get("EVENT", ""), os.environ.get("REF", ""), os.environ.get("DEFAULT", "")):
+            return 0
+        print("Only a workflow_run from the default branch gives the engine's merge verdict.", file=sys.stderr)
+        return 1
+    if argv[:1] in (["engine-pr"], ["engine-verdict"], ["engine-carry"]):
+        return engine_cli(argv[0], repo, pol)
+    if argv[:1] == ["engine-asks"]:
+        # #1421, for claude-review.yml's second brief: what the engine's
+        # change asks the second review (its controls and widenings, from
+        # FILES and WIDENING), one per line; nothing outside the engine.
+        read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+        if pol.get("engine") and pol.get("where"):
+            for line in autonomy.engine_asks(pol, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else None):
+                print(line)
+        return 0
+    if argv[:1] == ["merged-note"]:
+        # #1421 C8, for pull-request-engine.yml's `merged-note` job on a push to
+        # main (SHA): merged_note_plan on the pull request it merged, then
+        # its note, once. Exit 0 when posted or nothing to tell.
+        sha = os.environ.get("SHA", "")
+        try:
+            pulls = json.loads(gh("api", f"repos/{repo}/commits/{sha}/pulls") or "[]")
+            pull = next((p for p in pulls if isinstance(p, dict) and p.get("merge_commit_sha") == sha), None)
+            if not pull:
+                print(f"{sha[:12]} is no pull request's merge: nothing to tell")
+                return 0
+            comments = issue_comments(repo, pull["number"])
+            closing = pr_json(repo, pull["number"], "closingIssuesReferences").get("closingIssuesReferences") or []
+            issue = autonomy.read_issue(repo, closing[0]["number"]) if len(closing) == 1 else {}
+            planned = merged_note_plan(pulls, comments, issue, sha)
+            if not planned:
+                print(f"#{pull['number']}: nothing to tell (no second review asked, or told already)")
+                return 0
+            gh("pr", "comment", str(planned[0]), "--repo", repo, "--body", planned[1])
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"::warning::The note on the merged change could not be written ({str(err)[:300]}).")
+            return 1
+        print(f"#{planned[0]}: whoever accepted its issue is told what it changed and how to undo it.")
         return 0
     if argv[:1] == ["second-done"]:
         # #1624, for claude-review.yml: whether HEAD's second review is
@@ -19704,6 +20345,7 @@ def main(argv):
                          pr_labels=read_lines("PR_LABELS"),
                          review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))),
                          second_review=review_record(os.environ.get("SECOND_REVIEW", "")),
+                         main_guard=engine_guard(os.environ),
                          elsewhere=elsewhere_states(os.environ.get("ELSEWHERE", "")))
         print(why)
         return 0 if ok else 1
