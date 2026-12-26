@@ -28,7 +28,7 @@ def merges(run):
 def test_every_auto_merge_path_passes_the_credits_body():
     """C4: the merge queue squashes with the body given to --auto; every
     step that enables it (the autopilot's, a revert's, a release's, a sync
-    run's and the usual decision) composes that body through credits.py,
+    run's, Dependabot's and the usual decision) composes that body through credits.py,
     and nothing else writes co-authors."""
     seen = 0
     for step in steps("auto-merge.yml", "decide"):
@@ -39,7 +39,7 @@ def test_every_auto_merge_path_passes_the_credits_body():
             before = run[: run.index(line)]
             assert before.rfind(CREDITS) > before.rfind("body=$(gh "), step.get("name")
             assert CREDITS in before, step.get("name")
-    assert seen == 5
+    assert seen == 6
     text = (ROOT / ".github/workflows/auto-merge.yml").read_text(encoding="utf-8")
     assert "grep -iE '^co-authored-by:'" not in text
 

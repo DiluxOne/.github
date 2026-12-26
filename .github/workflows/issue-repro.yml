@@ -168,6 +168,12 @@ name: Issue reproduction
 #         trigger: triage
 #         triage-bug: ${{ needs.triage.outputs.bug }}
 #       secrets: inherit
+#
+# The job's own token (#1631): `write` and `report` (which install the
+# waiting gh for it) pass github.token to the waiting gh's `--install` step
+# (DX_JOB_TOKEN), so their reads of this repository's issues, pull requests,
+# checks and runs use the job's token instead of the App's shared budget
+# (scripts/gh-wait.sh, docs/workflows.md); no permission is wider.
 
 on:
   workflow_call:
@@ -204,6 +210,26 @@ on:
       # The maintainer's Claude subscription (`claude setup-token`); the API
       # key is used only when it is missing.
       CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      # #1400: up to nine more tokens, each optional; only the chooser's
+      # step (.github/actions/claude-token) names them.
+      CLAUDE_CODE_OAUTH_TOKEN_2:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_3:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_4:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_5:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_6:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_7:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_8:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_9:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN_10:
         required: false
       ANTHROPIC_API_KEY:
         required: false
@@ -296,6 +322,15 @@ jobs:
 
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      # GitHub's API rate limit (#925): gh waits for its reset, within this
+      # job's time (scripts/gh-wait.sh), and reads its own repository with
+      # the job's own token (#1631).
+      - name: The waiting gh (#1631)
+        env:
+          TIMEOUT: 25
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - name: Who asked, by label
         id: who
@@ -489,6 +524,24 @@ jobs:
           } > .dx-central/brief.md
           echo "Brief: $(wc -c < .dx-central/brief.md) bytes."
 
+      - name: The Claude token (#1400)
+        id: token
+        if: (steps.cap.outputs.run == 'true' && steps.way.outputs.sandbox == 'php-unit' && steps.way.outputs.fixed == '') || (steps.cap.outputs.run == 'true' && steps.way.outputs.sandbox != 'php-unit' && steps.way.outputs.fixed == '')
+        uses: ./.dx-central/.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: ${{ steps.policy.outputs.model }}
+
       - name: Write the test
         id: claude
         if: steps.cap.outputs.run == 'true' && steps.way.outputs.sandbox == 'php-unit' && steps.way.outputs.fixed == ''
@@ -496,8 +549,8 @@ jobs:
         timeout-minutes: 15
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           # The label that starts this is set by the triage bot.
           allowed_bots: ${{ steps.bot.outputs.app-slug }}
@@ -556,8 +609,8 @@ jobs:
         timeout-minutes: 15
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           allowed_bots: ${{ steps.bot.outputs.app-slug }}
           # A stranger's report starts it from the triage (#658). Safe here,
@@ -705,6 +758,19 @@ jobs:
           for l in repro:run repro:again repro:retry repro:unblocked; do gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$l" >/dev/null 2>&1 || true; done
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '<!-- dx-repro-broke -->\nThe reproduction broke before it could write a test: a step of its own failed (%s), not the report. It is not confirmed, and a person takes it from here (%s); %s tries again once it is fixed.\n\n<sub>🤖 Issue reproduction</sub>' "$RUN_URL" "${BT}needs-human${BT}" "${BT}repro:again${BT}")" >/dev/null
 
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
+
   run:
     name: Run the test (no secrets)
     needs: write
@@ -831,13 +897,42 @@ jobs:
           mkdir -p .dx-diagnose
           cp "$RUNNER_TEMP/handover/test" .dx-diagnose/test.php
           head -c 6000 "$RUNNER_TEMP/handover/output-tail.txt" 2>/dev/null > .dx-diagnose/output.txt || : > .dx-diagnose/output.txt
+
+      # The engine's chooser of the Claude token (#1400).
+      - name: The organisation's Claude token chooser (#1400)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DiluxOne/.github
+          ref: ${{ inputs.central-ref || job.workflow_sha }}
+          path: .dx-central
+          persist-credentials: false
+      - name: The organisation's configuration (#197)
+        run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      - name: The Claude token (#1400)
+        id: token
+        uses: ./.dx-central/.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: claude-opus-5-5
+
       - name: Diagnose
         id: diag
         continue-on-error: true
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1.0.298
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          anthropic_api_key: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN == '' && secrets.ANTHROPIC_API_KEY || '' }}
+          claude_code_oauth_token: ${{ steps.token.outputs.token }}
+          anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
           # The run a stranger's report started (#658). Safe here: this job's
           # token reads contents alone, and the model has Read, Glob and Grep.
@@ -903,6 +998,15 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+
+      # GitHub's API rate limit (#925): gh waits for its reset, within this
+      # job's time (scripts/gh-wait.sh), and reads its own repository with
+      # the job's own token (#1631).
+      - name: The waiting gh (#1631)
+        env:
+          TIMEOUT: 10
+          DX_JOB_TOKEN: ${{ github.token }} # #1631: its reads of its own repository, with its own token
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
       # Whether a reproduced bug goes to the `bugfix-reproduced` lane: the
       # autopilot on (the policy, this repository's .github/autonomy.yml,
       # DX_AUTOPILOT) and the lane on here (scripts/autonomy.py). If not, the
@@ -1330,6 +1434,19 @@ jobs:
           gh label create needs-human --repo "$GITHUB_REPOSITORY" --color D93F0B --description "A person takes it from here" --force >/dev/null || true
           gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\nThe failing test is on the branch %s. Handing the fix to the autopilot failed part-way (%s), so a maintainer takes it from here.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$(cat "$RUNNER_TEMP/reproduced.md" 2>/dev/null || echo Reproduced.)" "$BRANCH" "$RUN_URL")" >/dev/null
+
+      # The job's spend of the App's shared budget, in its summary (#1200).
+      - name: The API calls it spent
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          # Only a waiting gh that knows --spent (an older one passes it on
+          # to gh, #1205), and a report never fails the job.
+          w="$RUNNER_TEMP/dx-gh/gh"
+          if grep -qs -e --spent "$w"; then
+            "$w" --spent || echo "::notice::The API spend could not be reported; it is only a report."
+          fi
 
   # A bug reproduced by its run: one the release lane opens (#699 C6), or a
   # failing nightly run's `ci:weekly` issue (#1328, weekly-failure.yml,

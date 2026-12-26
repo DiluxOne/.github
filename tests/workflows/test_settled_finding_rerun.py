@@ -282,6 +282,8 @@ esac"""
         "with open(os.environ['DX_CALLS'], 'a') as f:\n"
         "    f.write(json.dumps(['deciders', os.environ.get('NUMBER'), os.environ.get('PR')] + sys.argv[1:]) + '\\n')\n"
         f"sys.exit({code})\n")
+    # Its closing-issue names none that GitHub did not link (#1605).
+    (scripts / "autopilot.py").write_text("")
     env = {"PR": "8", "LOGIN": "alice", "GH_TOKEN": "t"}
     return run(step("review-reply.yml", "decides"), tmp_path, env=env, stubs={"gh": gh}, central=False)
 

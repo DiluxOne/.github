@@ -19,7 +19,13 @@
         an issue's first section (LEADING_MARKS), as JSON (#699).
   issue-schema.py criteria                   print the PRD's acceptance criteria
                                              of the issue body on stdin (G6),
-        but main-red.py's old after-merge one (#1548, after_merge)
+        but main-red.py's old after-merge one (#1548, after_merge); a
+        criterion the sealed Spec places in another repository carries a
+        note that G6 judges it from that issue (#1641, elsewhere_of)
+  issue-schema.py placed                     the criteria the Spec of the issue
+        body on stdin places in another repository (#1641, elsewhere_of),
+        as JSON; exit 0 when there is one, 1 when none: auto-merge.yml
+        mints the token that reads their issues only then
   issue-schema.py hash prd|spec              print the SHA-256 of that part,
         normalised (#81 seals it): line endings, trailing spaces, HTML
         comments and runs of blank lines do not change it; a word does.
@@ -72,6 +78,7 @@ Environment: ISSUE_SCHEMA, the schema (default: policy/issue-schema.yml next
 to this script).
 """
 import hashlib
+import io
 import json
 import os
 import re
@@ -359,6 +366,40 @@ def held(body):
     the old after-merge one of main-red.py's issues (after_merge)."""
     skip = set(after_merge(body))
     return [i for i in check(body)["criteria"] if i not in skip]
+
+
+# #1641: a criterion the sealed Spec places in another repository, on its own
+# line of `### Spec: tests`: that repository's issue, `- C2 → owner/name#12`,
+# or the repository alone, `- C2 → owner/name` (no issue carries it). With
+# no `#N`, a name with a dot past its first character is a file (a test
+# path), never a repository.
+PLACED = re.compile(r"^\s*[-*]\s*(C\d+)\s*(?:→|->)\s*`?([A-Za-z0-9-]+)/([A-Za-z0-9._-]+?)(?:#(\d+))?`?\s*$")
+
+
+def elsewhere_of(body):
+    """{id: {"repo": "owner/name", "issue": int or None}} of the criteria
+    the sealed Spec of BODY places in another repository (#1641, PLACED).
+    Read from the issue's own `### Spec: tests` only, never from a pull
+    request's text; a line whose right side is a test path stays a test
+    line. Pure."""
+    sections, _ = parse(body or "")
+    tests = next((t for h, t in sections if h == "Spec: tests"), "")
+    out = {}
+    for line in tests.split("\n"):
+        m = PLACED.match(line)
+        if not m:
+            continue
+        cid, owner, name, number = m.groups()
+        if ".." in name or name in (".", "") or (number is None and "." in name[1:]):
+            continue
+        out.setdefault(cid, {"repo": f"{owner}/{name}", "issue": int(number) if number else None})
+    return out
+
+
+def placed_note(place):
+    """The note the review reads after a placed criterion (#1641). Pure."""
+    where = f"https://github.com/{place['repo']}/issues/{place['issue']}" if place.get("issue") else place["repo"]
+    return f"(placed by the Spec in {where}: G6 judges it from that issue, not this pull request)"
 
 
 FILTER_KEYS = ("kind", "visibility", "has", "name")
@@ -1151,6 +1192,24 @@ A class on <html> and a cookie.
         check_("#353: labels.yml holds both labels", {"awaiting-acceptance", "incomplete"} <= labels, True)
     except ImportError:
         print("skip the #353 wiring (no PyYAML here)")
+    placed = elsewhere_of("### Spec: tests\n\n- C1 → tests/a.py\n- C2 → DiluxOne/other#12\n- C3 → `DiluxOne/.github`\n- C4 → tests/test_b.py\n"
+                          "- C5 → acme/x#3\n- C6 → o/../x#1\n")
+    check_("#1641 elsewhere_of: an issue, a repository alone; a test path stays a test",
+           placed, {"C2": {"repo": "DiluxOne/other", "issue": 12}, "C3": {"repo": "DiluxOne/.github", "issue": None},
+                    "C5": {"repo": "acme/x", "issue": 3}})
+    for text, code in (("### Spec: tests\n\n- C2 → DiluxOne/other#12\n", 0), ("### Spec: tests\n\n- C1 → tests/a.py\n", 1)):
+        old_in, old_out = sys.stdin, sys.stdout
+        sys.stdin, sys.stdout = io.StringIO(text), io.StringIO()
+        try:
+            got = main(["placed"])
+        finally:
+            sys.stdin, sys.stdout = old_in, old_out
+        check_(f"#1641 placed: exit {code}", got, code)
+    check_("#1641 elsewhere_of: only the Spec's tests", elsewhere_of("### Problem\n\n- C2 → DiluxOne/other#12\n"), {})
+    check_("#1641 placed_note: the issue's URL, else the repository",
+           (placed_note(placed["C2"]), placed_note(placed["C3"])),
+           ("(placed by the Spec in https://github.com/DiluxOne/other/issues/12: G6 judges it from that issue, not this pull request)",
+            "(placed by the Spec in DiluxOne/.github: G6 judges it from that issue, not this pull request)"))
     if not failed:
         print("all tests passed")
     return failed
@@ -1182,6 +1241,11 @@ def main(argv):
     if argv == ["without-spec"]:
         sys.stdout.write(without_spec(sys.stdin.read()))
         return 0
+    if argv == ["placed"]:
+        # #1641: whether the decide job mints its token for elsewhere-read.
+        placed = elsewhere_of(sys.stdin.read())
+        print(json.dumps(placed))
+        return 0 if placed else 1
     if argv == ["markers"]:
         print(json.dumps([{"name": n, "writer": w, "pattern": p} for n, w, p in LEADING_MARKS], indent=2))
         return 0
@@ -1269,6 +1333,11 @@ def main(argv):
         skip = set(after_merge(body))
         text = next((t.strip() for h, t in sections if h == "Acceptance criteria"), "")
         kept = [line for line in text.split("\n") if not ((m := CRITERION.match(line.strip())) and m.group(1) in skip)]
+        # #1641: a criterion the sealed Spec places in another repository
+        # says so, for the review not to ask it of this pull request.
+        placed = elsewhere_of(body)
+        kept = [f"{line} {placed_note(placed[m.group(1)])}" if (m := CRITERION.match(line.strip())) and m.group(1) in placed else line
+                for line in kept]
         print("\n".join(kept).strip())
         return 0
     if argv[:1] == ["hash"] and len(argv) > 1 and argv[1] in ("prd", "spec"):

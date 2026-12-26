@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
-"""A commit outside its issue's Spec on another pull request's file (#1462 C2).
+"""A change outside its issue's Spec on another pull request's file (#1462 C2, #1582).
 
 Rounds that each meet the same inherited red check fix it each their own
 way, in files outside their issue's Spec, and the fixes conflict with each
-other and with the accepted fix. This finds such a commit from git alone,
-for the review, with no model: for each commit of the pull request
-(BASE..HEAD, merges of the base branch left out), each file it changes that
-the closing issue's `Spec: files` does not list and that another open
-autopilot pull request of the repository changes is one finding of severity
-`blocker`, naming the commit, the file and that pull request (#P). The
-review's Verdict step (claude-review.yml) adds them to the review's
+other and with the accepted fix. This finds such a change from git alone,
+for the review, with no model: each file the pull request changes against
+its merge base that the closing issue's `Spec: files` does not list and that
+another open autopilot pull request of the repository changes.
+
+It blocks only in that case (#1582): when `--elsewhere`, the
+`red_checks_elsewhere` of the issue's board (the red checks another accepted
+issue fixes, written by the round, autopilot.py), names that file among a
+fixing pull request's, each commit that changes it is one finding of severity
+`blocker`, naming the commit, the file and that pull request (#P). Any other
+shared file is one `minor` finding, which never blocks: git merges it, or the
+engine resolves the conflict. With no board to read, every one is a blocker.
+The review's Verdict step (claude-review.yml) adds them to the review's
 findings before the findings decide whether it blocks (review-count.py
 blocking).
+
+The Spec's paths may be globs (`*`, `**`, `?`, `{a,b}`) and folders (with
+their last `/`); one with no literal part allows nothing. A file that a later
+commit put back raises nothing.
 
 A finding an open thread of the bot already raises (the same file and
 title, `--open`, the review's open-threads.json) is marked `earlier`, so
@@ -27,7 +37,7 @@ paths are untrusted text: compared as strings, never run.
 
 Usage:
   scope-overlap.py findings --spec ISSUE.md --base SHA --head SHA --others PRS.json [--pr N] [--bot LOGIN]
-                           [--open OPEN.json] [--stale-out FILE]
+                           [--elsewhere ELSEWHERE.json] [--open OPEN.json] [--stale-out FILE]
       the findings as a JSON list on stdout; with --open, those an open
       thread raises marked `earlier`, and with --stale-out the ids of the
       open overlap threads none raises written to FILE, one per line, only
@@ -38,6 +48,7 @@ Usage:
   scope-overlap.py --test            self-test
 """
 import importlib.util
+import itertools
 import json
 import os
 import re
@@ -45,7 +56,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-MAX = 50
+MAX, MAX_MINOR = 50, 10
 # The title findings_of gives, which only this script raises.
 TITLE = re.compile(r"^Commit [0-9a-f]{7} changes .*, outside the issue's Spec, which open autopilot pull request ")
 
@@ -64,6 +75,61 @@ def spec_files(body):
     if not impact.spec_section(body or "", "files").strip():
         return None
     return {str(p).strip("/") for p in impact.spec_files(body)}
+
+
+# A glob with more wildcards, or more that go through folders (`**`, each
+# one a `.*` that backtracks), or a brace with more forms, allows nothing.
+MAX_WILD, MAX_DEEP, MAX_FORMS = 6, 2, 50
+
+
+def _forms(token):
+    """The paths TOKEN's braces stand for, `{a,b}` with no nesting. Pure."""
+    parts = [p[1:-1].split(",") if p.startswith("{") else [p] for p in re.findall(r"\{[^{}]*\}|[^{}]+", token)]
+    return ["".join(f) for f in itertools.islice(itertools.product(*parts), MAX_FORMS + 1)]
+
+
+def spec_patterns(body):
+    """The globs and folders the issue's `Spec: files` lists, as compiled
+    patterns: `*` and `?` stay in one folder, `**` goes through any, a path
+    that ends in `/` allows what is under it. One with only wildcards, with
+    `..` or past the bounds above allows nothing. Pure but for loading
+    impact.py."""
+    section = _impact().spec_section(body or "", "files")
+    ticked = re.findall(r"`([^`\n]+)`", section)
+    out = []
+    for raw in ticked + re.sub(r"`[^`\n]*`", " ", section).split():
+        token = raw.strip().rstrip(".,;:").removeprefix("./")
+        if not (re.search(r"[*?{]", token) or token.endswith("/")) or len(token) > 300:
+            continue
+        forms = _forms(token)
+        if len(forms) > MAX_FORMS:
+            continue
+        for form in forms:
+            wild = re.findall(r"\*\*/|\*+|\?", form)
+            if not re.search(r"[A-Za-z0-9]", form) or ".." in form.split("/") or len(wild) > MAX_WILD or sum("**" in w for w in wild) > MAX_DEEP:
+                continue
+            regex = "".join({"**/": "(?:.*/)?", "**": ".*", "*": "[^/]*", "?": "[^/]"}.get(p, re.escape(p))
+                            for p in re.split(r"(\*\*/|\*\*|\*|\?)", form))
+            out.append(re.compile(regex + (".+" if form.endswith("/") else "")))
+    return out
+
+
+def fixed_elsewhere(text):
+    """The files of the pull requests that fix a red check elsewhere, as
+    {file: [pull request numbers]}, from TEXT, the JSON of the board's
+    `red_checks_elsewhere`; None when it is not a list: not read. Pure."""
+    try:
+        found = json.loads(text or "")
+    except ValueError:
+        return None
+    if not isinstance(found, list):
+        return None
+    out = {}
+    for m in found:
+        if isinstance(m, dict) and str(m.get("pr") or "").isdigit():
+            for f in m.get("files") or []:
+                out.setdefault(str(f), set()).add(int(m["pr"]))
+    return {f: sorted(prs) for f, prs in out.items()}
 
 
 def bot_logins(bot):
@@ -94,15 +160,26 @@ def others_files(others, pr="", bot=""):
     return {k: sorted(set(v)) for k, v in out.items()}
 
 
-def findings_of(commits, listed, theirs):
+def findings_of(commits, listed, theirs, patterns=(), changed=None, elsewhere=None):
     """The findings: COMMITS is [(sha, subject, [files])], LISTED the Spec's
-    paths (None: no finding), THEIRS {file: [pull requests]}. Pure."""
+    paths (None: no finding) and PATTERNS its globs, THEIRS {file: [pull
+    requests]}, CHANGED the files the pull request changes against its merge
+    base (None: every one of its commits'), ELSEWHERE fixed_elsewhere's
+    answer (None, not read: every finding blocks). Pure."""
     if listed is None:
         return []
-    out = []
+    out, minor = [], set()
     for sha, subject, files in commits:
         for f in files:
-            if f.strip("/") in listed or f not in theirs:
+            if f.strip("/") in listed or f not in theirs or (changed is not None and f not in changed) or any(p.fullmatch(f) for p in patterns):
+                continue
+            if elsewhere is not None and f not in elsewhere:
+                if f not in minor and len(minor) < MAX_MINOR:
+                    minor.add(f)
+                    prs = ", ".join(f"#{n}" for n in theirs[f])
+                    out.append({"severity": "minor", "file": f, "title": f"{f} is outside the issue's Spec, and open autopilot pull request {prs} changes it too"[:200],
+                                "detail": (f"The closing issue's `Spec: files` does not list `{f}`, which the open autopilot pull request {prs} also changes. "
+                                           "It is no red check another issue fixes, so it does not block: the one that merges last takes the other's change with main.")})
                 continue
             prs = ", ".join(f"#{n}" for n in theirs[f])
             out.append({"severity": "blocker", "file": f,
@@ -167,6 +244,12 @@ def commits(base, head, cwd=None):
     return got
 
 
+def changed_files(base, head, cwd=None):
+    """The files HEAD changes against its merge base with BASE."""
+    out = subprocess.run(["git", "diff", "--no-renames", "--name-only", "-z", f"{base}...{head}"], cwd=cwd, capture_output=True, text=True, check=True).stdout
+    return {f for f in out.split("\x00") if f}
+
+
 def arg(argv, name, default=""):
     return argv[argv.index(name) + 1] if name in argv and argv.index(name) + 1 < len(argv) else default
 
@@ -187,6 +270,11 @@ def main(argv):
     except (OSError, ValueError):
         threads = []
 
+    try:
+        elsewhere = fixed_elsewhere(open(arg(argv, "--elsewhere"), encoding="utf-8").read()) if arg(argv, "--elsewhere") else None
+    except OSError:
+        elsewhere = None
+
     def done(found):
         print(json.dumps(mark_earlier(found, threads)))
         if arg(argv, "--stale-out"):
@@ -200,7 +288,9 @@ def main(argv):
         others = json.loads(open(arg(argv, "--others"), encoding="utf-8").read() or "[]")
         if not isinstance(others, list):
             raise ValueError("not a list")
-        found = findings_of(commits(arg(argv, "--base"), arg(argv, "--head")), listed, others_files(others, arg(argv, "--pr"), arg(argv, "--bot")))
+        base, head = arg(argv, "--base"), arg(argv, "--head")
+        found = findings_of(commits(base, head), listed, others_files(others, arg(argv, "--pr"), arg(argv, "--bot")), spec_patterns(body),
+                            changed_files(base, head), elsewhere)
     except (OSError, ValueError, subprocess.CalledProcessError) as err:
         print(f"::warning::The other open autopilot pull requests or this one's commits could not be read ({str(err)[:200]}): "
               "no finding of a commit outside the Spec on another pull request's file.", file=sys.stderr)
@@ -231,6 +321,17 @@ def self_test():
     check("findings_of: one blocker on the other's file outside the Spec", [(f["severity"], f["file"]) for f in got], [("blocker", "scripts/b.py")])
     check("findings_of: it names the commit and the pull request", "abcdef1" in got[0]["title"] and "#9" in got[0]["title"], True)
     check("findings_of: no Spec, none", findings_of([("a", "s", ["scripts/b.py"])], None, {"scripts/b.py": [9]}), [])
+    commit = [("abcdef1234", "fix: b", ["scripts/b.py"])]
+    kinds = lambda **k: [(f["severity"], f["file"]) for f in findings_of(commit, set(), {"scripts/b.py": [9]}, **k)]
+    check("findings_of: no red check elsewhere, a minor", kinds(elsewhere={}), [("minor", "scripts/b.py")])
+    check("findings_of: a red check's file, a blocker", kinds(elsewhere={"scripts/b.py": [9]}), [("blocker", "scripts/b.py")])
+    check("findings_of: put back, none", kinds(changed=set()), [])
+    check("fixed_elsewhere: the files of the pull requests", fixed_elsewhere('[{"check": "c", "issue": 1, "pr": 9, "files": ["x"]}, {"pr": null, "files": []}]'), {"x": [9]})
+    check("fixed_elsewhere: not a list, not read", (fixed_elsewhere(""), fixed_elsewhere("null"), fixed_elsewhere("{}")), (None, None, None))
+    allows = lambda path, f: any(p.fullmatch(f) for p in spec_patterns(f"### Spec: files\n\n- `{path}`\n"))
+    check("spec_patterns: a star stays in its folder", (allows("a/*.png", "a/x.png"), allows("a/*.png", "a/b/x.png")), (True, False))
+    check("spec_patterns: two stars, braces, a folder", (allows("a/**/*.md", "a/b/c/x.md"), allows("{a,b}.md", "b.md"), allows("a/", "a/b/c")), (True, True, True))
+    check("spec_patterns: only wildcards, or too many, allow nothing", (allows("**", "a"), allows("*a" * 9, "a" * 9), allows("**a" * 3, "aaa")), (False, False, False))
     t = {"id": "T1", "path": "scripts/b.py", "finding": f"**blocker**: {got[0]['title']}\n\ndetail"}
     old = {"id": "T2", "path": "scripts/c.py", "finding": "**blocker**: Commit 1234567 changes scripts/c.py, outside the issue's Spec, which open autopilot pull request #9 changes"}
     model = {"id": "T3", "path": "scripts/d.py", "finding": "**major**: something the model raised"}

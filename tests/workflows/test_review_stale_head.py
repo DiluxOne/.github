@@ -40,7 +40,9 @@ def test_c1_the_review_needs_a_head_job_outside_its_group():
 
 def review_if(current, event_head_repo="o/r", draft=False):
     ctx = {"needs.head.result": "success" if current else "failure", "github.event_name": "pull_request", "github.event.pull_request.head.repo.full_name": event_head_repo,
-           "github.repository": "o/r", "github.event.pull_request.draft": draft, "needs.head.outputs.current": current}
+           "github.repository": "o/r", "github.event.pull_request.draft": draft, "needs.head.outputs.current": current,
+           # #1610: no caller on workflow_run, the event's pull request.
+           "inputs.pr": "", "inputs.draft": ""}
     return evaluate(" ".join(jobs()["review"]["if"].split()), ctx)
 
 
@@ -102,7 +104,10 @@ def test_c1_a_failed_read_never_skips_the_review(tmp_path):
 
 
 def caller_if(name, job, current, **more):
-    wf = workflow(name)
+    # #1610: this repository's callers run in pull-request-engine.yml, over
+    # its `read` job's outputs (tests/workflows/engine.py).
+    engine = name == "pull-request.yml"
+    wf = workflow("pull-request-engine.yml" if engine else name)
     ctx = {"github.event_name": "pull_request", "github.repository": "DiluxOne/.github" if name == "pull-request.yml" else "DiluxOne/x",
            "github.event.action": "synchronize", "github.event.pull_request.draft": False,
            "github.event.pull_request.labels.*.name": ["autopilot"], "github.event.pull_request.user.login": "dilux-bot[bot]",
@@ -111,6 +116,9 @@ def caller_if(name, job, current, **more):
     for need in ("conventions", "actionlint", "scripts", "test-first", "security-gate"):
         ctx[f"needs.{need}.result"] = "success"
     ctx.update(more)
+    if engine:
+        from engine import engine_ctx
+        ctx = engine_ctx(ctx)
     return evaluate(" ".join(str(wf["jobs"][job]["if"]).split()), ctx)
 
 

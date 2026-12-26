@@ -23,6 +23,10 @@ name: Fork pull request
 #                        caller's GITHUB_TOKEN alone (actions: read for the
 #                        artifact, pull-requests: read), never a secret.
 #
+# Neither job mints a token that reads the organisation's family list
+# (`.families`, #1367) or calls its reader: the record says so in one line
+# of its summary.
+#
 # No job here declares more than it needs: `record` none at all, and
 # `read` takes what its caller grants (issues-fork.yml: actions and
 # pull-requests, read), so issues.yml's `fork-record`, which grants none,
@@ -66,6 +70,10 @@ jobs:
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/fork-pull-request"
           printf '%s\n%s\n' "$NUMBER" "$ACTION" > "$RUNNER_TEMP/fork-pull-request/pull-request.txt"
+      # #1367: a fork's run never reads the family list, and is not held for
+      # it: its checks go on with the repository's own rules.
+      - name: The family rules
+        run: echo "family rules are checked by the engine's own run, not this one" >> "$GITHUB_STEP_SUMMARY"
       - name: The artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

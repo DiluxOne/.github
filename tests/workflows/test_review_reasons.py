@@ -37,7 +37,9 @@ def schemas():
 
 def test_c7_every_review_schema_requires_the_four_answers():
     found = schemas()
-    assert len(found) == 4, len(found)
+    # The review and its three continuations, each with its repeat with the
+    # next Claude token (#1400).
+    assert len(found) == 8, len(found)
     for schema in found:
         assert "reasons" in schema["required"]
         reasons = schema["properties"]["reasons"]

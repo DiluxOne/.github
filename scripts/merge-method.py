@@ -350,9 +350,20 @@ def merge():
     clear = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=",
              "description_mismatch_head=", "merge_held_head=", *(f"{k}=" for k in RATE_KEYS)) if board_has_failure(repo, pr) else ()
     ok, said = board(repo, pr, *clear, *decision_pairs("merge"))
+    # #1546: the stop on G7 the hourly sweep asked again no longer holds.
+    if (read_board(repo, pr)[0] or {}).get("stop_redecide_ref"):
+        stop_clear(repo, pr)
     if not ok:
         print(f"::warning::#{pr}'s board could not record the decision{' or clear its earlier merge failure' if clear else ''} ({said}).")
     return 0
+
+
+def stop_clear(repo, pr):
+    """`autopilot.py stop-clear g7` (#1546), its output printed: a failure
+    only warns, the merge is on."""
+    r = subprocess.run([sys.executable, os.path.join(HERE, "autopilot.py"), "stop-clear", "g7"],
+                       env=dict(os.environ, GITHUB_REPOSITORY=repo, PR=str(pr)), capture_output=True, text=True)
+    print((r.stdout or r.stderr).strip()[:300])
 
 
 def board_has_failure(repo, pr):

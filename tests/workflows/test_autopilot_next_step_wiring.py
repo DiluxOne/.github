@@ -117,7 +117,7 @@ def test_c1_every_trigger_reaches_prep():
     # A review's verdict and the queue's `dequeued`.
     assert "uses: DiluxOne/.github/.github/workflows/autopilot.yml@" in text("org-pull-request.yml")
     assert "dequeued" in text("org-pull-request.yml")
-    assert "uses: ./.github/workflows/autopilot.yml" in text("pull-request.yml")
+    assert "uses: ./.github/workflows/autopilot.yml" in text("pull-request-engine.yml")
     # A person's answer: the bot continues it, through issue-triage.yml.
     assert '--add-label "autopilot:continue"' in text("review-reply.yml")
     triage = yaml.safe_load(text("issue-triage.yml"))["jobs"]

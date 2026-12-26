@@ -424,21 +424,40 @@ def integration_targets(directory="."):
     false. Single first, the network converting the tests site for good.
     A caller with no such job: the workflow's defaults (the network). An
     input given as an expression counts as left out."""
+    sites = {t["site"] for t in integration_plan(caller_inputs(directory, TESTS_WORKFLOW)) if t.get("enabled")}
+    return [site for site in ("single", "network") if site in sites]
+
+
+def integration_plan(given):
+    """The integration targets CI plans (scripts/test-targets.py
+    integration) for a caller of plugin-tests-wp.yml whose `with:` is
+    GIVEN: [{check, site, timeout, enabled}]. Raises ValueError for inputs
+    CI refuses. Pure."""
     import importlib.util
     spec = importlib.util.spec_from_file_location("test_targets", os.path.join(os.path.dirname(os.path.abspath(__file__)), "test-targets.py"))
     targets = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(targets)
-    given = caller_inputs(directory, TESTS_WORKFLOW)
 
     def value(key):
-        return input_value(given, key)
+        return input_value(given or {}, key)
     env = {"INTEGRATION": value("integration"), "MULTISITE": value("multisite"), "INTEGRATION_TARGETS": value("integration-targets")}
     try:
-        plan = targets.integration(env)
+        return targets.integration(env)
     except targets.InputError as e:
         raise ValueError(f"its caller of {TESTS_WORKFLOW}: {e}") from None
-    sites = {t["site"] for t in plan if t.get("enabled")}
-    return [site for site in ("single", "network") if site in sites]
+
+
+def integration_checks(given, job):
+    """The check names of the integration jobs a caller of
+    plugin-tests-wp.yml runs (#1517), as GitHub names them: its job id JOB,
+    then the plan's job name ("tests / Integration (single site)", "tests /
+    Integration (network)", or the one legacy "tests / Integration tests
+    (wp-env)" for a caller that leaves `integration-targets` out). GIVEN:
+    the caller's `with:`. None when `integration` is false: its jobs run no
+    test. Single first. Raises ValueError for inputs CI refuses. Pure."""
+    order = {"single": 0, "network": 1}
+    plan = sorted((t for t in integration_plan(given) if t.get("enabled")), key=lambda t: order.get(t.get("site"), 2))
+    return [f"{job} / {t['check']}" for t in plan]
 
 
 def render_kind(kind, own=(), gate=True):

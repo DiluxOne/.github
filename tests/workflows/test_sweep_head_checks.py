@@ -261,3 +261,41 @@ def test_the_gates_and_a_model_limited_review_are_not_rerun_by_the_sweep():
     assert ap.sweep_step(PR, [], head_steps=steps, pr_board=limited)[0] != "rerun"
     fix = ap.head_check_steps(["unit"], [run(1, conclusion="failure", log="FAILED x"), run(2, conclusion="failure", log="FAILED x")], [])
     assert ap.sweep_step(PR, [], head_steps=fix, pr_board=limited)[0] != "continue"
+
+
+# #1651: the engine's own verdict, which dilux-gate posts and the branch
+# requires (org.yml `identities.gate`), is no check a re-run or a round of
+# the pull request brings.
+def verdict(i=90, conclusion="failure", app="dilux-gate"):
+    return run(i, name="Merge verdict", conclusion=conclusion, app=app, run_id=None, log=None)
+
+
+def test_1651_c1_the_engines_verdict_does_not_hide_a_red_check():
+    ap = autopilot()
+    red = run(1, conclusion="failure", log="FAILED tests/test_x.py::test_y - AssertionError")
+    again = dict(red, id=2)
+    required = ["Merge verdict", "unit"]
+    for concl in ("failure", "success"):
+        for runs, want in (([red], "rerun"), ([red, again], "fix")):
+            alone = ap.head_check_steps(["unit"], runs, [])
+            assert ap.head_check_steps(required, [verdict(conclusion=concl)] + runs, []) == alone
+            assert [(s["step"], s["check"]) for s in alone] == [(want, "unit")]
+            assert ap.sweep_step(PR, [], head_steps=alone)[0] == {"rerun": "rerun", "fix": "continue"}[want]
+
+
+def test_1651_c2_the_engines_verdict_alone_starts_nothing():
+    ap = autopilot()
+    green = run(1, conclusion="success")
+    dead = [{"id": 5, "status": "completed", "conclusion": "cancelled", "run_attempt": 1}]
+    for runs in ([green, verdict()], [green]):
+        for busy in ([], dead):
+            assert ap.head_check_steps(["Merge verdict", "unit"], runs, busy) == []
+
+
+def test_1651_c3_another_apps_required_check_is_still_unreadable():
+    ap = autopilot()
+    red = run(1, conclusion="failure")
+    for other in (verdict(app="someone-else"), run(91, name="lint", app="someone-else")):
+        steps = ap.head_check_steps(["Merge verdict", "lint", "unit"], [verdict(), other, red], [])
+        assert [(s["step"], s["check"]) for s in steps] == [("unreadable", other["name"])]
+        assert "nothing starts" in steps[0]["why"]

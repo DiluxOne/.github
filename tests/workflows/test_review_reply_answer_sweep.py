@@ -37,7 +37,7 @@ def answered(tmp_path, decides):
     ran = steps.run(s, tmp_path, central=False, files=files, stubs={"gh": gh},
                     env={"NUMBER": "7", "IS_PR": "false", "LOGIN": "someone", "GH_TOKEN": "t", "DECIDES": str(decides),
                          "COMMENTED_AT": "2026-12-14T00:00:00Z", "IN_THREAD": "false", "COMMENT_BODY": "the first"})
-    assert ran.code == 0, ran.stdout + ran.stderr
+    assert ran.code == (decides > 1), ran.stdout + ran.stderr
     return ran
 
 

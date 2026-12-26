@@ -117,7 +117,7 @@ def may_step(tmp_path, fx, round_=2):
              ".dx-central/scripts/autonomy.py": HELPER.format(name="autonomy.py", body="print(json.dumps({'autopilot-rounds': 3}))"),
              ".dx-central/scripts/receipts.py": HELPER.format(name="receipts.py", body="print('match' if sys.argv[1] == 'verify-prd' else '')")}
     return run(s, tmp_path, central=False, files=files, stubs={"gh": 'case "$*" in *"--json labels"*) echo false ;; esac'},
-               exprs={queue_expr: str(evaluate(queue_expr, {"github.event_name": "pull_request", "github.event.action": "synchronize"})).lower(),
+               exprs={queue_expr: str(evaluate(queue_expr, {"github.event_name": "pull_request", "github.event.action": "synchronize", "steps.what.outputs.queue": ""})).lower(),
                       "inputs.mode": "fix", "steps.what.outputs.mode": "fix", "steps.what.outputs.issue": "7", "steps.what.outputs.pr": "9",
                       "steps.what.outputs.round": str(round_), "github.event.pull_request.head.sha": SHA},
                env={"RECEIPTS_FIXTURE": str(fx), "DX_BOT_LOGIN": BOT, "DX_BOT_APP": "dilux-bot"})

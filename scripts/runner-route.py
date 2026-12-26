@@ -29,7 +29,11 @@ anything else, keeps DX_RUNNER_HEAVY's choice.
 
 `runs-on` cannot call a script, so the decision is one expression, the same
 in every job of a shared workflow; this script writes it and checks that
-every job carries it.
+every job carries it. A job that holds an App's key (a
+`secrets.*_PRIVATE_KEY`), in any workflow, runs on GitHub's fresh runner
+instead, never a self-hosted one (#1529): `write` gives it
+`ubuntu-latest # fresh: it holds a key (#1529)` and `check` refuses any
+other label.
 
 Usage:
   runner-route.py expression [FALLBACK]   print the runs-on value
@@ -97,7 +101,15 @@ GITHUB_ONLY = ("plugin-release-wp.yml", "plugin-publish-wp.yml", "svn-auth-check
 # A job that holds a key beside an agent's work, in a workflow that is
 # otherwise shared (autopilot.yml's prep, draft and apply, #287): a fresh
 # runner, never one an agent's job may have run on before. Its line says so.
-FRESH = re.compile(r"^ubuntu-latest\s+#\s*fresh: .*\(#287\)$")
+FRESH = re.compile(r"^ubuntu-latest\s+#\s*fresh: .*\(#(287|1529)\)$")
+
+# A job that holds an App's key (`secrets.<NAME>_PRIVATE_KEY`: dilux-bot's,
+# dilux-gate's, dilux-release's, the security App's) runs on GitHub's fresh
+# runner, never on a self-hosted one, in every workflow (#1529 C7): `write`
+# gives it KEY_LINE, `check` refuses anything but a GitHub-hosted label.
+KEY = re.compile(r"secrets\.[A-Z0-9_]+_PRIVATE_KEY\b")
+HOSTED = re.compile(r"^(ubuntu|windows|macos)-[a-z0-9.]+(\s+#.*)?$")
+KEY_LINE = "ubuntu-latest # fresh: it holds a key (#1529)"
 
 # A job whose runner an earlier job of the same run decided (autopilot.yml's
 # `where`, #84: a reproduced bug's work never runs on the VM) keeps that
@@ -150,21 +162,61 @@ def is_shared(text):
     return re.search(r"^  workflow_call:", text, re.M) is not None
 
 
+JOB = re.compile(r"^  ([A-Za-z0-9_-]+):\s*(#.*)?$")
+
+
+def key_runs_on(text):
+    """The line numbers (1-based) of the `runs-on` of each job that holds an
+    App's key (#1529 C7): its own lines name a `secrets.*_PRIVATE_KEY`, a
+    comment aside. A job that calls a reusable workflow has no runs-on; the
+    called workflow's own jobs are read in their file."""
+    found, in_jobs, job = set(), False, None
+
+    def close():
+        if job and job[1] is not None and job[2]:
+            found.add(job[1])
+    for n, line in enumerate(text.splitlines(), 1):
+        if line and not line[0].isspace() and not line.startswith("#"):
+            close()
+            in_jobs, job = line.rstrip() == "jobs:", None
+            continue
+        if not in_jobs:
+            continue
+        if JOB.match(line):
+            close()
+            job = [JOB.match(line).group(1), None, False]
+            continue
+        if job is None:
+            continue
+        if job[1] is None and re.match(r"^    runs-on:", line):
+            job[1] = n
+        if not line.lstrip().startswith("#") and KEY.search(line):
+            job[2] = True
+    close()
+    return found
+
+
 def problems(path, text):
     name = os.path.basename(path)
     out = []
+    keyed = key_runs_on(text)
+    lines = text.splitlines()
+    for n in sorted(keyed):
+        m = RUNS_ON.match(lines[n - 1])
+        if not m or not HOSTED.match(m.group(2)):
+            out.append(f"{path}:{n}: a job that holds an App's key runs on GitHub's runner, never a self-hosted one: `runs-on: {KEY_LINE}` (#1529, `python3 scripts/runner-route.py write`)")
     if not is_shared(text):
         return out
     if name in GITHUB_ONLY:
         # Only the runs-on lines: a comment or an `if:` may name DX_RUNNER_HEAVY.
         for n, line in enumerate(text.splitlines(), 1):
             m = RUNS_ON.match(line)
-            if m and ("DX_RUNNER" in m.group(2) or "self-hosted" in m.group(2)):
+            if n not in keyed and m and ("DX_RUNNER" in m.group(2) or "self-hosted" in m.group(2)):
                 out.append(f"{path}:{n}: stays on GitHub's runners: no DX_RUNNER_HEAVY here")
         return out
     for n, line in enumerate(text.splitlines(), 1):
         m = RUNS_ON.match(line)
-        if not m:
+        if not m or n in keyed:
             continue
         value = m.group(2)
         decided = DECIDED.match(value)
@@ -180,9 +232,14 @@ def problems(path, text):
 
 def rewrite(text):
     lines = []
-    for line in text.splitlines(keepends=True):
+    keyed = key_runs_on(text)
+    for n, line in enumerate(text.splitlines(keepends=True), 1):
         m = RUNS_ON.match(line.rstrip("\n"))
-        if m and "DX_RUNNER" in m.group(2) and not DECIDED.match(m.group(2)):
+        if m and n in keyed:
+            # #1529 C7: a job that holds a key, on GitHub's runner alone.
+            if not HOSTED.match(m.group(2)):
+                line = f"{m.group(1)}runs-on: {KEY_LINE}\n"
+        elif m and "DX_RUNNER" in m.group(2) and not DECIDED.match(m.group(2)):
             fb = FALLBACK_OF.search(m.group(2))
             line = f"{m.group(1)}runs-on: {expression(fb.group(1) if fb else 'ubuntu-latest')}\n"
         lines.append(line)

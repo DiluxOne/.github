@@ -49,7 +49,12 @@ def test_a_broken_reproduction_says_so_on_the_issue():
     assert "--add-label needs-human" in broke["run"] and "gh issue comment" in broke["run"]
     run = broke["run"]
     assert run.index("gh label create needs-human") < run.index("--add-label needs-human"), "the label exists before it is added"
-    assert steps[-1] is broke, "it must be the job's last step, so any step before it that fails reaches it"
+    # Its last step, so any step before it that fails reaches it; after it
+    # only the spend line of the App's budget (#1200, #1631), a report that
+    # runs always() and never fails the job.
+    after = steps[steps.index(broke) + 1:]
+    assert [s.get("name") for s in after] in ([], ["The API calls it spent"]), "it must be the job's last step, so any step before it that fails reaches it"
+    assert all(s.get("if") == "always()" and "--spent" in s["run"] for s in after)
     token = next(s for s in steps if s.get("id") == "broke")
     assert token["if"] == broke["if"] and token["with"]["permission-issues"] == "write"
     assert "steps.broke.outputs.token" in broke["env"]["GH_TOKEN"], "a token that may write the issue, made when it broke"

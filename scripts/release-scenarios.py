@@ -51,7 +51,19 @@ a `before`'s file says its `says` alone),
 `expect` (`labels`, `absent`, `comments` (markers), `count` ({marker:
 n}, how many comments carry it, #696), `pull` (`closes`,
 `branch`, `title`, `draft`, `waits` (whom its board says it waits on,
-#699), patterns; `false` for none that closes it, #713), `check` (name: conclusion, the name a
+#699), patterns; `false` for none that closes it, #713; `behind`, true or
+false, behind or not, #1445: of the commit the scenario's `push: behind`
+landed when it has one, so a later commit on main does not count, else of
+main, #1629; #1652: read whether or not it merged, the pull request it saw
+read by its number once the issue lists it no more, and a merged one in
+step when its merge commit holds the landed commit; #1666: the autopilot's
+lands its `push: behind` once its draft exists, before an `until` on its
+body, for a draft whose criteria are ticked may merge before the landing,
+`behind_order_problems`), `sweep` (#1445: `success`, what the
+central repository's sweeps of the test repository since the scenario
+began concluded, `sweep_conclusion`; at least one gating scenario expects
+it, `sweep_problems`: the scheduled sweep is still no pair to play, its
+work is played through the path a merge calls it by), `check` (name: conclusion, the name a
 check run's caller's job or its own: `check_named`, #709), `merged`,
 `waiting`, `state` (OPEN or CLOSED, #696: a bug's issue its merged fix
 closed), and (#699) `hands` (the labels a person may add or remove: any
@@ -723,6 +735,102 @@ def check_named(name, checks):
     return None
 
 
+# #1445: the sweep the test repository asks of the central repository when a
+# pull request merges into its main (issues.yml `autopilot-sweep`, at
+# `v7-next` while the lane plays): autopilot-sweep.yml, whose run is named
+# SWEEP_TITLE, the repository and the number that asked. A sweep that reads
+# no pull request fails its step READ_STEPS (release-lane.py, #1437) or
+# leaves the draft behind main.
+SWEEP_WORKFLOW = "autopilot-sweep.yml"
+SWEEP_TITLE = "Autopilot in step with main · "
+SWEEP_FAILED = ("failure", "startup_failure", "timed_out")
+
+
+def sweep_mine(title, repo):
+    """Whether the run name `title` is a sweep of `repo` (SWEEP_TITLE, the
+    repository and the number, or the repository alone). Pure."""
+    title = str(title or "")
+    return title == f"{SWEEP_TITLE}{repo}" or title.startswith(f"{SWEEP_TITLE}{repo} ")
+
+
+def sweep_conclusion(runs, repo, since):
+    """What the sweeps of `repo` since `since` concluded, from `runs` (`gh
+    run list --json displayTitle,status,conclusion,createdAt,url` of
+    autopilot-sweep.yml in the central repository): "failure" when one
+    failed (SWEEP_FAILED), else "success" when one ended so, else "" (none
+    yet, or still running). The scheduled sweep of every repository, a
+    sweep of another repository and one before `since` are not its. Pure."""
+    start, mine = parse_iso(since), []
+    for r in runs or []:
+        if not isinstance(r, dict) or not sweep_mine(r.get("displayTitle"), repo):
+            continue
+        created = parse_iso(r.get("createdAt"))
+        if start is not None and (created is None or created < start):
+            continue
+        mine.append(r)
+    ended = [str(r.get("conclusion") or "").lower() for r in mine if str(r.get("status") or "").lower() == "completed"]
+    if any(c in SWEEP_FAILED for c in ended):
+        return "failure"
+    return "success" if "success" in ended else ""
+
+
+def sweep_run_url(runs, repo, since):
+    """The newest run of `sweep_conclusion`'s, for the row's link, or ""."""
+    start = parse_iso(since)
+    mine = [r for r in runs or [] if isinstance(r, dict) and sweep_mine(r.get("displayTitle"), repo)
+            and (start is None or (parse_iso(r.get("createdAt")) or start) >= start)]
+    return str(max(mine, key=lambda r: str(r.get("createdAt") or "")).get("url") or "") if mine else ""
+
+
+def parse_iso(value):
+    """The time an ISO text names (`2026-12-20T10:00:00Z`), or None. Pure."""
+    import datetime
+    try:
+        return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def sweep_problems(scenarios, quarantine=(), today=None):
+    """The coverage of the sweep (#1445): no scenario with `gate: true`
+    expects it (`expect.sweep: success`), so a sweep that reads no pull
+    request would release; and an `expect.sweep` other than success. A
+    scenario that expects it and is in `quarantine` stands in for the gate
+    (#1621) only on a day its quarantine is in force (`quarantined_on`;
+    `today`, the UTC date by default). Pure but for the clock."""
+    out = [f"scenario {s.get('id') or '?'}: its expect's sweep is {s['expect']['sweep']!r}, not success"
+           for s in scenarios if isinstance(s.get("expect"), dict) and "sweep" in s["expect"] and s["expect"]["sweep"] != "success"]
+    import datetime
+    held = quarantined_on(quarantine, today or datetime.datetime.now(datetime.timezone.utc).date())
+    if not any((s.get("gate") is True or s.get("id") in held) and (s.get("expect") or {}).get("sweep") == "success" for s in scenarios):
+        out.append(f"no scenario with `gate: true` in {SCENARIOS} expects the sweep (`expect.sweep: success`): a sweep that reads no pull request would release (#1445)")
+    return out
+
+
+def behind_order_problems(scenarios):
+    """Every scenario of the autopilot's (it opens an issue) that expects
+    its pull request's `behind` and waits, with an `until` on the pull
+    request's `body` (its criteria ticked, so it can be ready and merge on
+    its own), before its `push: behind` lands (#1666): its draft may merge
+    before the landing, and nothing is left for the sweep to bring in step.
+    A scenario with no `push: behind` is not this check's concern. Pure."""
+    out = []
+    for s in scenarios:
+        expect = s.get("expect") if isinstance(s.get("expect"), dict) else {}
+        pull = expect.get("pull")
+        if not (isinstance(pull, dict) and "behind" in pull and (s.get("opens") or {}).get("issue")):
+            continue
+        steps = [st for st in s.get("steps") or [] if isinstance(st, dict)]
+        at = next((i for i, st in enumerate(steps) if str(st.get("push")) == "behind"), None)
+        if at is None:
+            continue
+        if any(isinstance(st.get("until"), dict) and isinstance(st["until"].get("pull"), dict) and "body" in st["until"]["pull"]
+               for st in steps[:at]):
+            out.append(f"scenario {s.get('id') or '?'}: waits on its pull request's body (its criteria ticked) before its `push: behind`, "
+                       "so its draft may merge before the landing and the sweep has nothing to bring in step: land it once the draft exists (#1666)")
+    return out
+
+
 def saw(seen):
     """What a row that fails saw (#707), so the lane's bug names the cause
     (a seal refused, a label taken off) and not only what was missing: its
@@ -764,6 +872,19 @@ def holds(expect, seen):
             want = seen.get("closes") or seen.get("number")
             if not re.search(rf"Closes #{re.escape(str(want))}\b", pull.get("body") or ""):
                 out.append(f"the pull request does not say Closes #{want}")
+        elif key == "behind":
+            # #1445: behind its base or not, from the compare of the base
+            # and its head; #1629: the base is the commit the scenario's
+            # `push behind` landed when there is one (`behind_of`), else main.
+            base = str(pull.get("behind_of") or "main")
+            said = base if base == "main" else f"{base}, the commit `push behind` landed on main"
+            if pull.get("behind") is None:
+                out.append(f"the pull request's place against {base} is not read yet")
+            elif bool(pull.get("behind")) != bool(pattern):
+                # #1652: a merged one whose merge commit lacks it too merged
+                # before the landing.
+                before = ": it merged before `push behind` landed" if pull.get("behind") and pull.get("merged_before") else ""
+                out.append(f"the pull request is {'still' if pull.get('behind') else 'not'} behind {said}{before}")
         elif not re.search(str(pattern), "" if pull.get(key) is None else str(pull.get(key))):
             out.append(f"the pull request's {key} is not {pattern}")
     for name, conclusion in (expect.get("check") or {}).items():
@@ -790,6 +911,10 @@ def holds(expect, seen):
         out += [f"the bot never added {label}" for label in expect.get("bot_labeled") or [] if label not in added]
     if expect.get("rerun") and not seen.get("rerun"):
         out.append("no run on its head ran again")
+    # #1445: the sweep of the test repository, in the central repository.
+    if "sweep" in expect and seen.get("sweep") != expect["sweep"]:
+        out.append(f"the sweep of the test repository {('concluded ' + seen['sweep']) if seen.get('sweep') else 'has not ended yet'}, not {expect['sweep']}"
+                   + (f" ({seen['sweep_run']})" if seen.get("sweep_run") else ""))
     return out + [saw(seen)] if out else out
 
 
@@ -851,6 +976,14 @@ def hopeless(expect, seen, settled=False):
             out.append(f"{got} comments with {marker} already, past {n}")
     # #699: a label a person moved stays moved.
     out += by_hand(expect, seen)
+    # #1652: a pull request merged before `push behind` landed is never in
+    # step with it.
+    pull = seen.get("pull") or {}
+    if (expect.get("pull") or {}).get("behind") is False and pull.get("behind") and pull.get("merged_before"):
+        out.append(f"the pull request merged before `push behind` landed {pull.get('behind_of')}")
+    # #1445: a sweep that failed (its read of the pull requests, #1437).
+    if expect.get("sweep") and seen.get("sweep") and seen["sweep"] != expect["sweep"]:
+        out.append(f"the sweep of the test repository concluded {seen['sweep']}")
     if expect.get("check") and seen.get("held"):
         out.append(f"the fork's run waits for approval to run workflows from forks ({', '.join(seen['held'])})")
     if settled:
@@ -892,7 +1025,19 @@ def poll_calls(s):
     Pure."""
     wants = [s.get("expect") or {}] + [st.get("until") or {} for st in s.get("steps") or [] if isinstance(st, dict)]
     n = 3 if "pull" in (s.get("opens") or {}) and any(heads(w) for w in wants) else 2
+    # #1445: the compare of main and its head, and the sweep's runs;
+    # #1652: with a head behind the landed commit, its merge read and the
+    # compare of its merge commit.
+    n += 3 if any(behind_read(w) for w in wants) else 0
+    n += 1 if any("sweep" in w for w in wants) else 0
     return n + (1 if "bot_labeled" in (s.get("expect") or {}) else 0)
+
+
+def behind_read(want):
+    """Whether the expectation `want` reads its pull request's place
+    against main (#1445: `pull.behind`). Pure."""
+    pull = (want or {}).get("pull")
+    return isinstance(pull, dict) and "behind" in pull
 
 
 # The attempts a scenario can take in a play step (#843: one retry; #1178:
@@ -1597,6 +1742,15 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
     left = [min(minutes, limit(s)) * 60]
     # #843: set once `look` ran out of time with `gh` still failing.
     gone = [False]
+    # #1445: the sweeps it reads are those since it began.
+    began = now_iso()
+    # #1629: the commit each `push` landed on main (`land`), the base its
+    # pull request's `behind` is read against.
+    landed = {}
+    # #1652: the pull request each issue was seen closing, by any poll,
+    # read by a poll that reads `behind` once the issue lists it no more
+    # (it merged).
+    known = {}
 
     def failed(why, url, cls="engine", seen=None):
         """A failing row of its class: GitHub's (`infrastructure`) whatever
@@ -1618,8 +1772,14 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
         rest = {k: v for k, v in (want or {}).items() if k not in EVENT_KEYS}
         while True:
             try:
-                seen = observe(repo, on[0], on[1], run, heads(want))
+                seen = observe(repo, on[0], on[1], run, heads(want), (landed.get("behind") or "main") if behind_read(want) else None,
+                               (central_of(), began) if "sweep" in (want or {}) else None, known.get(on) if behind_read(want) else None)
                 pull = seen.get("pull") or {}
+                # #1652: every poll of the issue that sees its pull request
+                # remembers it, whatever it reads: it can merge before the
+                # first poll that reads `behind` (while `push: behind` lands).
+                if on[0] == "issue" and str(pull.get("number") or "").isdigit():
+                    known[on] = int(pull["number"])
                 if observed is not None:
                     # #843: the pull requests it observed, whose runs are its.
                     observed["titles"] |= {str(pull["title"])} if pull.get("title") else set()
@@ -1665,20 +1825,24 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
 
     def land(arg, path, content=None):
         """`path` landed on main (#698), with other content than any push
-        wrote on the head (or `content`, #707): an accepted, claimed Docs
-        issue of the scenario and a docs pull request that closes it, polled
+        wrote on the head (or `content`, #707), and than any earlier try of
+        this run landed, by its issue's number (#1677: the same text leaves
+        the pull request with no diff, which never merges on its own): an
+        accepted, claimed Docs issue of the scenario and a docs pull request that closes it, polled
         until it merged (the auto-merge of a low-risk change). [] once it
         did, else why not."""
         n = open_issue(repo, land_issue(sid, arg), bodies, sid, run, sid, types)
         made.append(("issue", n))
         branch = landing(sid, arg)
         created_at = fresh_branch(repo, branch, run)
-        write_file(repo, branch, path, scenario_text(sid, arg, "main", run_id) if content is None else content, run, head=created_at)
+        write_file(repo, branch, path, scenario_text(sid, arg, "main", f"{run_id}, issue #{n}") if content is None else content, run, head=created_at)
         body = pull_text(body_of("pull", bodies) if "{issue}" in body_of("pull", bodies) else "{files}\n\nCloses #{issue}", n, [path])
         got = run("pr", "create", "--repo", repo, "--head", branch, "--title", f"docs: the scenario {sid} lands {arg} on main",
                   "--body-file", "-", input=marked(body, sid)).strip()
         made.append(("pr", got.rstrip("/").rsplit("/", 1)[-1]))
         seen, why = poll({"merged": True}, ("pr", made[-1][1]), None)
+        if not why and (seen or {}).get("merge_commit"):
+            landed[arg] = str(seen["merge_commit"])
         return [f"push {arg}: its pull request to main {got}: {w}" for w in why]
     lands = [str(b["lands"]) for b in s.get("before") or [] if "lands" in b]
     befores = []
@@ -1813,15 +1977,31 @@ def bot_login(login):
     return bool(name) and name in {str(org.APP), str(org.BOT).removesuffix("[bot]")}
 
 
-def observe(repo, what, number, run=gh, head_runs=True):
+def observe(repo, what, number, run=gh, head_runs=True, behind=None, sweep=None, known=None):
     """What a poll sees of the issue or pull request `number`: its labels,
     comments, state and, for a pull request (its own, or the one that closes
     the issue), its body, branch, title, whether it is a draft and whom its
     board says it waits on (#699); with `head_runs`, the runs on its head:
-    those GitHub holds (#709) and whether one ran again (#699: `rerun`)."""
-    fields = "labels,comments,body,state" + (",mergedAt,statusCheckRollup,headRefName,headRefOid,title,isDraft" if what == "pr" else ",closedByPullRequestsReferences")
+    those GitHub holds (#709) and whether one ran again (#699: `rerun`);
+    with `behind` (#1445), whether its pull request is behind that base, a
+    commit oid (#1629: the one the scenario's `push: behind` landed) or
+    `main` (any other value, True among them), from the compare of the base
+    and its head, the base kept in `pull.behind_of`; for a pull request
+    that merged, its merge commit's oid (`merge_commit`); with `sweep` ((central, since)), what the
+    sweeps of `repo` in the central repository since then concluded
+    (`sweep_conclusion`). #1652: `known`, the number of the pull request an
+    earlier poll saw closing the issue, is read when the issue's closing
+    references list none any more (it merged), and, with `behind`, a
+    merged one whose last head lacks the landed commit is in step when its
+    merge commit holds it (`pull.in_step_by`: "merge"), or says it merged
+    before the landing (`pull.merged_before`)."""
     # A `gh` that fails raises GhError; `play` retries a transient one.
-    view = json.loads(run(what, "view", number, "--repo", repo, "--json", fields) or "{}")
+    # Each command with its own fields (#1445: scripts/gh-fields.py).
+    if what == "pr":
+        view = json.loads(run("pr", "view", number, "--repo", repo, "--json",
+                              "labels,comments,body,state,mergedAt,mergeCommit,statusCheckRollup,headRefName,headRefOid,title,isDraft") or "{}")
+    else:
+        view = json.loads(run("issue", "view", number, "--repo", repo, "--json", "labels,comments,body,state,closedByPullRequestsReferences") or "{}")
     seen = {"number": number, "labels": [l.get("name") for l in view.get("labels") or []],
             "comments": [c.get("body", "") for c in view.get("comments") or []], "state": view.get("state"),
             # The bot's own comments, oldest first (#707: `saw`).
@@ -1830,6 +2010,8 @@ def observe(repo, what, number, run=gh, head_runs=True):
         seen["pull"] = {"body": view.get("body"), "branch": view.get("headRefName"), "title": view.get("title"), "number": number,
                         "draft": bool(view.get("isDraft")), "waits": waits_role(seen["said"])}
         seen["merged"] = bool(view.get("mergedAt"))
+        # #1629: the commit it landed, from GitHub's own answer.
+        seen["merge_commit"] = str((view.get("mergeCommit") or {}).get("oid") or "")
         seen["checks"] = {c.get("name"): (c.get("conclusion") or "").lower() for c in view.get("statusCheckRollup") or []}
         # #709: a run on its head that GitHub holds for a maintainer's
         # approval (a fork's): it never reports until a person allows it.
@@ -1843,12 +2025,45 @@ def observe(repo, what, number, run=gh, head_runs=True):
         # #698: the pull request that closes it, from the issue's own
         # references (the newest), never a search per poll: the search API
         # allows 30 a minute, which every scenario at once shares.
-        refs = closing_pulls(repo, view)
+        # #1652: once it merged, the issue may list it no more: the one an
+        # earlier poll saw (`known`) is read by its number.
+        refs = closing_pulls(repo, view) or ([int(known)] if str(known or "").isdigit() else [])
         if refs:
-            pull = json.loads(run("pr", "view", str(max(refs)), "--repo", repo, "--json", "number,body,headRefName,title,isDraft,comments") or "{}")
+            pull = json.loads(run("pr", "view", str(max(refs)), "--repo", repo, "--json", "number,body,headRefName,title,isDraft,comments" + (",headRefOid" if behind else "")) or "{}")
             said = [c.get("body", "") for c in pull.get("comments") or [] if bot_login((c.get("author") or {}).get("login"))]
             seen["pull"] = {"body": pull.get("body"), "branch": pull.get("headRefName"), "title": pull.get("title"), "number": pull.get("number"),
                             "draft": bool(pull.get("isDraft")), "waits": waits_role(said)}
+            view["headRefOid"] = pull.get("headRefOid")
+    if behind and seen.get("pull") and view.get("headRefOid"):
+        # #1445: commits of the base its head lacks; #1629: the base is the
+        # commit the scenario landed, so a later commit on main (another
+        # scenario's merge) does not count. Only an oid goes into the path.
+        base = behind_base(behind)
+        got = behind_by(repo, base, view["headRefOid"], run)
+        seen["pull"]["behind"] = None if got is None else got > 0
+        seen["pull"]["behind_of"] = base
+        if got == 0:
+            seen["pull"]["in_step_by"] = "head"
+        if got and base != "main":
+            # #1652: a last head behind the landed commit. Merged, the queue
+            # merged it on top of a main that held it when its merge commit
+            # does (nothing to bring in step), else it merged before the
+            # landing. A merge commit that is no oid is not read: the row
+            # stays behind, failing closed.
+            merged = view if what == "pr" else {}
+            if what != "pr" and str(seen["pull"].get("number") or "").isdigit():
+                merged = json.loads(run("pr", "view", str(seen["pull"]["number"]), "--repo", repo, "--json", "mergedAt,mergeCommit") or "{}")
+            merge = oid((merged.get("mergeCommit") or {}).get("oid")) if merged.get("mergedAt") else ""
+            on = behind_by(repo, base, merge, run) if merge else None
+            if on == 0:
+                seen["pull"]["behind"], seen["pull"]["in_step_by"] = False, "merge"
+            elif on:
+                seen["pull"]["merged_before"] = True
+    if sweep:
+        central, since = sweep
+        runs = json.loads(run("run", "list", "--repo", central, "--workflow", SWEEP_WORKFLOW, "--limit", "200", "--created", f">={since}",
+                              "--json", "displayTitle,status,conclusion,createdAt,url") or "[]")
+        seen["sweep"], seen["sweep_run"] = sweep_conclusion(runs, repo, since), sweep_run_url(runs, repo, since)
     # #802: the autopilot's question waits on the item's board (`asked`).
     seen["waiting"] = any(l in seen["labels"] for l in ("needs-human", "awaiting-acceptance")) or bool(board_state(seen["said"]).get("asked"))
     runs = json.loads(run("run", "list", "--repo", repo, "--limit", "20", "--json", "url,status") or "[]")
@@ -1856,6 +2071,31 @@ def observe(repo, what, number, run=gh, head_runs=True):
     # Nothing queued or in progress in the test repository (#694: `hopeless`).
     seen["idle"] = not any(str(r.get("status") or "").lower() in RUNNING for r in runs)
     return seen
+
+
+def oid(value):
+    """`value` when it is a commit oid (40 hex characters), lower case,
+    else "": only an oid goes into an API path (#1652). Pure."""
+    text = str(value) if isinstance(value, str) else ""
+    return text.lower() if re.fullmatch(r"[0-9a-fA-F]{40}", text) else ""
+
+
+def behind_by(repo, base, head, run=gh):
+    """How many commits of `base` the commit `head` lacks, from GitHub's
+    compare, or None when it cannot be read: a `head` that is no oid
+    (#1652) or an answer that is no count."""
+    head = oid(head)
+    if not head:
+        return None
+    got = str(run("api", f"repos/{repo}/compare/{base}...{head}", "--jq", ".behind_by") or "").strip()
+    return int(got) if got.isdigit() else None
+
+
+def behind_base(behind):
+    """The base `observe` compares a pull request's head against (#1629):
+    `behind` when it is a commit oid (40 hex characters), else `main`.
+    Pure."""
+    return oid(behind) or "main"
 
 
 def waits_role(said):
@@ -3444,11 +3684,16 @@ def problems(conf, root=ROOT):
     (`lane_problems`, #707), and with the test repository's pipeline
     (`pipeline_problems`, #748), and every risk label the paths cannot
     give (`risk_problems`, #764), and every path or setting of the table of
-    paths that names no scenario that exists (`paths`, #696)."""
+    paths that names no scenario that exists (`paths`, #696), and (#1445)
+    no gating scenario that expects the sweep, nor one in a quarantine in
+    force (`sweep_problems`, #1621), nor one that lands its `push: behind`
+    after its criteria are ticked (`behind_order_problems`, #1666)."""
     pack = test_pack(root)
     scenarios = conf.get("scenarios") or []
     return (coverage(scenarios, played(root, pack) | transitions(root) | flows(conf), conf.get("statically") or {}, conf.get("quarantine") or [])
             + hands_problems(scenarios)
+            + sweep_problems(scenarios, conf.get("quarantine") or [])
+            + behind_order_problems(scenarios)
             + preconditions(scenarios, conf.get("bodies") or {}, pack, dispatchable(root, pack), schema_passes(root), conf.get("types") or {},
                             test_repro(root))
             + lane_problems(load_yaml(os.path.join(root, LANE)))
@@ -3691,8 +3936,8 @@ def self_test():
           (got["ok"], got["why"], [c for c in forked if c[:2] == ("repo", "fork")]), (False, [FORK_NEEDS], []))
     lane = load_yaml(os.path.join(ROOT, ".github", "workflows", "release-lane.yml"))["jobs"]
     pstep = next(st for st in lane["play"]["steps"] if st.get("id") == "play")
-    check("C9 #1178: the limits the run relies on: every scenario at once, its ATTEMPTS attempts under the play step's 50 minutes, polled every 75 seconds",
-          ("max-parallel" in (lane["play"].get("strategy") or {}), ATTEMPTS * max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 50, POLL,
+    check("C9 #1178 #1632: the limits the run relies on: eight groups at a time at most, its ATTEMPTS attempts under the play step's 50 minutes, polled every 75 seconds",
+          ((lane["play"].get("strategy") or {}).get("max-parallel") != 8, ATTEMPTS * max(limit(s) for s in real["scenarios"]) < pstep["timeout-minutes"] <= 50, POLL,
            pstep["env"].get(FORK_SECRET)), (False, True, 75, "${{ secrets.DX_TEST_FORK_TOKEN }}"))
     titles = []
 
@@ -4150,6 +4395,44 @@ def self_test():
     got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
                {"f": "f", "task": "t", "pull": "Closes #{issue}"}, fake, lambda s: None, 1)
     check("#698: `behind` writes nothing on the head, only its own file on main", (got["ok"], puts(st)), (True, [("docs/scenario-p-behind", "scenarios/p/behind.md")]))
+    texts = []
+    for issue in ("13", "17"):
+        st, fake = pushed()
+
+        def tried(*a, input=None, issue=issue, fake=fake):
+            got = fake(*a, input=input)
+            return got.replace("/issues/13", f"/issues/{issue}") if a[:2] == ("issue", "create") else got
+        got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
+                   {"f": "f", "task": "t", "pull": "Closes #{issue}"}, tried, lambda s: None, 1, run_id="7-1")
+        texts.append((got["ok"], commits(st["io"])[0][3]["scenarios/p/behind.md"]))
+    check("#1677: a try that lands again in the same run writes another text on main",
+          ([ok for ok, _ in texts], texts[0][1] != texts[1][1]), ([True, True], True))
+    check("#1629: the base `behind` is read against is a commit oid, else main",
+          [behind_base(b) for b in ("A" * 40, "main", True, None, "a" * 39, "x/../../evil")], ["a" * 40] + ["main"] * 5)
+
+    def merged_fake(on_merge, listed=False):
+        """Issue 5, which lists the pull request 7 no more (merged, last head
+        behind the landed commit by 1); its merge commit `on_merge` behind."""
+        def fake(*a, input=None, token=None):
+            if a[:2] == ("issue", "view"):
+                return json.dumps({"labels": [], "comments": [], "state": "CLOSED",
+                                   "closedByPullRequestsReferences": [{"number": 7}] if listed else []})
+            if a[:2] == ("pr", "view"):
+                return json.dumps({"number": 7, "body": "Closes #5", "headRefName": "feat/5-x", "headRefOid": "b" * 40, "title": "feat: x",
+                                   "isDraft": False, "comments": [], "mergedAt": "2026-12-20T10:20:00Z", "mergeCommit": {"oid": "c" * 40}})
+            if a[:1] == ("api",) and "/compare/" in a[1]:
+                return "1\n" if a[1].endswith("b" * 40) else f"{on_merge}\n"
+            return "[]"
+        return fake
+    got = [observe("o/t", "issue", "5", merged_fake(m), False, behind="a" * 40, known=7)["pull"] for m in (0, 2)]
+    check("#1652: a merged pull request the issue lists no more is read; in step through its merge commit, or merged before the landing",
+          [(p["number"], p["behind"], p.get("in_step_by"), p.get("merged_before")) for p in got], [(7, False, "merge", None), (7, True, None, True)])
+    late = {"pull": {"behind": True, "behind_of": "a" * 40, "merged_before": True}}
+    check("#1652: a pull request merged before the landing fails, saying so, and can no longer hold",
+          (holds({"pull": {"behind": False}}, late)[0], hopeless({"pull": {"behind": False}}, late)),
+          (f"the pull request is still behind {'a' * 40}, the commit `push behind` landed on main: it merged before `push behind` landed",
+           [f"the pull request merged before `push behind` landed {'a' * 40}"]))
+    check("#1652: with no pull request it saw, none is read", "pull" in observe("o/t", "issue", "5", merged_fake(0), False, behind="a" * 40), False)
     st, fake = pushed(merges=False)
     got = play({"id": "p", "opens": {"issue": {"title": "feat: x", "body": "f"}}, "steps": [{"push": "behind"}], "expect": {}}, "o/t", "v7-next",
                {"f": "f", "task": "t", "pull": "Closes #{issue}"}, fake, lambda s: None, 1)
@@ -4723,7 +5006,7 @@ def self_test():
     check("#713 C2: the real file: every scenario that reads the autopilot's result waits for it, each within 15 minutes",
           (autopilot_problems(real["scenarios"]), sorted(reads), {limit(by713[i]) for i in reads}),
           ([], sorted(["accepted-spec", "spec-to-draft", "core-one-at-a-time", "decision-sub-issues", "prd-edited-after-acceptance", "question-answered", "stop-hint-continue", "draft-in-conflict", "ready-behind-main", "bug-by-person-merges", "stop-answered", "stop-edited-reaccepted-answered",
-                     "marker-g1-start", "conventions-fix"]), {15}))
+                     "marker-g1-start", "conventions-fix", "sweep-in-step"]), {15}))
     # #764 C2: high-risk-waits's floor is high from the path it changes.
     hrw = by713["high-risk-waits"]
     rhigh, rlow = risk_patterns()
@@ -4746,8 +5029,8 @@ def self_test():
           [p.split(":")[0] for p in risk_problems([{"id": "a", "expect": {"labels": ["accepted"]}}, {"id": "b", "opens": {"issue": {}}, "expect": {"labels": ["risk:high"]}}], fake_high, fake_low)],
           ["scenario b"])
     check("#764 C4: the real file: problems() names nothing, and the kind engine-test's high-risk is what policy.py reads",
-          (problems(real), risk_patterns()[0][-1:], load_yaml(os.path.join(ROOT, "kinds", "engine-test", "surface.yml")).get("high-risk")),
-          ([], ["scenarios/high-risk-waits/**"], ["scenarios/high-risk-waits/**"]))
+          (problems(real), risk_patterns()[0][-2:], load_yaml(os.path.join(ROOT, "kinds", "engine-test", "surface.yml")).get("high-risk")),
+          ([], ["scenarios/high-risk-waits/**", "scenarios/sweep-in-step/*.test.md"], ["scenarios/high-risk-waits/**", "scenarios/sweep-in-step/*.test.md"]))
     check("#713 C2: core-one-at-a-time accepts its `before` issue after its triage, and waits for its seal",
           (by713["core-one-at-a-time"]["before"][0]["issue"].get("labels"), [p for p in autopilot_problems([by713["core-one-at-a-time"]])],
            preconditions([by713["core-one-at-a-time"]], real["bodies"], rpack)), (None, [], []))

@@ -300,7 +300,8 @@ def test_c4_a_rule_for_agents_outside_the_block_is_the_reviews_rules():
 def test_c4_a_person_only_path_of_the_organisations_repository_is_rules():
     for path in ("policy/autonomy.yml", "review-profiles/general.md", "rules/test-first.md", "scripts/autopilot.py", "AGENTS.md"):
         ok, why = decide(policy=HERE, files=(path, "scripts/waiting.py", TEST))
-        assert not ok and why.startswith(f"Rules: {path}: "), (path, why)
+        # #1421: there, it asks the second review, never a person's merge.
+        assert not ok and why.startswith("second review missing: ") and f"Controls: {path}" in why, (path, why)
     assert decide(policy=HERE, files=("scripts/waiting.py", TEST))[0]
 
 
@@ -385,7 +386,8 @@ def test_c5_nothing_changes_in_the_organisations_repository_nor_in_another_lane(
     rc, lines = no_widening(tmp_path / "here", {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": STEPS}, where=autonomy.CENTRAL)
     assert rc == 1 and any("code or words" in l for l in lines), lines
     ok, why = decide(policy=HERE, files=(".github/workflows/ci.yml", "scripts/waiting.py", TEST), widening=lines)
-    assert not ok and why.startswith("Rules: .github/workflows/ci.yml: "), why
+    # #1421: in the organisation's own repository it asks the second review.
+    assert not ok and why.startswith("second review missing: ") and "Controls: .github/workflows/ci.yml" in why, why
     rc, lines = no_widening(tmp_path / "lane", {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": STEPS}, lane="bugfix-reproduced")
     assert rc == 1, lines
     assert not autonomy.constitution_merge(THERE, "bugfix-reproduced", [".github/workflows/ci.yml"], lines)[0]

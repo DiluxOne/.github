@@ -1,0 +1,50 @@
+# The copy of dilux-agentic-workflow's family reader, pinned (#1367).
+# Never edited here: a change goes upstream first, then the copy, this pin
+# and the examples change together. `scripts/families.py verify` fails on
+# any file whose sha256 differs, and on a file missing or not listed.
+upstream: DiluxOne/dilux-agentic-workflow
+version: 0.57.1
+commit: 9428efdb679169d016c7168540f5fe4eb6668cfd
+files:
+  examples/invalid-bad-name-family/expected.json: {from: docs/family-format/examples/invalid-bad-name-family/expected.json, sha256: fe18e22830b371b03a4ab07abe5cd834db5c7fb5c01a47dc61be86b3737d62fd}
+  examples/invalid-bad-name-family/family.yml: {from: docs/family-format/examples/invalid-bad-name-family/family.yml, sha256: 3d79658798d6744ea50a571995f519240ec88b77506da4d51c530fa59819c9e4}
+  examples/invalid-bad-name-forge-shape/expected.json: {from: docs/family-format/examples/invalid-bad-name-forge-shape/expected.json, sha256: f3d6a16956f0bf0e3d6749373650744bd4ecb6fdf2676443bc90ba5f498b38e7}
+  examples/invalid-bad-name-forge-shape/family.yml: {from: docs/family-format/examples/invalid-bad-name-forge-shape/family.yml, sha256: 0b7cc9a800aded1cabc13ad7af98932ec8f331aa4bd1346b613f12bb02a3bbca}
+  examples/invalid-bad-name-repo/expected.json: {from: docs/family-format/examples/invalid-bad-name-repo/expected.json, sha256: 60f61e2fb1179f067369a6538752b7cb28e452b8a5cf21acc9c7f79530f83b79}
+  examples/invalid-bad-name-repo/family.yml: {from: docs/family-format/examples/invalid-bad-name-repo/family.yml, sha256: b1afcb21c42abd2680442e19ce28e41b2b353c08bad17253b9b0e34a412f7538}
+  examples/invalid-bad-shape-no-repos/expected.json: {from: docs/family-format/examples/invalid-bad-shape-no-repos/expected.json, sha256: 6f41eab1b5bd477d101f44c3d22ef446ee5efefc1aa48a4deb7bccfe077ac074}
+  examples/invalid-bad-shape-no-repos/family.yml: {from: docs/family-format/examples/invalid-bad-shape-no-repos/family.yml, sha256: 7635a878bfd3f7a1e38651979ea04004cdad3bc19f1812cd792fdef7c721203f}
+  examples/invalid-bad-shape-no-version/expected.json: {from: docs/family-format/examples/invalid-bad-shape-no-version/expected.json, sha256: c24566c73b9c27917c77ba4a8acd9c45f72825e96228394bdc3b9be1f7aa362d}
+  examples/invalid-bad-shape-no-version/family.yml: {from: docs/family-format/examples/invalid-bad-shape-no-version/family.yml, sha256: fce00e4df110680fb7302ffcc074d23d79e1e26798bcc4793d6d699b4d459410}
+  examples/invalid-duplicate-across/expected.json: {from: docs/family-format/examples/invalid-duplicate-across/expected.json, sha256: 2c794ab8105513fc0b2554e0e48bf95a878dce597cf191f2007e76154721ecae}
+  examples/invalid-duplicate-across/family.yml: {from: docs/family-format/examples/invalid-duplicate-across/family.yml, sha256: ae58bc851310a08fda488f07e6f9cf6ad7d0c46c791fa95aa4a0898bc8190ecc}
+  examples/invalid-duplicate-within/expected.json: {from: docs/family-format/examples/invalid-duplicate-within/expected.json, sha256: 81f593b6f394dc6dc52f5d610b508a7ab36b150920d184659e00bc2ee554a18a}
+  examples/invalid-duplicate-within/family.yml: {from: docs/family-format/examples/invalid-duplicate-within/family.yml, sha256: 433dc883e5e50287e3ba7abc7f6cdba2477b6a3b3e9e2e2758a9505639eca822}
+  examples/invalid-not-yaml-anchor/expected.json: {from: docs/family-format/examples/invalid-not-yaml-anchor/expected.json, sha256: 0de788618df68cb4b4b990caea6a4eeec69f6821a31534a1478f50b770df7ba6}
+  examples/invalid-not-yaml-anchor/family.yml: {from: docs/family-format/examples/invalid-not-yaml-anchor/family.yml, sha256: e2b926a0cfdb9ca25a9d5bc88d26fcb097ae55c74f1c6acbaaa45f8b1b0f51a8}
+  examples/invalid-not-yaml-tab/expected.json: {from: docs/family-format/examples/invalid-not-yaml-tab/expected.json, sha256: 0de788618df68cb4b4b990caea6a4eeec69f6821a31534a1478f50b770df7ba6}
+  examples/invalid-not-yaml-tab/family.yml: {from: docs/family-format/examples/invalid-not-yaml-tab/family.yml, sha256: b2a3104167ba7e8ae0b05862325cb2fcb403eb9334da2a0184378c14876e80a3}
+  examples/invalid-unknown-key-family/expected.json: {from: docs/family-format/examples/invalid-unknown-key-family/expected.json, sha256: 4231e1705553e9094def0ed28a9cbf54f6056c5e0be72c0ed8f6045d04ecfc7d}
+  examples/invalid-unknown-key-family/family.yml: {from: docs/family-format/examples/invalid-unknown-key-family/family.yml, sha256: fbaf94dc3617bb38f7a82332bae68c4c72c0750837581c0ef5148f3e6516b60e}
+  examples/invalid-unknown-key-top/expected.json: {from: docs/family-format/examples/invalid-unknown-key-top/expected.json, sha256: bc69ab54f42a13576b0020f638f1aec5378dc118bec578db0af8b72074b09f1f}
+  examples/invalid-unknown-key-top/family.yml: {from: docs/family-format/examples/invalid-unknown-key-top/family.yml, sha256: bcd636abd63c1c6d4b505ddc4bd02be897812696fb9eb9f720276b9c88916c50}
+  examples/invalid-unknown-version-v1-invalid/expected.json: {from: docs/family-format/examples/invalid-unknown-version-v1-invalid/expected.json, sha256: e64e3535760f5bcebc3a954f904fda286a631c58ff8276f39da0cc0faa68d50b}
+  examples/invalid-unknown-version-v1-invalid/family.yml: {from: docs/family-format/examples/invalid-unknown-version-v1-invalid/family.yml, sha256: 9856b46bd08fd362b49e52b2e1faa32f809566b5182eec893595ec26095c0774}
+  examples/invalid-unknown-version/expected.json: {from: docs/family-format/examples/invalid-unknown-version/expected.json, sha256: 7d966e81629add2c051d597eda0450efe280218f61471c2966467139fc91f70d}
+  examples/invalid-unknown-version/family.yml: {from: docs/family-format/examples/invalid-unknown-version/family.yml, sha256: b46534adf0267a7f1fd162b3bd6427316ef34db6045e0a7a099b1ce20c91c80c}
+  examples/valid-azure/expected.json: {from: docs/family-format/examples/valid-azure/expected.json, sha256: 865078bb1460193cb0b82d24a8e0da44e6b43846ec4f54a157827d6e9e17e26b}
+  examples/valid-azure/family.yml: {from: docs/family-format/examples/valid-azure/family.yml, sha256: d7106c8480a557d6c522cc2b9dd849872e7917a86a3a8611b62dfa8cad81a5c4}
+  examples/valid-azure/holder: {from: docs/family-format/examples/valid-azure/holder, sha256: fa5c8a650bf7a8a58e8480026daa8f090b84996480c012e8935cb2a9438b861b}
+  examples/valid-comments-quoting/expected.json: {from: docs/family-format/examples/valid-comments-quoting/expected.json, sha256: 0770d172a560372bf825993cdf2a9cbb635b19732c4b0c32862bc4159a1c8016}
+  examples/valid-comments-quoting/family.yml: {from: docs/family-format/examples/valid-comments-quoting/family.yml, sha256: 0ce5c4735a46457c6032997bcb043a118038543547c7215cdf6c09b78ab816ff}
+  examples/valid-family-tickets/expected.json: {from: docs/family-format/examples/valid-family-tickets/expected.json, sha256: c3addfd159c6d014cf6358c4bb2f2e100311ae2c15cea8fa349d8e395e5084f3}
+  examples/valid-family-tickets/family.yml: {from: docs/family-format/examples/valid-family-tickets/family.yml, sha256: d831e479ab016fc501411e97dc8db61a755ccde974a7a3c7ecf9b71d2b7d1fd2}
+  examples/valid-full-names/expected.json: {from: docs/family-format/examples/valid-full-names/expected.json, sha256: 0457e97ba77a1745d53eb3ced1a24b04ab3a35c0a43c33441784b1c2bdc7c395}
+  examples/valid-full-names/family.yml: {from: docs/family-format/examples/valid-full-names/family.yml, sha256: 5398909f6d9559025cc1e94e8a613ad65906282abd150a40e8069a744ce62200}
+  examples/valid-minimal/expected.json: {from: docs/family-format/examples/valid-minimal/expected.json, sha256: 18215c13191077806d6160a62b2dc6181b4b49bc0e6838ccb5a017e05fe14084}
+  examples/valid-minimal/family.yml: {from: docs/family-format/examples/valid-minimal/family.yml, sha256: 5238a6ddcb4e84aa13216dab07cf57c672e0dddb595320041cc4c5c8bbb7f0ae}
+  examples/valid-top-tickets/expected.json: {from: docs/family-format/examples/valid-top-tickets/expected.json, sha256: 31df831369af82b2c2d93bd4e4f36c2f04b8d0dc3c7be3bbcd660dec6db93c34}
+  examples/valid-top-tickets/family.yml: {from: docs/family-format/examples/valid-top-tickets/family.yml, sha256: 8aa5d9b4c196ef9d1fd424ab395bf774d6efde5e6a99b333ce92b842436c6c7a}
+  examples/valid-top-tickets/holder: {from: docs/family-format/examples/valid-top-tickets/holder, sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855}
+  reader.py: {from: daw/scripts/families.py, sha256: 4892948d9f5de50c30247f3bd0d7ae5e6273ccf5f35aa889607d32632f348c40}
+  schema.json: {from: daw/family.schema.json, sha256: a153b407991b9868acee64fd529c74d9fa8b05e76459d4ec24b737b1c929ed08}

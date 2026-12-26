@@ -77,7 +77,7 @@ spec:
     format: files
   - id: tests
     heading: "Spec: tests"
-    description: "One line per criterion: C1 → the test that proves it."
+    description: "One line per criterion: C1 → the test that proves it. A criterion of behaviour that already exists and that the change keeps may name its unchanged test with `(existing behaviour)` after it (#1639): G6 then asks a required check that runs it (its `test-first:` entry's `check:`, never Test first, which runs only the changed files) to have concluded success at the head; a criterion of new or changed behaviour never carries it."
     required: true
     format: covers-criteria
   # A feature's phases (#193): what it touches and can break, its threats,

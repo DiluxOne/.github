@@ -32,8 +32,13 @@ def test_issues_yml_runs_the_update_on_every_issue_and_pull_request_event():
 
 
 def test_the_pull_request_pipelines_run_it_after_the_review_for_their_own_branches():
-    for name, uses in (("pull-request.yml", "./.github/workflows/waiting-update.yml"),
-                       ("org-pull-request.yml", "DiluxOne/.github/.github/workflows/waiting-update.yml@v7")):
+    # #1610: here it runs in pull-request-engine.yml, after its review and
+    # merge decision, for a pull request its `read` accepted (never a fork's).
+    job = load(WF / "pull-request-engine.yml")["jobs"]["waiting"]
+    assert job["uses"] == "./.github/workflows/waiting-update.yml" and job["needs"] == ["read", "review", "auto-merge"]
+    assert job["if"].startswith("always() && needs.read.outputs.go == 'true'")
+    assert job["with"]["pull-request"] == "${{ needs.read.outputs.number }}"
+    for name, uses in (("org-pull-request.yml", "DiluxOne/.github/.github/workflows/waiting-update.yml@v7"),):
         job = load(WF / name)["jobs"]["waiting"]
         assert job["uses"] == uses and job["needs"] == ["review", "auto-merge"], name
         assert job["if"].startswith("always() && github.event_name == 'pull_request'")

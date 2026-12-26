@@ -75,9 +75,13 @@ def fake_gh(tmp_path, monkeypatch, issue):
     return log
 
 
-def board(tmp_path, monkeypatch, issue):
+def board(tmp_path, monkeypatch, issue, decides=True):
     log = fake_gh(tmp_path, monkeypatch, issue)
     waiting = load()
+    # #1369 C3: the sub-issue is in another repository than its parent's,
+    # so whether its acceptor decides there is read too (deciders.py).
+    import autonomy
+    monkeypatch.setattr(autonomy, "may_accept_live", lambda repo, who, number="": decides, raising=False)
     puts = []
     waits = waiting.update("DiluxOne/diluxone-slider-wordpress", 70, ["soydiloreto"], read=pull_request, put=lambda *a: puts.append(a))
     return waiting, waits, log
@@ -99,4 +103,11 @@ def test_a_parent_no_person_accepted_still_waits_on_the_acceptance(tmp_path, mon
 
 def test_an_issue_that_cannot_be_read_waits_on_the_acceptance(tmp_path, monkeypatch):
     waiting, waits, _ = board(tmp_path, monkeypatch, None)
+    assert waits["what"] == waiting.action("an acceptance")
+
+
+def test_a_sub_issue_whose_parents_acceptor_does_not_decide_here_waits_on_the_acceptance(tmp_path, monkeypatch):
+    """#1369 C3: across repositories, the parent's acceptance counts only
+    where its acceptor decides."""
+    waiting, waits, _ = board(tmp_path, monkeypatch, sub_issue(), decides=False)
     assert waits["what"] == waiting.action("an acceptance")

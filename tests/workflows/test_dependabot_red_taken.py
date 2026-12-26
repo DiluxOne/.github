@@ -99,7 +99,7 @@ def test_c8_the_issue_is_a_task_the_lane_accepts():
 
 def test_c8_its_pull_request_supersedes_dependabots_or_both_close():
     ap = load("autopilot_c8_close", "autopilot.py")
-    mine = {"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "author": {"login": BOT}}
+    mine = {"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "author": {"login": BOT}, "changedFiles": 3}
     issue = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [mine],
              "url": f"https://github.com/{PRODUCT}/issues/30"}
     what, why = ap.dependabot_red_step(PRODUCT, dependabot_pr(), FIX, issue)
@@ -187,7 +187,7 @@ def test_c8_the_sweep_opens_the_issue_then_supersedes(monkeypatch):
     # Its issue open and the autopilot's pull request open: Dependabot's closes with the link.
     body = ap.dependabot_red_issue(PRODUCT, dependabot_pr(), FIX)["body"]
     issue = {"number": 30, "state": "OPEN", "labels": [{"name": "lane:dependabot-red"}], "url": f"https://github.com/{PRODUCT}/issues/30", "body": body}
-    mine = [{"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "closingIssuesReferences": [{"number": 30}]}]
+    mine = [{"number": 31, "url": f"https://github.com/{PRODUCT}/pull/31", "state": "OPEN", "closingIssuesReferences": [{"number": 30}], "changedFiles": 2}]
     calls = []
     assert ap.dependabot_red_apply(PRODUCT, True, fake_gh([dependabot_pr()], [issue], mine, calls)) == []
     closed = [c for c in calls if c[:2] == ("pr", "close")]

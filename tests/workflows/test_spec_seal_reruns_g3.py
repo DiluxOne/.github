@@ -7,7 +7,10 @@ board waits on the autopilot, never on a person's merge."""
 import importlib.util
 import json
 import sys
+import types
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -75,8 +78,41 @@ def test_c8_respec_writes_the_board_and_the_continue_once(monkeypatch):
     calls, boards = [], []
     monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
     monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
+    engine(monkeypatch, "e1")
     assert ap.respec_apply("o/r", 7, H, {}, 3, []) is True
-    assert any("autopilot:continue" in c for c in calls) and boards == [{"respec_head": H}]
+    assert any("autopilot:continue" in c for c in calls) and boards == [{"respec_head": H, "respec_ref": "e1"}]
+    assert ap.respec_apply("o/r", 7, H, boards[0], 3, []) is False
+
+
+def engine(monkeypatch, ref):
+    """These scripts at the engine's commit REF."""
+    monkeypatch.setattr(ap, "_merge_method", lambda: types.SimpleNamespace(engine_ref=lambda: ref))
+
+
+def test_1670_c1_a_spec_a_person_corrected_is_sealed_again_with_needs_human():
+    # The edit is the answer the pull request waited for: G3 needs no person.
+    step = ap.next_step(state(respec_head=H, labels=["autopilot", "needs-human"]))
+    assert (step["action"], step.get("as")) == ("spec", "respec"), step
+
+
+@pytest.mark.parametrize("pr", [{}, {"respec_head": "b" * 40}, {"respec_head": H, "draft": True}], ids=["no ask", "an older head's", "a draft"])
+def test_1670_c2_needs_human_waits_for_a_person_with_no_ask_at_its_head(pr):
+    step = ap.next_step(state(**{"labels": ["autopilot", "needs-human"], "record": {"sha": H, "blocking": True}, "checks_failed": True, **pr}))
+    assert (step["action"], step.get("for")) == ("wait", "answer"), step
+
+
+def test_1670_c3_a_newer_engine_asks_again_once(monkeypatch):
+    calls, boards = [], []
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
+    engine(monkeypatch, "e2")
+    # Written before #1670, with no engine named, and under an older one.
+    for old in ({"respec_head": H}, {"respec_head": H, "respec_ref": "e1"}):
+        assert ap.respec_apply("o/r", 7, H, old, 3, []) is True, old
+        assert boards[-1] == {"respec_head": H, "respec_ref": "e2"}
+    assert ap.respec_apply("o/r", 7, H, boards[-1], 3, []) is False
+    # The engine's commit unread: once per head, as before.
+    engine(monkeypatch, "")
     assert ap.respec_apply("o/r", 7, H, {"respec_head": H}, 3, []) is False
 
 
@@ -121,7 +157,7 @@ def test_c8_only_someone_who_decides_is_sealed_again():
     assert ap.respec_refusal([], {"owner"})
 
 
-def respec_run(monkeypatch, tmp_path, edits, deciders):
+def respec_run(monkeypatch, tmp_path, edits, deciders, calls=None, refuses=()):
     """`autopilot.py respec-run` with the issue's edit history EDITS and
     DECIDERS the logins who decide: its exit, and the board's writes, the
     bodies and the seals it made."""
@@ -138,7 +174,14 @@ def respec_run(monkeypatch, tmp_path, edits, deciders):
     monkeypatch.setattr(ap, "board_state", lambda *a, **k: ({"respec_head": H}, True))
     monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: boards.append(kw))
     monkeypatch.setattr(ap, "set_body", lambda repo, n, text: bodies.append(text))
-    monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"data": {"repository": {"issue": {"userContentEdits": {"nodes": edits}}}}}))
+
+    def gh(*a, **k):
+        if calls is not None:
+            calls.append(a)
+        if a[:2] in refuses:
+            raise RuntimeError("HTTP 502")
+        return json.dumps({"data": {"repository": {"issue": {"userContentEdits": {"nodes": edits}}}}})
+    monkeypatch.setattr(ap, "gh", gh)
 
     class Done:
         returncode, stderr = 0, ""
@@ -162,7 +205,32 @@ def respec_run(monkeypatch, tmp_path, edits, deciders):
 def test_c8_respec_run_reads_the_issue_spec_from_body(monkeypatch, tmp_path):
     code, boards, bodies, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"})
     assert code == 0
-    assert boards == [{"respec_head": None}] and bodies and runs
+    assert boards[-1] == {"respec_head": None, "respec_ref": None} and bodies and runs
+
+
+def test_1660_c1_a_spec_sealed_again_leaves_the_ask_the_sweep_runs(monkeypatch, tmp_path):
+    """#1660 C1: in a product no run follows the edit of a description, so
+    the ask is on the board, and the sweep runs the head's pipeline for it,
+    once (`rereview_run`)."""
+    calls = []
+    code, boards, bodies, _ = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"}, calls)
+    assert ("pr", "edit", "7", "--repo", "o/r", "--add-label", "review:full") in calls and bodies == [ap.rereview_body("the description")]
+    board = {k: v for keys in boards for k, v in keys.items()}
+    assert code == 0 and str(board.get("rereview")).startswith(f"{H}:")
+    posted = []
+    pipeline = {"id": 8, "path": ap.PIPELINE_PATH, "status": "completed", "created_at": T2}
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: posted.append(a[-1]) or "" if "POST" in a else ap.LIVE_DESCRIPTION)
+    monkeypatch.setattr(ap, "all_pages", lambda *a, **k: [pipeline])
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, kind, **kw: board.update(kw))
+    node = {"number": 7, "headRefOid": H, "labels": {"nodes": [{"name": "review:full"}]}}
+    assert ap.rereview_run("o/r", node, board, "f" * 40) is True
+    assert ap.rereview_run("o/r", node, board, "f" * 40) is False
+    assert posted == ["repos/o/r/actions/runs/8/rerun"]
+
+
+def test_1660_an_ask_that_fails_does_not_say_the_decision_runs_again(monkeypatch, tmp_path):
+    code, boards, _, runs = respec_run(monkeypatch, tmp_path, [edit(T1, ap.BOT), edit(T2, "owner")], {"owner"}, refuses=[("pr", "edit")])
+    assert code == 1 and runs and {"respec_head": None, "respec_ref": None} not in boards
 
 
 def test_c8_an_edit_by_someone_who_does_not_decide_is_not_sealed(monkeypatch, tmp_path):

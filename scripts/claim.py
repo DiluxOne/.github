@@ -613,11 +613,13 @@ def search_count(*query):
 
 def autopilot_runs(repo, number):
     """The autopilot's runs in progress for the issue: their prep job is
-    named for it (autopilot.yml)."""
+    named for it (autopilot.yml). The jobs come from the API: `gh run view`
+    looks the run's workflow up in the repository, and gets a 404 for the
+    organisation's required one (#1689)."""
     runs = []
     for status in ("in_progress", "queued"):
         for rid in gh("run", "list", "--repo", repo, "--status", status, "--limit", "50", "--json", "databaseId", "--jq", ".[].databaseId", check=False).split():
-            jobs = gh("run", "view", rid, "--repo", repo, "--json", "jobs", "--jq", ".jobs[].name", check=False)
+            jobs = gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", "--paginate", "--jq", ".jobs[].name", check=False)
             if re.search(r"Autopilot \((start|continue|fix)\) · may it run · #" + str(number) + r"$", jobs, re.M):
                 runs.append(rid)
     return runs

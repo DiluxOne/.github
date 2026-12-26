@@ -327,6 +327,10 @@ QUEUE_SELF = "the autopilot took it out of the merge queue to push a fix"
 # too waits on the issue of that failure (autopilot.py main-red, `main_red`
 # on its board), a role too: nobody is mentioned.
 MAIN_RED, MAIN_ISSUE = "the failure on main", "the issue of the failure on main"
+# #1641: its decision found a criterion the sealed Spec places in another
+# repository whose issue is still open (the board's `elsewhere_wait`, written
+# by autopilot.py elsewhere-wait at the head decided): no fix round, that issue.
+ELSEWHERE, ELSEWHERE_WHO = "a criterion carried out in another repository", "the other repository's issue"
 # #1318: one whose own check fails the same way after the autopilot's
 # round for it (autopilot.py own-fix, `own_fix_same` on its board).
 OWN_SAME = "its own check fails the same way after its round"
@@ -466,6 +470,17 @@ def rate_limit_wait(board, head):
     return int(text) if str(board.get("rate_limited_rerun") or "") != text else 0
 
 
+def elsewhere_wait(board, head):
+    """The board's `elsewhere_wait` at HEAD (#1641), with its issues' full
+    URLs, or None; none once a later decision wrote its own outcome
+    (`decision`, merge-method.py decision_pairs). Pure."""
+    wait = board.get("elsewhere_wait") if isinstance(board, dict) else None
+    if not isinstance(wait, dict) or not head or wait.get("head") != head or board.get("decision") != "elsewhere":
+        return None
+    urls = [u for u in wait.get("urls") or [] if isinstance(u, str) and re.fullmatch(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9._-]+/issues/\d+", u)]
+    return {**wait, "urls": urls} if urls else None
+
+
 def blocker_of(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
@@ -513,6 +528,10 @@ def blocker_of(pr, rounds=None, deciders=None):
         job = "review" if board.get("rate_limited_job") == "review" else "merge decision"
         when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset))
         return RATE_LIMIT_WAIT.format(when=when, job=job), RATE_LIMIT_WHO
+    # #1641: a criterion whose issue in another repository is still open,
+    # at this head: that issue, never a fix round.
+    if autopilot and elsewhere_wait(board, head):
+        return ELSEWHERE, ELSEWHERE_WHO
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
     state = checks_state(rollup)
@@ -668,7 +687,8 @@ def lane_accepted(item, read=None, judge=None):
     (a decision's sub-issue) or a `lane:<name>` label (a policy lane's
     issue, dependabot-red's among them), the pull request's closing issues
     or the issue itself, is read whole as G2 reads it (autonomy.read_issue)
-    and judged with the function the gates use (autonomy.lane_accepts);
+    and judged with the function the gates use (autonomy.lane_accepts), with
+    the run that opened it (#1546: bugfix-reproduced needs it);
     the answer is set on its node as `laneAccepted`, for blocker and
     issue_blocker. Once per issue and run; a read or judgement that fails,
     or a lane that refuses, leaves it unaccepted. An issue with neither is
@@ -685,7 +705,7 @@ def lane_accepted(item, read=None, judge=None):
             try:
                 import autonomy  # noqa: E402  only for a lane's issue
                 issue = (read or autonomy.read_issue)(repo, node.get("number"))
-                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, None, r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
+                ok = bool(issue) and (judge or (lambda i, r: autonomy.lane_accepts(autonomy.policy_in_force(), i, autonomy.read_run(i, r), r, os.environ.get("DX_AUTOPILOT", ""))))(issue, repo)[0]
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:  # fails closed: today's board
                 print(f"::warning::{key}'s acceptance could not be read: {err}")
                 ok = False
@@ -776,6 +796,7 @@ ACTIONS = {
     "an acceptance": "accept it (the `accepted` label) or say why not",
     "a failed check": "fix the failed check",
     QUEUE_BUG: "the check is fixed (its bug says which), then the pull request is re-queued",
+    ELSEWHERE: "the issue in the other repository is carried out and closed by its merged pull request: then the hourly sweep decides this one again; nothing is pushed here meanwhile",
     MAIN_RED: "the checks that fail on the default branch too are fixed there (the issue says which), then they run again here on their own",
     ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
     NOT_RERUN: "a check of the repository's own failed: the autopilot's next sweep runs it again, or starts a fix round from its output",
@@ -858,6 +879,13 @@ def waits_of(item, maintainers):
         url = str(board_of(item)[0].get("queue_bug") or url)
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
+    wait = {}
+    if what == ELSEWHERE and is_pr(item):
+        # #1641: the first issue it waits on, and every one in what.
+        commits = (item.get("commits") or {}).get("nodes") or []
+        wait = elsewhere_wait(board_of(item)[0], ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or "") or {}
+        if wait:
+            url = wait["urls"][0]
     if what == DEPENDENCY:
         # #1347: the issue it waits on, by its full URL (rule 7).
         # #1363: one of another repository by its own URL; a private one
@@ -868,6 +896,8 @@ def waits_of(item, maintainers):
         if m and (m.group(1) or repo):
             url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if wait:
+        out["what"] = f"{', '.join(wait['urls'])}: {out['what']}"
     if what == CLOSED_HOLD:
         # #1538: which one was closed, and what lifts the hold.
         shut, repo = (closed_hold(board_of(item)[0]) or {}).get("pr"), (item.get("repository") or {}).get("nameWithOwner")
@@ -882,9 +912,9 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        note = passed_second_note(item)
-        if note:
-            out["what"] += f"; {note}"
+        for note in (passed_second_note(item), reran_runs_note(item), too_old_note(item)):
+            if note:
+                out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
@@ -905,6 +935,55 @@ def passed_second_note(item):
              f"(failed: {p.get('failed_url') or 'unread'}, passed: {p.get('url') or 'unread'})"
              for p in got if isinstance(p, dict) and str(p.get("failed_url") or "").startswith("https://github.com/")
              and str(p.get("url") or "").startswith("https://github.com/")]
+    return "; ".join(parts)
+
+
+# #1549: how the checks of a run too old to re-run start in a new run
+# (`rerun_too_old.how` on the pull request's board), in the words the board
+# says; autopilot.py's too_old_start reads them from here.
+TOO_OLD_HOW = {"update-branch": "the default branch merged in", "empty-commit": "one empty commit"}
+
+
+def too_old_note(item):
+    """#1549: the run GitHub refused to re-run for its age (`rerun_too_old`
+    on the pull request's board) and how its checks run again: in a new run
+    (the default branch merged in, or one empty commit), or, at the same
+    head, nothing could start one and a push starts it; "" when none, or
+    its link is not GitHub's. Pure."""
+    board = board_of(item)[0]
+    got = board.get("rerun_too_old")
+    if not isinstance(got, dict) or not str(got.get("url") or "").startswith("https://github.com/"):
+        return ""
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    url = str(got["url"]).split()[0]
+    checks = ", ".join(f"`{' '.join(str(c).replace('`', '').split())[:120]}`" for c in got.get("checks") or [] if str(c).strip())
+    said = TOO_OLD_HOW.get(got.get("how"))
+    if said:
+        return f"{checks or 'a check'}'s run {url} was too old for GitHub to run again: its checks run in a new run ({said})"
+    if not head or got.get("head") != head:
+        return ""
+    return f"{checks or 'a check'}'s run {url} was too old for GitHub to run again: nothing could start a new run, a push starts it"
+
+
+def reran_runs_note(item):
+    """#1448 C4: the runs whose failed jobs the sweep re-ran whole, as a job
+    their red jobs need did not succeed (`reran_runs` on the pull request's
+    board, at `reran_runs_head`), each with its link and its red jobs; ""
+    when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    got = board.get("reran_runs")
+    if not head or board.get("reran_runs_head") != head or not isinstance(got, list):
+        return ""
+    parts = []
+    for r in got:
+        if not isinstance(r, dict) or not str(r.get("url") or "").startswith("https://github.com/"):
+            continue
+        url = str(r["url"]).split()[0]
+        jobs = ", ".join(f"`{' '.join(str(j).replace('`', '').split())[:120]}`" for j in r.get("jobs") or [] if str(j).strip())
+        parts.append(f"the sweep re-ran the failed jobs of the whole run {url} (red: {jobs or 'unread'}), as a job they need did not succeed")
     return "; ".join(parts)
 
 
@@ -1603,6 +1682,11 @@ def self_test():
         return failed_checks(rollup), rollup["contexts"]["pageInfo"]["hasNextPage"], checks_idle(rollup)
     check("#1440 the next page of a head's checks is read: its failure counts", paged(True), (["b"], False, True))
     check("#1440 a next page that cannot be read stays unread: nothing judged idle on the first", paged(False), ([], True, False))
+    url1641 = "https://github.com/o/other/issues/12"
+    check("#1641 elsewhere_wait: at its head, with a full URL; another head or a bad URL is none",
+          [bool(elsewhere_wait({"elsewhere_wait": {"head": h, "urls": [u]}, "decision": d}, "h1"))
+           for h, u, d in (("h1", url1641, "elsewhere"), ("h0", url1641, "elsewhere"), ("h1", "javascript:x", "elsewhere"), ("h1", url1641, "person"))],
+          [True, False, False, False])
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 

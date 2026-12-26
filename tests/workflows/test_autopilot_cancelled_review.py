@@ -83,7 +83,7 @@ def comments(ran):
 
 
 def test_the_step_knows_the_head_its_run_checked():
-    assert may_step()["env"].get("RUN_HEAD") == "${{ github.event.pull_request.head.sha }}"
+    assert may_step()["env"].get("RUN_HEAD") == "${{ inputs.head-sha || github.event.pull_request.head.sha }}"
 
 
 def test_c1_a_review_cancelled_by_a_newer_run_waits_for_it(tmp_path):

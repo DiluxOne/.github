@@ -5,7 +5,19 @@ The engine is DiluxOne's; the configuration is the organisation's ([phase 12](pl
 ## What the organisation needs first
 
 - **Its own App**, made by an administrator of the organisation and installed on every repository. The installer prints GitHub's form to create it, filled in (`scripts/install.py`, `APP_PERMISSIONS`: actions, contents, issues, pull requests, organisation and repository projects write; checks, metadata and organisation administration read; private, no webhook): `https://github.com/organizations/<Org>/settings/apps/new?name=<Org>-bot&...`. Then its private key, its installation on all repositories, the secret `DILUX_BOT_PRIVATE_KEY` and the variables below. DiluxOne's App and its key never leave DiluxOne.
-- **A token for Claude**: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or `ANTHROPIC_API_KEY`.
+- **A token for Claude**: `CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`) or `ANTHROPIC_API_KEY`. An organisation that holds more tokens adds them as `CLAUDE_CODE_OAUTH_TOKEN_2` up to `CLAUDE_CODE_OAUTH_TOKEN_10`, each its own organisation secret (#1400): the engine uses them in order, the next when one reaches its usage limit or Claude refuses it, and back to the lowest once its limit resets. To add one, create the secret with the next free number; to replace one, update that secret alone; to remove one, delete it (an empty number is skipped). Dependabot's secrets need the same ones. Tokens of one account share its limits. Anthropic's documentation recommends an API key for a secret shared across an organisation's repositories, so whoever loads several tokens checks the terms that apply to them. The details: [several Claude tokens](workflows.md#several-claude-tokens).
+
+### What it asks for, in one file
+
+[`policy/installation.yml`](../policy/installation.yml) is the one list of what an installation asks of the organisation (#1732), each item `required` (something that worked stops without it), `optional`, or `own-repo` (DiluxOne/.github's alone, never set up elsewhere), with the release that first asked for it:
+
+- the App, `organisation-app`, with its permissions (`APP_PERMISSIONS` of `scripts/install.py` is read from it): `actions` write, `checks` read, `contents` write, `issues` write, `metadata` read, `organization_administration` read, `organization_projects` write, `pull_requests` write, `repository_projects` write;
+- the secrets `DILUX_BOT_PRIVATE_KEY`, `CLAUDE_CODE_OAUTH_TOKEN` or `ANTHROPIC_API_KEY`, and `DX_TEST_TOKEN` (required), `CLAUDE_CODE_OAUTH_TOKEN_2` up to `CLAUDE_CODE_OAUTH_TOKEN_10` and `DX_TEST_FORK_TOKEN` (optional);
+- the variables `DILUX_BOT_CLIENT_ID`, `DX_BOT_LOGIN`, `DX_BOT_APP`, `DX_BOT_ID` and `DX_TEST_LOGIN` (required), `DX_RUNNER_HEAVY` and `DX_MERGE_QUEUE` (optional; the engine writes the second);
+- the ruleset `org-pull-request` (required);
+- and, `own-repo`, DiluxOne's own identities: `dilux-gate` (v7.54.0, the merge verdict) and `dilux-release`, with their keys.
+
+A pull request of the engine that adds a `required` item, makes one `required` or asks the App for more fails the check "Engine API (callers)" unless it is marked as breaking, so an organisation that pins a minor never meets a new requirement ([versioning](versioning.md)). `tests/workflows/test_installation_policy.py` holds this page and `install.py` to the file.
 
 ## Install
 
@@ -58,7 +70,7 @@ The last step of `apply` (and `python3 scripts/install.py test-repo --org <Org>`
 
 ## Optional: private runners and the merge queue
 
-- **Private runners.** Not required. Without the organisation variable `DX_RUNNER_HEAVY` every job runs on GitHub's runners: free in a public repository, from the plan's minutes in a private one. To run a private repository's jobs on runners of its own, register them in a runner group with the label the variable names and set `DX_RUNNER_HEAVY` to their labels as JSON (DiluxOne's: `["self-hosted","linux","x64","diluxone"]`, [workflows](workflows.md#organisation-secrets-and-variables)), visible to the private repositories only. The reproduction, the release and the autopilot's work on a reproduced bug always stay on GitHub's runners.
+- **Private runners.** Not required. Without the organisation variable `DX_RUNNER_HEAVY` every job runs on GitHub's runners: free in a public repository, from the plan's minutes in a private one. To run a private repository's jobs on runners of its own, register them in a runner group with the label the variable names and set `DX_RUNNER_HEAVY` to their labels as JSON (DiluxOne's: `["self-hosted","linux","x64","diluxone"]`, [workflows](workflows.md#organisation-secrets-and-variables)), visible to the private repositories only. The reproduction, the release, the autopilot's work on a reproduced bug and every job that holds an App's key (#1529) always stay on GitHub's runners.
 - **The merge queue** (#451). `org.yml` `merge-queue: auto | on | off` (auto when unset) and a repository's exception in `repos.yml` `merge-queue`; `scripts/sync-repos.py merge-queue` applies it. `auto` turns it on wherever GitHub gives one: every public repository of an organisation, and a private one only on GitHub Enterprise Cloud (GitHub refuses the rule in a private repository on Team or Free); the others are left ready (`DX_MERGE_QUEUE=off`) for the day it is allowed. Where it is on, a pull request runs the fast checks, the queue's group runs the slow suites, and the bot queues instead of merging.
 
 ## Known limits

@@ -8,10 +8,12 @@ from steps import EXPR, evaluate, run, step, workflow
 FIX_CALLERS = (
     ("org-pull-request.yml", "autopilot-fix"),
     ("org-pull-request.yml", "autopilot-queue"),
-    ("pull-request.yml", "autopilot-fix"),
-    ("pull-request-edited.yml", "autopilot-fix"),
+    # #1610: this repository's rounds, of a push's review or an edit's, run
+    # in pull-request-engine.yml; its `read` reads the branch's issue
+    # (scripts/pr-run.py, `round-of`), as pull-request.yml's key job does.
+    ("pull-request-engine.yml", "autopilot-fix"),
 )
-CALLER_FILES = sorted({wf for wf, _ in FIX_CALLERS})
+CALLER_FILES = ["org-pull-request.yml", "pull-request.yml"]
 
 
 def key_of(wf, branch, tmp_path):
@@ -35,7 +37,8 @@ def group(inputs):
 def caller_inputs(wf, job, key, pr="326"):
     """The inputs WF's JOB passes to autopilot.yml, its expressions read with
     the key job's output KEY and the pull request PR."""
-    ctx = {"needs.autopilot-key.outputs.issue": key, "github.event.pull_request.number": pr}
+    ctx = {"needs.autopilot-key.outputs.issue": key, "github.event.pull_request.number": pr,
+           "needs.read.outputs.round-of": key, "needs.read.outputs.number": pr}
     out = {}
     for name, value in (workflow(wf)["jobs"][job].get("with") or {}).items():
         if name not in ("mode", "pr", "round-of"):
@@ -83,6 +86,14 @@ def test_c2_every_fix_caller_passes_the_branchs_issue():
     for wf, job in FIX_CALLERS:
         j = workflow(wf)["jobs"][job]
         needs = j["needs"] if isinstance(j["needs"], list) else [j["needs"]]
+        if wf == "pull-request-engine.yml":
+            from engine import read_outputs
+            assert "read" in needs and j["with"]["round-of"] == "${{ needs.read.outputs.round-of }}", (wf, job)
+            bot = {"vars.DX_BOT_LOGIN": "b", "github.event.pull_request.user.login": "b"}
+            assert read_outputs({**bot, "github.event.pull_request.head.ref": "fix!/287-two-words"})["round-of"] == "287"
+            assert read_outputs({**bot, "github.event.pull_request.head.ref": "my-branch"})["round-of"] == ""
+            assert j["if"].startswith("always()"), (wf, job)
+            continue
         assert "autopilot-key" in needs, (wf, job)
         assert j["with"]["round-of"] == "${{ needs.autopilot-key.outputs.issue }}", (wf, job)
         # It runs when the key job did, whatever the gates before it did.
@@ -329,4 +340,4 @@ def test_c5_a_branch_off_the_rule_keeps_the_pull_requests_key(tmp_path):
         key = key_of("pull-request.yml", branch, tmp_path / str(i))
         assert key == "" or (branch.startswith("feat/12-x") and key == "12"), (branch, key)
         if key == "":
-            assert group(caller_inputs("pull-request.yml", "autopilot-fix", key, pr="326")) == "autopilot-o/r-326", branch
+            assert group(caller_inputs("pull-request-engine.yml", "autopilot-fix", key, pr="326")) == "autopilot-o/r-326", branch

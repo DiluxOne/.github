@@ -266,20 +266,31 @@ def merge(org, repo, where=""):
             warn(f"claims.{key}: a repository can only lower it; kept {claims[key]}.")
     if claims:
         out["claims"] = claims
+    # #1357: a split's limits; a repository only lowers them.
+    mine = repo.get("split") if isinstance(repo.get("split"), dict) else {}
+    split = dict(org.get("split") or {})
+    for key, value in mine.items():
+        if key in split and isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < split[key]:
+            split[key] = value
+        elif key in split and value != split[key]:
+            warn(f"split.{key}: a repository can only lower it; kept {split[key]}.")
+    if split:
+        out["split"] = split
     for name, lane in out["lanes"].items():
         lane.setdefault("enabled", True)
     return out
 
 
-TOP_KEYS = {"claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes"}
-BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr")
+TOP_KEYS = {"split", "claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
+BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr", "families-proposal")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
+SPLIT = ("max-criteria", "max-modules", "retries", "extra-parts", "budget-usd")
 MODES = ("guided", "decide", "full")  # in order, the strictest first
 # What merge() lets a repository's own file do with each key, as
 # policy/settings-schema.yml says it (#568, its `repo:`); any other key is
 # never a repository's. The self-test holds the two together.
 REPO_RULES = {"autopilot": "stricter", "autopilot-mode": "up-to-ceiling", "budgets-usd.*": "lower-only",
-              "claims.*": "lower-only", "constitution": "add-only", "person-only": "add-only", "person-merges": "add-only",
+              "claims.*": "lower-only", "split.*": "lower-only", "constitution": "add-only", "person-only": "add-only", "person-merges": "add-only",
               "lanes.*.enabled": "stricter", "lanes.*.accept": "stricter", "lanes.*.repositories": "stricter",
               "lanes.*.merge": "up-to-ceiling"}
 LANE_KEYS = {"description", "accept", "type", "origin", "repositories", "evidence", "merge", "ceiling", "constitution-merge", "enabled"}
@@ -311,7 +322,10 @@ def problems(policy):
     c = policy.get("claims", {})
     if not isinstance(c, dict) or set(c) - set(CLAIMS) or not all(isinstance(v, int) and not isinstance(v, bool) and 0 < v <= 365 for v in c.values()):
         out.append(f"claims: {', '.join(CLAIMS)}, each a whole number from 1 to 365")
-    for key in ("autopilot-rounds", "autopilot-runs"):
+    sp = policy.get("split", {})
+    if not isinstance(sp, dict) or set(sp) - set(SPLIT) or not all(isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1000 for v in sp.values()):
+        out.append(f"split: {', '.join(SPLIT)}, each a number above 0 and at most 1000")
+    for key in ("autopilot-rounds", "autopilot-runs", "token-switch-minutes"):
         if key in policy and not (isinstance(policy[key], int) and not isinstance(policy[key], bool) and policy[key] > 0):
             out.append(f"{key}: a whole number above 0")
     constitution = policy.get("constitution")
@@ -394,7 +408,7 @@ def problems(policy):
     return out
 
 
-def constitution_merge(policy, lane_name, protected, widening):
+def constitution_merge(policy, lane_name, protected, widening, second=False):
     """(may it merge, the caps or why not) for a pull request of LANE_NAME
     that touches the protected paths PROTECTED (the golden rule, #397).
     Nothing protected: the lane's own `merge`. Otherwise only a lane with
@@ -402,12 +416,17 @@ def constitution_merge(policy, lane_name, protected, widening):
     organisation's own repository, `engine`, and never with a `person-only`
     path), and only when WIDENING (scripts/no-widening.py's
     lines, ["unknown"] when it could not tell) is empty: a change that widens
-    a permission, a lane or a limit is always a person's. Pure."""
+    a permission, a lane or a limit is always a person's. #1421: SECOND
+    (the caller asks the second review for every engine_asks) lets a
+    person's issue in the engine through with a `person-only` path or a
+    widening, with its lane's caps; nothing else changes. Pure."""
     lane = (policy.get("lanes") or {}).get(lane_name) or {}
     if not protected:
         return True, lane.get("merge") or {}
     shown = ", ".join(protected[:3])
     caps = lane.get("constitution-merge") if lane_name in CONSTITUTION_LANES else None
+    if second and caps and lane_name in PERSON_LANES and policy.get("engine"):
+        return True, caps
     if caps and lane_name in PERSON_LANES:
         # #1229: a person's accepted issue, only in the organisation's own
         # repository, and never a path that defines the controls. #1344:
@@ -607,6 +626,43 @@ def asks_of(reasons, answered):
     return out
 
 
+# #1421: in the organisation's own repository (`engine`), what a pull
+# request of an issue a person accepted asks of the second review instead
+# of a person: each control it changes and each widening, by name.
+ENGINE_CONTROLS = "Controls: "
+ENGINE_WIDENS = "Widens: "
+ENGINE_UNKNOWN = "unknown: whether it widens a permission, a secret, a lane or a limit could not be told"
+
+
+def engine_asks(policy, files, widening, sensitive=(), answered=()):
+    """What the second review is asked for (#1421), one line each, in the
+    engine: "Controls: <file>" for each file of `person-only` in FILES,
+    "Widens: <line>" for each line of WIDENING (scripts/no-widening.py's;
+    None, "unknown" or "could not tell …" is a widening it cannot name,
+    C12), and the reasons the second review reads, as #1344 named them: SENSITIVE's lines about
+    access ("Access: …") and the first review's ANSWERED (review_reasons'
+    tuples, a `yes`, an `unsure` or no answer). [] when nothing holds: no
+    second review is paid for (C7). Only git, the policy and the records'
+    structured keys are read, never free text (C11). Pure."""
+    out = []
+    add = lambda line: out.append(line) if line not in out else None
+    patterns = policy.get("person-only") or PERSON_ONLY_ALWAYS
+    for f in files or []:
+        if any(fnmatch.fnmatch(f, p) for p in patterns):
+            add(ENGINE_CONTROLS + f)
+    for line in ["unknown"] if widening is None else list(widening):
+        line = str(line).strip()
+        if not line:
+            continue
+        if line == "unknown" or line.startswith("could not tell") or line.startswith("unknown"):
+            add(ENGINE_WIDENS + ENGINE_UNKNOWN)
+        else:
+            add(ENGINE_WIDENS + line[:300])
+    for reason, path, why in person_reasons(policy, [], [], [], sensitive) + list(answered or []):
+        add(f"{reason}: {path}: {why}"[:300] if path else f"{reason}: {why}"[:300])
+    return out
+
+
 def evidence_asked(reasons, record):
     """asks_of REASONS (person_reasons, from git) and of the review's
     RECORD at the head (review_reasons). Pure."""
@@ -700,7 +756,8 @@ def lane_accepts(policy, issue, run, repository, autopilot_var, sync=None):
         read = (sync or {}).get("dependabot_pr") or (lambda n: read_pull(repository, n))
         return dependabot_accepts(name, lane, issue, repository, read)
     if origin.get("parent"):
-        return delegated_accepts(name, lane, issue, repository)
+        may = (sync or {}).get("may_accept") or may_accept_live
+        return delegated_accepts(name, lane, issue, repository, may, (sync or {}).get("read_origin") or read_origin_live)
     app = lane_app(origin)
     if not app:
         return False, NO_APP
@@ -735,7 +792,72 @@ DELEGATED = "delegated"
 MEMBERS = {"OWNER", "MEMBER"}
 
 
-def delegated_accepts(name, lane, issue, repository):
+def may_accept_live(repository, who, number=""):
+    """Whether WHO may add `accepted` in REPOSITORY (deciders.py may
+    accepted, read live for the issue NUMBER there): True, False, or None
+    when it could not be told (#1369)."""
+    out = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "may", "accepted", str(who)], capture_output=True, text=True,
+                         env={**os.environ, "GITHUB_REPOSITORY": repository, "NUMBER": str(number or "")})
+    return True if out.returncode == 0 else False if out.returncode == 1 else None
+
+
+def decides_there(may_accept, repository, who, number):
+    """MAY_ACCEPT(repository, who, number) as True, False or None (could not
+    be read: never a yes). Pure but for MAY_ACCEPT."""
+    if not may_accept or not who:
+        return None
+    try:
+        got = may_accept(repository, who, number)
+    except (RuntimeError, OSError, ValueError):
+        return None
+    return got if isinstance(got, bool) else None
+
+
+# The record's marker, only at the start of its body, where split.py's
+# record_body writes it (review of #1700): a part copies a person's Problem
+# section, which could carry the same text further down.
+RECORD = re.compile(r"\A<!-- dx-split-record origin=([A-Za-z0-9-]+/[A-Za-z0-9._-]+#\d+) acceptor=([A-Za-z0-9-]*) -->")
+
+
+def record_title(ref):
+    """The record issue's title for the split of REF, by which a rerun finds
+    it again and the lane knows it (split.py's record_title). Pure."""
+    return f"The split of {ref} among its family"
+
+
+def record_origin(parent, lane, read_origin):
+    """A record issue's origin (#1369 C4): when PARENT is the record of a
+    split (split.py record_body's marker), the public parent it names, read
+    live (READ_ORIGIN(ref)), as (origin, None); (None, why) when it is a
+    record that does not hold: not opened by the lane's App, not open,
+    edited by anyone but the organisation's bot (or its edit history
+    unread), or its origin unread; (PARENT, None) when it is no record: no
+    marker at the start of its body, or a title other than record_title's
+    for the origin it names. Pure but for READ_ORIGIN."""
+    m = RECORD.search(str(parent.get("body") or ""))
+    if not m or parent.get("title") != record_title(m.group(1)):
+        return parent, None
+    app = lane_app(lane.get("origin"))
+    if not app or login((parent.get("author") or {}).get("login")) != login(app):
+        return None, "its parent is a split's record not opened by the lane's App"
+    if parent.get("state") != "OPEN":
+        return None, "its parent, a split's record, is not open"
+    # Its body names the origin whose acceptance the part inherits: an edit
+    # by anyone but the organisation's bot could point it at another issue.
+    if "lastEditedAt" not in parent:
+        return None, "its parent, a split's record, has an edit history that could not be read"
+    if parent.get("lastEditedAt") and not bot_edits_only(parent, ""):
+        return None, "its parent, a split's record, was edited by someone other than the organisation's bot"
+    try:
+        origin = read_origin(m.group(1)) if read_origin else None
+    except (RuntimeError, OSError, ValueError):
+        origin = None
+    if not isinstance(origin, dict) or not origin.get("number"):
+        return None, f"the issue whose split its parent records, {m.group(1)}, could not be read"
+    return origin, None
+
+
+def delegated_accepts(name, lane, issue, repository, may_accept=None, read_origin=None):
     """(True, why) when the issue is a sub-issue the delegated lane accepts:
     its parent open, or closed as completed (the decision carried out while
     its sub-issues elsewhere are still open, #572), in the organisation,
@@ -744,11 +866,23 @@ def delegated_accepts(name, lane, issue, repository):
     opened by a member or the lane's App, and not edited after it was
     linked by anyone but the organisation's bot (DX_BOT_LOGIN, else
     org.BOT; its board, its seal, #598), which its edit history
-    (userContentEdits) must show. Pure: everything comes in `issue`
+    (userContentEdits) must show. In another repository than its parent's
+    (#1369), the person who accepted the parent must decide here too
+    (MAY_ACCEPT(repository, login, number), deciders.py may accepted read
+    live; a read that fails is no): else this repository's own deciders
+    accept it. Pure but for MAY_ACCEPT: everything else comes in `issue`
     (ISSUE_QUERY)."""
     parent = issue.get("parent") or {}
     if not parent:
         return False, "the issue is no sub-issue"
+    home = ((parent.get("repository") or {}).get("nameWithOwner") or "")
+    if home.split("/", 1)[0].lower() != repository.split("/", 1)[0].lower():
+        return False, "its parent is outside the organisation"
+    # A part in a private repository is a sub-issue of its split's record,
+    # which stands for the public parent it names (#1369 C4).
+    parent, why = record_origin(parent, lane, read_origin)
+    if parent is None:
+        return False, why
     where = ((parent.get("repository") or {}).get("nameWithOwner") or "")
     if where.split("/", 1)[0].lower() != repository.split("/", 1)[0].lower():
         return False, "its parent is outside the organisation"
@@ -772,6 +906,13 @@ def delegated_accepts(name, lane, issue, repository):
     edited = issue.get("lastEditedAt")
     if edited and edited > linked[-1] and not bot_edits_only(issue, linked[-1]):
         return False, "the sub-issue was edited after it was linked to its parent"
+    who = (event.get("actor") or {}).get("login") or ""
+    if where.lower() != repository.lower():
+        here = decides_there(may_accept, repository, who, issue.get("number"))
+        if here is None:
+            return False, f"whether {who}, who accepted its parent {ref}, may accept in {repository} could not be read: it waits, and is asked again"
+        if not here:
+            return False, f"{who}, who accepted its parent {ref}, does not decide in {repository}: whoever decides there adds `accepted`"
     return True, f"accepted by policy: lane {name}, a sub-issue of {ref}, which {(event.get('actor') or {}).get('login')} accepted"
 
 
@@ -1193,6 +1334,14 @@ def new_caller_ok(path, head_text, texts, owned, values):
     return re.fullmatch(pattern, head_text) is not None
 
 
+def files_sources_differ(conf, block, conf_now, block_now):
+    """Whether a files run written from CONF (repos.yml as data) and BLOCK
+    (agents-block.md's text) writes from other sources than one from
+    CONF_NOW and BLOCK_NOW: the test of a stale files run, the one
+    sync_merge() refuses and scripts/sync-repos.py replaces (#1708)."""
+    return (conf or {}).get("files") != (conf_now or {}).get("files") or block != block_now
+
+
 def sync_merge(policy, issue, repository, autopilot_var, sync, review):
     """(True, why) when a sync lane's pull request merges on its own; (False,
     why) when a person merges it. Pure: `sync` as sync_accepts() reads it,
@@ -1231,7 +1380,7 @@ def sync_merge(policy, issue, repository, autopilot_var, sync, review):
     short = repository.split("/")[-1]
     kind = entry_kind(conf, short)
     if mode == "files":
-        stale = conf.get("files") != conf_now.get("files") or facts.get("agents-block.md") != now.get("agents-block.md")
+        stale = files_sources_differ(conf, facts.get("agents-block.md"), conf_now, now.get("agents-block.md"))
     elif mode in ("pre-pr", "dependabot"):
         # That run's sources: the kind's pack and templates, the default
         # template and the repository's entry (#562).
@@ -1523,7 +1672,8 @@ ISSUE_QUERY = """query($o: String!, $n: String!, $i: Int!) {
         }
       }
       parent {
-        number state stateReason repository { nameWithOwner }
+        number title state stateReason repository { nameWithOwner } body lastEditedAt author { login }
+        userContentEdits(last: 100) { nodes { createdAt editor { login } } }
         labels(first: 50) { nodes { name } }
         timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
           nodes {
@@ -1543,6 +1693,36 @@ def gh_bytes(*args):
     None when it fails."""
     out = subprocess.run(["gh", *args], capture_output=True)
     return out.stdout.decode("utf-8") if out.returncode == 0 else None
+
+
+ORIGIN_QUERY = """query($o: String!, $n: String!, $i: Int!) {
+  repository(owner: $o, name: $n) {
+    issue(number: $i) {
+      number state stateReason repository { nameWithOwner }
+      labels(first: 50) { nodes { name } }
+      timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {
+        nodes {
+          __typename
+          ... on LabeledEvent { label { name } actor { __typename login } }
+          ... on UnlabeledEvent { label { name } actor { __typename login } }
+        }
+      }
+    }
+  }
+}"""
+
+
+def read_origin_live(ref):
+    """The public parent a record issue names (#1369 C4), as ISSUE_QUERY
+    reads a parent; None when it cannot be read."""
+    m = re.fullmatch(r"([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)#(\d+)", str(ref or ""))
+    if not m:
+        return None
+    out = gh_bytes("api", "graphql", "-f", f"query={ORIGIN_QUERY}", "-F", f"o={m.group(1)}", "-F", f"n={m.group(2)}", "-F", f"i={m.group(3)}")
+    try:
+        return json.loads(out)["data"]["repository"]["issue"] if out else None
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def read_issue(repository, number):
@@ -1918,9 +2098,16 @@ def self_test():
                 "parent": {"number": 189, "state": state, "stateReason": reason, "repository": {"nameWithOwner": where},
                            "labels": {"nodes": [{"name": n} for n in parent_labels]}, "timelineItems": {"nodes": events}} if parent else None}
     dpol = merge(org, {})
-    acc = lambda i, var="": lane_accepts(dpol, i, None, "DiluxOne/diluxone-mail-wordpress", var)
+    decides = {"DiluxOne/diluxone-mail-wordpress": True}
+    acc = lambda i, var="": lane_accepts(dpol, i, None, "DiluxOne/diluxone-mail-wordpress", var, {"may_accept": lambda r, w, n: decides.get(r)})
     check("#189 C1: a member's sub-issue of a person's accepted issue is accepted by policy", acc(child()), (True, "accepted by policy: lane delegated, a sub-issue of DiluxOne/.github#189, which soydiloreto accepted"))
     check("#189 C1: one the lane's App opened is too", acc(child(assoc="NONE", author="dilux-bot[bot]"))[0], True)
+    decides["DiluxOne/diluxone-mail-wordpress"] = False
+    check("#1369 C3: in another repository, an acceptor who does not decide there is refused", acc(child())[0], False)
+    decides["DiluxOne/diluxone-mail-wordpress"] = None
+    check("#1369 C3: and one that could not be read is no yes", acc(child())[0], False)
+    check("#1369 C3: in its parent's repository, nothing is asked", acc(child(where="DiluxOne/diluxone-mail-wordpress"))[0], True)
+    decides["DiluxOne/diluxone-mail-wordpress"] = True
     check("#189 C2: a parent nobody accepted", acc(child(parent_labels=()))[0], False)
     check("#189 C2: a parent a bot accepted", acc(child(actor="Bot"))[0], False)
     check("#189 C3: a sub-issue from outside the organisation", acc(child(assoc="CONTRIBUTOR"))[0], False)
@@ -2023,6 +2210,18 @@ def self_test():
           constitution_merge(merge(org, {"person-only": ["scripts/x.py"]}, central), "human-issue", ["scripts/x.py"], [])[0], False)
     check("#1229 the reproduced bug's lane keeps its rule: a person-only path, widening nothing",
           constitution_merge(here_pol, CONSTITUTION_LANE, ["policy/autonomy.yml"], [])[0], True)
+    # #1421: no lane merges a person-only path but a person's issue in the
+    # engine, and that one only with the second review (second=True).
+    check("#1421 a person's issue in the engine passes the golden rule only with the second review",
+          [constitution_merge(here_pol, lane, ["policy/autonomy.yml"], ["x: widens"], second=s)[0]
+           for lane in PERSON_LANES for s in (False, True)], [False, True, False, True])
+    check("#1421 the second review lets no other lane nor a product through",
+          (constitution_merge(here_pol, "platform", ["policy/autonomy.yml"], [], second=True)[0],
+           constitution_merge(there_pol, "human-issue", [".github/autonomy.yml"], [], second=True)[0]), (False, False))
+    check("#1421 engine_asks: each control and each widening, unknown included; nothing asks nothing",
+          (engine_asks(here_pol, ["policy/autonomy.yml", "scripts/x.py"], ["a: b"]), engine_asks(here_pol, ["scripts/x.py"], None),
+           engine_asks(here_pol, ["scripts/x.py"], [])),
+          (["Controls: policy/autonomy.yml", "Widens: a: b"], ["Widens: " + ENGINE_UNKNOWN], []))
 
     # The golden rule: every protected path is high risk, so it never merges on its own.
     default = load(os.path.join(HERE, "..", "policy", "review-policy.default.yml"))
@@ -2533,7 +2732,7 @@ def self_test():
     # The sync lane's step in auto-merge.yml reads the repository's policy
     # as the revert's does: only a missing file reads as none.
     am = open(os.path.join(HERE, "..", ".github", "workflows", "auto-merge.yml"), encoding="utf-8").read()
-    step = am[am.index("name: A sync run's pull request"):am.index("name: Enable or disable")]
+    step = am[am.index("name: A sync run's pull request"):am.index("name: A Dependabot pull request")]
     check("auto-merge.yml: the sync lane reads only a missing .github/autonomy.yml as none",
           ("|| : >" not in step, "grep -qE '404|Not Found'" in step, "autonomy.py\" lane-merge" in step), (True, True, True))
     # #283: a release pull request is decided by its own proof, before the

@@ -75,10 +75,12 @@ def decide(policy, files, widening=()):
                      decl=DECL, pr_type="fix", head_sha=HEAD, review_reasons=autonomy.review_reasons(FIRST), second_review=SECOND)
 
 
-def test_c11_a_person_only_path_here_waits_for_a_person():
+def test_c11_a_person_only_path_here_asks_the_second_review_not_a_person():
+    # #1421: in DiluxOne/.github a `person-only` path no longer waits for a
+    # person's merge: it asks the second review whether the issue asks for it.
     for path in ("policy/autonomy.yml", "rules/test-first.md", "review-profiles/general.md"):
         ok, why = decide(HERE, [path, "scripts/waiting.py"])
-        assert not ok and why.endswith("a person merges it") and path in why, (path, why)
+        assert not ok and f"Controls: {path}" in why and "a person merges it" not in why, (path, why)
 
 
 def test_c11_a_products_controls_wait_for_a_person_with_every_evidence():

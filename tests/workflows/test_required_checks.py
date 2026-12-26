@@ -23,6 +23,8 @@ from steps import evaluate
 ROOT = Path(__file__).resolve().parents[2]
 FLOWS = ROOT / ".github" / "workflows"
 REQUIRED = ["Scripts (self-tests)", "test-first / Test first", "security-gate / Security gate"]
+# #1529 C6: and the merge verdict, from dilux-gate's App alone.
+VERDICT = {"context": "Merge verdict", "integration_id": 6345823}
 
 
 def workflow(name):
@@ -158,10 +160,10 @@ def writes(state):
     return [c for c in state["calls"] if " -X " in c]
 
 
-def own_rule(contexts, strict=False):
+def own_rule(contexts, strict=False, verdict=VERDICT):
     return {"type": "required_status_checks", "parameters": {
         "strict_required_status_checks_policy": strict, "do_not_enforce_on_create": False,
-        "required_status_checks": [{"context": c} for c in contexts]}}
+        "required_status_checks": [{"context": c} for c in contexts] + ([dict(verdict)] if verdict else [])}}
 
 
 def test_own_checks_creates_the_ruleset_requiring_exactly_the_two_checks(sync):
@@ -179,7 +181,7 @@ def test_own_checks_replaces_only_the_required_checks_and_sends_the_whole_rulese
                      "source": "DiluxOne/.github", "node_id": "X", "_links": {}, "created_at": "t", "updated_at": "t",
                      "current_user_can_bypass": "never", "bypass_actors": [{"actor_id": 1, "actor_type": "OrganizationAdmin", "bypass_mode": "always"}],
                      "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": ["refs/heads/x"]}},
-                     "rules": [signed, own_rule(["lint"], strict=True)]}]
+                     "rules": [signed, own_rule(["lint"], strict=True, verdict=None)]}]
     sync["mod"].sync_own_checks({"name": ".github", "defaultBranchRef": {"name": "main"}}, False)
     assert writes(sync) == ["api -X PUT repos/DiluxOne/.github/rulesets/5 --input -"]
     body = sync["bodies"][0][1]
@@ -196,9 +198,23 @@ def test_own_checks_in_step_writes_nothing(sync):
     assert writes(sync) == []
 
 
+def test_own_checks_rewrites_a_verdict_any_app_may_give(sync):
+    # #1529 C1/C6: "Merge verdict" required from any App (no integration id,
+    # or GitHub Actions') is drift: the sync pins it to dilux-gate's.
+    for given in ({"context": "Merge verdict"}, {"context": "Merge verdict", "integration_id": 15368}):
+        sync["calls"].clear()
+        sync["bodies"].clear()
+        sync["mine"] = [{"id": 5, "name": "own checks", "target": "branch", "enforcement": "active",
+                         "conditions": {"ref_name": {"include": ["~DEFAULT_BRANCH"], "exclude": []}},
+                         "rules": [own_rule(REQUIRED, verdict=given)]}]
+        sync["mod"].sync_own_checks({"name": ".github", "defaultBranchRef": {"name": "main"}}, False)
+        assert writes(sync) == ["api -X PUT repos/DiluxOne/.github/rulesets/5 --input -"]
+        assert sync["bodies"][0][1]["rules"] == [own_rule(REQUIRED)]
+
+
 def test_own_checks_never_writes_a_ruleset_with_part_of_its_conditions(sync):
     sync["mine"] = [{"id": 5, "name": "own checks", "target": "branch", "enforcement": "active",
-                     "conditions": {}, "rules": [own_rule(["lint"])]}]
+                     "conditions": {}, "rules": [own_rule(["lint"], verdict=None)]}]
     with pytest.raises(RuntimeError, match="`ref_name`"):
         sync["mod"].sync_own_checks({"name": ".github", "defaultBranchRef": {"name": "main"}}, False)
     assert writes(sync) == []

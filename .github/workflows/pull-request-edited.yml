@@ -1,15 +1,14 @@
 name: Pull request edited
 
-# When the title or the description changes: the conventions, the review (which
-# spends nothing on a commit it already read; it re-checks that the description
-# still matches the code) and the auto-merge decision, and, when the title
-# changed, the "Test first" check (#734), as the type decides it. Nothing else:
-# the suites gave the code its verdict already and keep it. Same job ids as pull-request.yml
-# so the rulesets see one set of checks. A review this run made (a
-# description it had not read, or the `review:full` label) that blocks an
-# autopilot pull request starts its fix round (autopilot-fix, #928), as a
-# push's does in pull-request.yml; a verdict only reused from the push
-# starts none, since the push's run has its round.
+# When the title or the description changes: the conventions, and, when the
+# title changed, the "Test first" check (#734), as the type decides it. Same
+# job ids as pull-request.yml so the rulesets see one set of checks. Nothing
+# here holds a secret (#1610): the review (which spends nothing on a commit
+# it already read; it re-checks that the description still matches the
+# code), the assignee, the auto-merge decision and the fix round of a review
+# this edit made that blocks an autopilot pull request (#928) run in
+# pull-request-engine.yml, on `workflow_run` of this run, from main's YAML;
+# the `record` job leaves it the number and the action.
 
 on:
   pull_request:
@@ -38,106 +37,32 @@ jobs:
     with:
       declaration-at-base: true
 
-  # The issues it closes go to its author, when a member (#73). The
-  # script is read from main, like the review's: a pull request's own
-  # copy runs only once merged.
-  assignee:
-    permissions: {}
-    uses: ./.github/workflows/pull-request-assignee.yml
-    with:
-      central-ref: main
-    secrets:
-      DILUX_BOT_PRIVATE_KEY: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-
-  review:
-    # order: the conventions gate passes first, so no review is paid for a
-    # pull request it refuses.
-    needs: [conventions]
-    permissions:
-      contents: read
-      pull-requests: write
-      issues: write
-    uses: ./.github/workflows/claude-review.yml
-    with:
-      profile: general
-      central-ref: main
-    secrets: inherit
-
-  auto-merge:
-    # order: after the "Test first" check too (#842), whose verdict at the
-    # head G7 reads for a criterion's test.
-    needs: [review, test-first]
-    # #1533: not on a review GitHub's API rate limit stopped, as
-    # pull-request.yml's decision: the hourly sweep reviews it again, and
-    # this decision after it, once.
-    if: always() && needs.review.result != 'skipped' && needs.review.outputs.rate-limited == ''
-    # Its `repro` job reads the lane issue a reproduced bug's fix closes (#397).
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-      checks: read # the head's check runs, for G7 (#842)
-    uses: ./.github/workflows/auto-merge.yml
-    with:
-      risk: ${{ needs.review.outputs.risk }}
-      complexity: ${{ needs.review.outputs.complexity }}
-      floor: ${{ needs.review.outputs.floor }}
-      trusted: ${{ needs.review.outputs.trusted }}
-      blocking: ${{ needs.review.outputs.blocking }}
-      enabled: ${{ needs.review.outputs.auto-merge }}
-      description-ok: ${{ needs.review.outputs.description-ok }}
-      description-mismatch: ${{ needs.review.outputs.description-mismatch }}
-    secrets: inherit
-
-  # One round at a time per branch (#1373): autopilot.yml's concurrency
-  # group is the issue the branch works on, so a fix round waits for a
-  # round started from the issue (and the other way round). GitHub's
-  # expressions cannot cut a branch name, so this job reads it: the
-  # autopilot's branch rule `<type>/<issue>-...`, only its digits written
-  # out; a branch that does not match gives nothing, and the round keeps
-  # the pull request's own key. No checkout, no secret, no token.
-  autopilot-key:
-    if: github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
+  # #1610: the pull request engine's record. Every job that holds a secret
+  # (the assignee, the review with its second review, the merge decision,
+  # the fix round, the waiting view, the screenshots) runs in
+  # pull-request-engine.yml, on `workflow_run` of this run, from main's
+  # YAML: this job leaves it the pull request's number and the event's
+  # action, two lines through env:, in the artifact `pull-request-event`.
+  # No secret, no token, no checkout.
+  record:
+    name: Pull request · record
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     permissions: {}
-    outputs:
-      issue: ${{ steps.key.outputs.issue }}
     steps:
-      - id: key
-        name: The issue whose branch the round works on
+      - name: Its number and action
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          ACTION: ${{ github.event.action }}
         run: |
-          rule='^[a-z]+!?/([0-9]+)-'
-          if [[ "$HEAD_REF" =~ $rule ]]; then
-            echo "issue=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
-          fi
-
-  autopilot-fix:
-    # #928 C5: pull-request.yml's guards (dilux-bot's own pull request,
-    # with the `autopilot` label, ready, at its head, in this repository),
-    # on a review that blocks or ended without its verdict, or found the
-    # description wrong, and only one this run made (`fresh`): a verdict
-    # reused from the push's run is the push's round's to fix; never on a
-    # review GitHub's API rate limit stopped (#1533: the hourly sweep
-    # reviews it again). The round's
-    # own guards (superseded, the rounds cap) are autopilot.yml's.
-    # order: after every gate the review waits on, as pull-request.yml's
-    # round, so it never starts while the conventions still run.
-    needs: [conventions, review, autopilot-key]
-    if: always() && github.event_name == 'pull_request' && github.repository == 'DiluxOne/.github' && (needs.review.outputs.blocking == 'true' || needs.review.result == 'failure' || needs.review.outputs.description-mismatch == 'true') && needs.review.outputs.fresh == 'true' && needs.review.outputs.current != 'false' && needs.review.outputs.rate-limited == '' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN
-    # The agent's jobs read the repository with the job's own token (#287).
-    permissions:
-      contents: read
-    uses: ./.github/workflows/autopilot.yml
-    with:
-      mode: fix
-      pr: ${{ format('{0}', github.event.pull_request.number) }}
-      # #1373: the issue whose branch it is, the concurrency group's key.
-      round-of: ${{ needs.autopilot-key.outputs.issue }}
-      # #924 C3: the review read this description and said it does not
-      # match: the round rewrites it (autopilot.py describe).
-      description-ok: ${{ needs.review.outputs.description-mismatch == 'true' && 'false' || 'true' }}
-      central-ref: main
-    secrets: inherit
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pull-request-event"
+          printf '%s\n%s\n' "$NUMBER" "$ACTION" > "$RUNNER_TEMP/pull-request-event/pull-request.txt"
+      - name: The artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pull-request-event
+          path: ${{ runner.temp }}/pull-request-event/pull-request.txt
+          retention-days: 7
+          if-no-files-found: error

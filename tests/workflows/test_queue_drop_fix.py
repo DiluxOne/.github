@@ -13,7 +13,6 @@ import yaml
 from steps import evaluate, run
 
 ROOT = Path(__file__).resolve().parents[2]
-DEQUEUED = "${{ github.event_name == 'pull_request' && github.event.action == 'dequeued' }}"
 
 
 def workflow(name):
@@ -61,9 +60,12 @@ def prep_step(step_id):
 
 
 def test_the_round_knows_it_from_the_event_and_reads_the_failed_jobs_log():
-    assert prep_step("may")["env"]["QUEUE"] == DEQUEUED
+    def queue(s, action):
+        ctx = {"github.event_name": "pull_request", "github.event.action": action, "steps.what.outputs.queue": ""}
+        return evaluate(s["env"]["QUEUE"].strip()[3:-2], ctx)
+    assert queue(prep_step("may"), "dequeued") is True and not queue(prep_step("may"), "synchronize")
     task = next(s for s in workflow("autopilot.yml")["jobs"]["prep"]["steps"] if s.get("name") == "The agent's task")
-    assert task["env"]["QUEUE"] == DEQUEUED
+    assert queue(task, "dequeued") is True and not queue(task, "synchronize")
     assert 'autopilot.py inputs "$MODE"' in task["run"] and "autopilot.py prompt fix" in task["run"]
 
 
@@ -98,7 +100,7 @@ def gate(tmp_path, round_, queue, failed):
     Returns (the calls, $GITHUB_OUTPUT)."""
     s = prep_step("may")
     queue_expr = s["env"]["QUEUE"].strip()[3:-2].strip()
-    ctx = {"github.event_name": "pull_request" if queue else "workflow_run", "github.event.action": "dequeued" if queue else "completed"}
+    ctx = {"github.event_name": "pull_request" if queue else "workflow_run", "github.event.action": "dequeued" if queue else "completed", "steps.what.outputs.queue": ""}
     files = {f".dx-central/scripts/{name}": HELPER.format(name=name, body=body) for name, body in HELPERS.items()}
     ran = run(s, tmp_path, central=False, files=files,
               stubs={"gh": 'case "$*" in *"--json labels"*) echo false ;; esac'},

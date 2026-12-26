@@ -53,7 +53,7 @@ def test_c1_the_review_schema_requires_examined_and_the_prompt_asks_for_every_fi
     assert "hunk by hunk" in prompt
     assert "`examined`" in prompt
     # No new expression the evaluation would have to fill in.
-    assert set(re.findall(r"\$\{\{\s*(.*?)\s*\}\}", review_step()["with"]["prompt"])) == {"github.repository", "github.event.pull_request.number"}
+    assert set(re.findall(r"\$\{\{\s*(.*?)\s*\}\}", review_step()["with"]["prompt"])) == {"github.repository", "(inputs.pr || github.event.pull_request.number)"}
 
 
 def run_script(tmp_path, answer, shown):

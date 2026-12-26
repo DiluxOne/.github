@@ -233,7 +233,9 @@ def test_the_comment_never_holds_the_models_words_and_the_judge_holds_no_token(t
     judge = workflow(WF)["jobs"]["judge"]
     text = json.dumps(judge)
     assert judge["permissions"] == {"contents": "read"} and "create-github-app-token" not in text
-    assert set(__import__("re").findall(r"secrets\.([A-Z_]+)", text)) <= {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY"}
+    # #1400: the model's tokens, all ten, named only by the chooser's step.
+    tokens = {"CLAUDE_CODE_OAUTH_TOKEN"} | {f"CLAUDE_CODE_OAUTH_TOKEN_{n}" for n in range(2, 11)}
+    assert set(__import__("re").findall(r"secrets\.([A-Z0-9_]+)", text)) <= tokens | {"ANTHROPIC_API_KEY"}
 
 
 MOVED = GH.replace("'pr view'*) echo abc1234 ;;", "'pr view'*) echo fff9999 ;;")

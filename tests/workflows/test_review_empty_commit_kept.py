@@ -75,7 +75,7 @@ def commit(sha, files=0, parents=1):
     return {"sha": sha, "parents": [{"sha": "p"}] * parents, "files": [{"filename": f"f{i}"} for i in range(files)]}
 
 
-def sweep(monkeypatch, commits, board=None, own=None, fail=False, total=None, record=None):
+def sweep(monkeypatch, commits, *, pr=None, board=None, own=None, fail=False, total=None, record=None):
     """sweep_decision_rerun on pull request #5, twice: what it asked, its
     board and what each pass returns. COMMITS, those since the verdict;
     OWN, the shas not on the base (all of them when None)."""
@@ -108,7 +108,7 @@ def sweep(monkeypatch, commits, board=None, own=None, fail=False, total=None, re
     monkeypatch.setattr(ap, "board_state", lambda repo, n, item: (dict(st), True))
     monkeypatch.setattr(ap, "set_board", lambda repo, n, item, **keys: st.update(keys))
     monkeypatch.setattr(ap, "rereview_apply", lambda repo, n, head, body, b, force=False: asked.append((n, head)) or True)
-    monkeypatch.setattr(ap, "pr_json", lambda repo, n, fields: {"body": "x"})
+    monkeypatch.setattr(ap, "pr_json", lambda repo, n, fields: pr or {"body": "x"})
     monkeypatch.setattr(ap, "checks_done_green", lambda rollup, but_decision=False: True)
     monkeypatch.setattr(ap, "decision_rerun", lambda *a, **k: ("", "nothing waits on a decision"))
     failed = [ap.sweep_decision_rerun("o/r", "f" * 40) for _ in range(2)]
@@ -148,4 +148,30 @@ def test_c4_what_cannot_be_read_waits_for_the_next_sweep(monkeypatch):
     assert failed == [[], []] and asked == [] and "kept_rereview_head" not in st
     # More commits than one page holds: not known to be empty.
     asked, st, _ = sweep(monkeypatch, [commit("c1")], total=300)
+    assert asked == [] and "kept_rereview_head" not in st
+
+
+# #1593: the autopilot's own, finished, with commits that change files
+# after its last review: only that commit's review is missing.
+def body(*lines):
+    return "\n".join((ap.CHECKLIST_START, *lines, ap.CHECKLIST_END))
+
+
+OWN = {"author": {"login": "app/dilux-bot"}, "labels": [{"name": "autopilot"}], "isCrossRepository": False, "body": body("- [x] **C1** a", "- [x] **C2** b")}
+CHANGED = [commit("c1", files=2)]
+
+
+def test_1593_c1_c2_a_finished_one_gets_the_review_of_its_last_commit_once(monkeypatch):
+    asked, st, failed = sweep(monkeypatch, CHANGED, pr=OWN)
+    assert asked == [(5, HEAD)] and st.get("kept_rereview_head") == HEAD and failed == [[], []]
+
+
+@pytest.mark.parametrize("case", [
+    {"pr": {**OWN, "author": {"login": "someone"}}}, {"pr": {**OWN, "labels": []}}, {"pr": {**OWN, "isCrossRepository": True}},
+    {"pr": {**OWN, "body": body("- [x] **C1** a", "- [ ] **C2** b")}}, {"pr": {**OWN, "body": "no criteria"}},
+    {"record": {"blocking": True}}, {"board": {"person_merges": "Rules: x: a person merges it"}}],
+    ids=["a person's", "no label", "a fork's", "one left", "no criteria", "blocking", "another reason"])
+def test_1593_c3_c4_no_other_is_reviewed_again(monkeypatch, case):
+    assert sweep(monkeypatch, CHANGED, pr=OWN)[0] == [(5, HEAD)]
+    asked, st, _ = sweep(monkeypatch, CHANGED, **{"pr": OWN, **case})
     assert asked == [] and "kept_rereview_head" not in st

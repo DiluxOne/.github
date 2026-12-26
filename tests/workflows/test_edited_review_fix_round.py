@@ -11,14 +11,17 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from engine import engine_ctx  # noqa: E402
 from steps import evaluate, run, step, workflow  # noqa: E402
 
 BOT = "dilux-bot[bot]"
 
 
 def edited_fix():
-    jobs = workflow("pull-request-edited.yml")["jobs"]
-    assert "autopilot-fix" in jobs, "pull-request-edited.yml has no autopilot-fix job"
+    # #1610: the round of an edit's review runs in pull-request-engine.yml,
+    # on `workflow_run` of "Pull request edited" (tests/workflows/engine.py).
+    jobs = workflow("pull-request-engine.yml")["jobs"]
+    assert "autopilot-fix" in jobs, "pull-request-engine.yml has no autopilot-fix job"
     return jobs["autopilot-fix"]
 
 
@@ -30,7 +33,7 @@ def starts(job, blocking="true", fresh="true", result="failure", draft=False, la
            "needs.review.outputs.blocking": blocking, "needs.review.outputs.fresh": fresh, "needs.review.result": result,
            "needs.review.outputs.current": current, "needs.review.outputs.rate-limited": "", "needs.review.outputs.description-mismatch": mismatch,
            "needs.conventions.result": "success", "needs.security-gate.result": "success", "needs.test-first.result": "success"}
-    return bool(evaluate(str(job["if"]), ctx))
+    return bool(evaluate(str(job["if"]), engine_ctx(ctx, "Pull request edited")))
 
 
 def test_c5_a_blocking_review_of_a_description_edit_starts_a_fix_round():
@@ -38,10 +41,11 @@ def test_c5_a_blocking_review_of_a_description_edit_starts_a_fix_round():
     assert starts(job) is True
     assert job["uses"] == "./.github/workflows/autopilot.yml"
     assert job["with"]["mode"] == "fix"
-    assert job["with"]["pr"] == "${{ format('{0}', github.event.pull_request.number) }}"
-    # autopilot-key: the concurrency group's key, read from the branch (#1373).
-    assert sorted(job["needs"]) == ["autopilot-key", "conventions", "review"]
-    assert job["permissions"] == {"contents": "read"} and job["secrets"] == "inherit"
+    assert job["with"]["pr"] == "${{ needs.read.outputs.number }}"
+    # round-of: the concurrency group's key, read from the branch (#1373).
+    assert job["with"]["round-of"] == "${{ needs.read.outputs.round-of }}"
+    assert sorted(job["needs"]) == ["read", "review"]
+    assert job["permissions"] == {"contents": "read"} and job["secrets"]["DILUX_BOT_PRIVATE_KEY"]
 
 
 def test_c5_no_round_for_a_reused_verdict_or_what_a_push_would_not_round_either():

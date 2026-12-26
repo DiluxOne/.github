@@ -28,6 +28,12 @@ it is a bot, so the autopilot's two steps (autopilot.yml's `spec` and
 exact expression BOT_ONLY; any other value there, and the input set to
 anything but "true" in any other step, is refused.
 
+Several Claude tokens (#1400): CLAUDE_CODE_OAUTH_TOKEN_2 up to _10 are the
+model's secrets too, and may be named only in the `with:` of the chooser's
+step (a `uses:` of .github/actions/claude-token), which gives the model's
+step one of them; named anywhere else in a job with an agent, they are
+refused like any other secret.
+
     agent-keys.py [workflow.yml ...]   default: .github/workflows/*.yml
     agent-keys.py --test
 """
@@ -52,6 +58,21 @@ BOT_ONLY = ("${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.logi
             " || (github.event.issue.pull_request && github.event.issue.user.login))"
             " == vars.DX_BOT_LOGIN && 'false' || 'true' }}")
 BOT_STEPS = {("autopilot.yml", "spec"), ("autopilot.yml", "work")}
+# #1400: the numbered tokens, and the chooser's action that alone takes them.
+NUMBERED = re.compile(r"^CLAUDE_CODE_OAUTH_TOKEN_(?:[2-9]|10)$")
+CHOOSER = re.compile(r"(^|/)\.github/actions/claude-token$")
+
+
+def chooser(step):
+    """Whether STEP is the Claude token's chooser (#1400)."""
+    return bool(CHOOSER.search(str((step or {}).get("uses", "")).strip()))
+
+
+def numbered_outside(job):
+    """The numbered tokens a job names outside its chooser's `with:`."""
+    rest = [{k: v for k, v in s.items() if not (chooser(s) and k == "with")} for s in job.get("steps") or []]
+    text = json.dumps({k: v for k, v in job.items() if k != "steps"}) + json.dumps(rest)
+    return {n for n in re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", text) if NUMBERED.match(n)}
 
 
 def tools(step):
@@ -140,9 +161,10 @@ def problems(workflow, path=""):
         secrets = set(re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", text))
         secrets |= set(re.findall(r"secrets\[\s*['\"]([^'\"]+)['\"]\s*\]", text))
         secrets -= MODEL_SECRETS
+        secrets -= {n for n in secrets if NUMBERED.match(n)} - numbered_outside(job)
         # Any other use of the context (toJSON, format, an expression key)
         # can reach every secret.
-        if re.search(r"\bsecrets\b(?!\.[A-Za-z_]|\[\s*['\"])", re.sub(r"secrets\.(CLAUDE_CODE_OAUTH_TOKEN|ANTHROPIC_API_KEY)\b", "", text)):
+        if re.search(r"\bsecrets\b(?!\.[A-Za-z_]|\[\s*['\"])", re.sub(r"secrets\.(CLAUDE_CODE_OAUTH_TOKEN(?:_(?:[2-9]|10))?|ANTHROPIC_API_KEY)\b", "", text)):
             secrets.add("every secret")
         if secrets:
             out.append(f"{name}: an agent with a shell shares the job with {', '.join(sorted(secrets))}")
@@ -170,6 +192,15 @@ def self_test():
     check("a narrow shell counts too", problems(wf({"permissions": {}, "steps": [{"run": "x", "env": {"K": "${{ secrets.SVN_PASSWORD }}"}}, agent("Bash(git diff:*),Read")]})),
           ["j: an agent with a shell shares the job with SVN_PASSWORD"])
     check("the model's own secrets are fine", problems(wf({"steps": [{"with": {"claude_code_oauth_token": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"}}, agent("Bash")]})), [])
+    pick = {"uses": "./.dx-central/.github/actions/claude-token", "with": {"token-1": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}", "token-2": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}",
+                                                                      "token-10": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}"}}
+    check("the numbered tokens in the chooser's with: are fine (#1400)", problems(wf({"permissions": {}, "steps": [pick, agent("Bash")]})), [])
+    check("a numbered token anywhere else is not", problems(wf({"permissions": {}, "steps": [{"run": "x", "env": {"K": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}"}}, agent("Bash")]})),
+          ["j: an agent with a shell shares the job with CLAUDE_CODE_OAUTH_TOKEN_3"])
+    check("nor in the model's own step", problems(wf({"permissions": {}, "steps": [pick, dict(agent("Bash"), **{"with": dict(agent("Bash")["with"], claude_code_oauth_token="${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}")})]})),
+          ["j: an agent with a shell shares the job with CLAUDE_CODE_OAUTH_TOKEN_2"])
+    check("a lookalike action is no chooser", problems(wf({"permissions": {}, "steps": [dict(pick, uses="./evil/claude-token-x"), agent("Bash")]})),
+          ["j: an agent with a shell shares the job with CLAUDE_CODE_OAUTH_TOKEN_10, CLAUDE_CODE_OAUTH_TOKEN_2"])
     check("a token that writes", problems(wf({"permissions": {"contents": "write"}, "steps": [agent("Bash")]})), ["j: an agent with a shell runs with a token that writes ({'contents': 'write'})"])
     check("the workflow's permissions when the job sets none", len(problems(wf({"steps": [agent("Bash")]}, {"issues": "write"}))), 1)
     check("no tools named is a shell, and said", len(problems(wf({"permissions": {}, "steps": [key, agent(None)]}))), 3)
