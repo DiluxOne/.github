@@ -545,6 +545,13 @@ def part_repo(part, home):
     return str((part or {}).get("repo") or "").strip() or home
 
 
+def across(proposal, home):
+    """Whether PROPOSAL opens a part in another repository than HOME: a
+    split across a family, not within one repository. Pure."""
+    parts = (proposal or {}).get("parts") if isinstance(proposal, dict) else None
+    return any(isinstance(p, dict) and part_repo(p, home).lower() != str(home).lower() for p in parts or [])
+
+
 def check(proposal, ids, lim=None, family=None, own=""):
     """The reasons a proposal is refused; empty when it is a split the
     engine may open. A script decides, never the model. With a FAMILY of
@@ -925,7 +932,8 @@ def public_view(rec, home, private):
 
 
 # The record's marker: one definition, autonomy.py's, which the lane reads.
-RECORD = _load("autonomy_split", "autonomy.py").RECORD
+_AUTONOMY = _load("autonomy_split", "autonomy.py")
+RECORD = _AUTONOMY.RECORD
 
 
 def record_body(origin, acceptor):
@@ -944,8 +952,9 @@ def ref_of(repo, number):
 
 
 def record_title(ref):
-    """The record issue's title, by which a rerun finds it again. Pure."""
-    return f"The split of {ref} among its family"
+    """The record issue's title, by which a rerun finds it again and the
+    lane knows it: autonomy.py's, one definition. Pure."""
+    return _AUTONOMY.record_title(ref)
 
 
 def held(earlier, ref, found):
@@ -2027,6 +2036,13 @@ def main(argv):
         given = os.environ.get("PROPOSAL") or ""
         doc = load_family_doc()
         seen = os.environ.get("FAMILY_SHA") or ""
+        if given and not seen and across(unalias(json.load(open(given, encoding="utf-8")), doc, repo), repo):
+            # Review of #1700: a split across the family with no view or no
+            # hash of the family the model saw fails closed; one within
+            # this repository goes on as before.
+            print("The family the parts were proposed against has no view or no hash to compare: nothing opens, "
+                  "and its next start proposes again.", file=sys.stderr)
+            return 2
         if given and seen and seen != family_sha(doc):
             # #1369: the family changed between the model's job and this
             # one: its aliases could name other repositories.
@@ -2256,6 +2272,8 @@ def self_test():
        (["o/vault", "o/app"], ["o/vault", "o/app"]))
     ok("unalias: candidates too", [c["repo"] for c in unalias([{"repo": "o/a-private-repository-1"}], doc, "o/app")], ["o/vault"])
     ided = {"members": [dict(m, id=i) for i, m in enumerate(doc["members"], 1)]}
+    ok("across: a part in another repository", across({"parts": [{"repo": "o/lib"}, {"repo": "o/r"}]}, "o/r"), True)
+    ok("across: every part here, named or not", across({"parts": [{"repo": "O/R"}, {}]}, "o/r"), False)
     ok("family sha: changes with the order", family_sha(ided) != family_sha({"members": ided["members"][::-1]}), True)
     ok("family sha: changes with a repository", family_sha(ided) != family_sha({"members": [*ided["members"][:-1], dict(ided["members"][-1], id=99)]}), True)
     ok("family sha: from the ids, never the names", family_sha(ided) == family_sha({"members": [dict(m, repo=f"x/n{i}") for i, m in enumerate(ided["members"])]}), True)

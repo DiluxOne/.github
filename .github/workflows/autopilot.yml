@@ -2940,8 +2940,12 @@ jobs:
           case ${FAMILY_READ:-none} in
             yes)
               export FAMILY="$RUNNER_TEMP/family.json"
-              [ -z "$FAMILY_VIEW" ] || FAMILY_SHA=$(jq -r '.sha // empty' <<<"$FAMILY_VIEW")
-              export FAMILY_SHA="${FAMILY_SHA:-}" ;;
+              # The hash of the family the model saw: none (no view, or a
+              # view with no hash) fails closed in split.py open for a split
+              # across the family; one within this repository goes on.
+              FAMILY_SHA=""
+              [ -z "$FAMILY_VIEW" ] || FAMILY_SHA=$(jq -r '.sha // empty' <<<"$FAMILY_VIEW" 2>/dev/null) || FAMILY_SHA=""
+              export FAMILY_SHA ;;
             failed) echo "::error::#$NUMBER's family could not be read: nothing opens, and its next start asks again."; exit 1 ;;
           esac
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/repo-autonomy.yml" 2>/dev/null || : > "$RUNNER_TEMP/repo-autonomy.yml"

@@ -813,7 +813,16 @@ def decides_there(may_accept, repository, who, number):
     return got if isinstance(got, bool) else None
 
 
-RECORD = re.compile(r"<!-- dx-split-record origin=([A-Za-z0-9-]+/[A-Za-z0-9._-]+#\d+) acceptor=([A-Za-z0-9-]*) -->")
+# The record's marker, only at the start of its body, where split.py's
+# record_body writes it (review of #1700): a part copies a person's Problem
+# section, which could carry the same text further down.
+RECORD = re.compile(r"\A<!-- dx-split-record origin=([A-Za-z0-9-]+/[A-Za-z0-9._-]+#\d+) acceptor=([A-Za-z0-9-]*) -->")
+
+
+def record_title(ref):
+    """The record issue's title for the split of REF, by which a rerun finds
+    it again and the lane knows it (split.py's record_title). Pure."""
+    return f"The split of {ref} among its family"
 
 
 def record_origin(parent, lane, read_origin):
@@ -822,9 +831,11 @@ def record_origin(parent, lane, read_origin):
     live (READ_ORIGIN(ref)), as (origin, None); (None, why) when it is a
     record that does not hold: not opened by the lane's App, not open,
     edited by anyone but the organisation's bot (or its edit history
-    unread), or its origin unread; (PARENT, None) when it is no record. Pure but for READ_ORIGIN."""
+    unread), or its origin unread; (PARENT, None) when it is no record: no
+    marker at the start of its body, or a title other than record_title's
+    for the origin it names. Pure but for READ_ORIGIN."""
     m = RECORD.search(str(parent.get("body") or ""))
-    if not m:
+    if not m or parent.get("title") != record_title(m.group(1)):
         return parent, None
     app = lane_app(lane.get("origin"))
     if not app or login((parent.get("author") or {}).get("login")) != login(app):
@@ -1661,7 +1672,7 @@ ISSUE_QUERY = """query($o: String!, $n: String!, $i: Int!) {
         }
       }
       parent {
-        number state stateReason repository { nameWithOwner } body lastEditedAt author { login }
+        number title state stateReason repository { nameWithOwner } body lastEditedAt author { login }
         userContentEdits(last: 100) { nodes { createdAt editor { login } } }
         labels(first: 50) { nodes { name } }
         timelineItems(itemTypes: [LABELED_EVENT, UNLABELED_EVENT], last: 100) {

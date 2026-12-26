@@ -111,6 +111,66 @@ def test_a_family_changed_since_the_proposal_opens_nothing(tmp_path):
     assert got.returncode == 2 and "family changed" in got.stderr, (got.returncode, got.stderr)
 
 
+NO_HASH = "no view or no hash"
+ACROSS = {"parts": [{"id": "P1", "repo": "o/lib"}, {"id": "P2", "repo": "o/r"}]}
+WITHIN = {"parts": [{"id": "P1", "repo": "o/r"}, {"id": "P2"}]}
+
+
+def open_with(tmp_path, proposal, **env):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "family.json").write_text(json.dumps(FAMILY), encoding="utf-8")
+    (tmp_path / "proposal.json").write_text(json.dumps(proposal), encoding="utf-8")
+    (tmp_path / "body.md").write_text(family_prd(2), encoding="utf-8")
+    return split_cmd("open", tmp_path, FAMILY=str(tmp_path / "family.json"), PROPOSAL=str(tmp_path / "proposal.json"),
+                     BODY=str(tmp_path / "body.md"), PATH=str(tmp_path), **env)
+
+
+def test_a_split_across_the_family_with_no_hash_opens_nothing(tmp_path):
+    # Review of #1700 at 7dbb913: an empty family view skipped the check
+    # that the family did not change; across the family it fails closed,
+    # before anything is read or opened (no gh on PATH: none is called).
+    got = open_with(tmp_path, ACROSS)
+    assert got.returncode == 2 and NO_HASH in got.stderr, (got.returncode, got.stderr)
+    got = open_with(tmp_path / "empty", ACROSS, FAMILY_SHA="")
+    assert got.returncode == 2 and NO_HASH in got.stderr, (got.returncode, got.stderr)
+    # An alias the model saw counts as another repository too.
+    aliased = {"parts": [{"id": "P1", "repo": "o/a-private-repository-1"}, {"id": "P2", "repo": "o/r"}]}
+    got = open_with(tmp_path / "alias", aliased)
+    assert got.returncode == 2 and NO_HASH in got.stderr, (got.returncode, got.stderr)
+
+
+def test_a_split_within_one_repository_with_no_hash_goes_on(tmp_path):
+    # It goes past the check, to the board's read (no gh here: exit 2 on
+    # that read, never on the family's hash).
+    got = open_with(tmp_path, WITHIN)
+    assert NO_HASH not in got.stderr, got.stderr
+    assert "could not all be opened" in got.stderr, got.stderr
+
+
+def parts_step(tmp_path, view, proposal):
+    (tmp_path / "temp").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "temp" / "family.json").write_text(json.dumps(FAMILY), encoding="utf-8")
+    gh = 'case "$*" in *"/issues/"*) echo "body" ;; *) exit 1 ;; esac\n'
+    s = step("autopilot.yml", "The parts opened, or the issue coded whole", job="parts")
+    return run(s, tmp_path, stubs={"gh": gh},
+               env={"GH_TOKEN": "t", "SWEEP_TOKEN": "", "NUMBER": "7", "PROPOSAL_JSON": json.dumps(proposal), "WHY3": "",
+                    "LOST": "", "RATE_LIMITED": "", "SPLIT_RESULT": "success", "SPLIT": "propose", "WORKFLOW_REF": "w",
+                    "FAMILY_READ": "yes", "FAMILY_VIEW": view, "CANDIDATES": "", "PARTS_TOKEN": "p"})
+
+
+def test_the_parts_job_with_an_empty_family_view_fails_closed_across_the_family(tmp_path):
+    # The job as the runner runs it: no view, or a view with no hash, and
+    # a split across the family: nothing opens, and the job says why.
+    for name, view in (("none", ""), ("nohash", json.dumps({"members": []})), ("bad", "not json")):
+        ran = parts_step(tmp_path / name, view, ACROSS)
+        assert ran.code == 1, (name, ran.stdout, ran.stderr)
+        assert NO_HASH in ran.stderr, (name, ran.stderr)
+        assert not any(c[:2] == ["issue", "create"] for c in ran.of("gh")), name
+    # Within one repository it goes on past the check, as before.
+    ran = parts_step(tmp_path / "within", "", WITHIN)
+    assert NO_HASH not in ran.stderr, ran.stderr
+
+
 def token(job, sid, wf="autopilot.yml"):
     return step(wf, sid, job=job)["with"]
 
@@ -215,6 +275,18 @@ def test_with_no_app_name_no_record_is_the_bots_and_it_says_so(tmp_path):
     assert (ran.temp / "records.txt").read_text() == ""
     assert "read" not in ran.output
     assert "::warning::" in ran.stdout and "DX_BOT_APP" in ran.stdout
+
+
+def test_the_sweep_takes_the_marker_only_at_the_start_of_the_body(tmp_path):
+    # Review of #1700 at 7dbb913: a part the bot opened carries a person's
+    # Problem section, which may hold the marker after other text; it is
+    # no record. A real record, its marker first, still is.
+    records = [{"number": 6, "author": {"login": "app/dilux-bot"}, "body": "### Problem\n\nDates.\n" + MARK},
+               {"number": 7, "author": {"login": "app/dilux-bot"}, "body": " " + MARK},
+               {"number": 5, "author": {"login": "app/dilux-bot"}, "body": MARK + "\nThe record of o/web#7's split."}]
+    ran = famwhere(tmp_path, records, "dilux-bot")
+    assert ran.code == 0, ran.stderr
+    assert (ran.temp / "records.txt").read_text() == "5 o/web\n"
 
 
 def test_a_full_page_of_records_says_there_may_be_more(tmp_path):

@@ -141,7 +141,7 @@ def test_the_lane_accepts_the_private_part_from_the_public_parents_acceptance():
               "labels": {"nodes": [{"name": "accepted"}]},
               "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "boss"}}]}}
     record = {"number": 90, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/tickets"},
-              "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"), "lastEditedAt": None,
+              "title": split.record_title("o/app#7"), "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"), "lastEditedAt": None,
               "userContentEdits": {"nodes": []}, "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
     part = {"number": 21, "authorAssociation": "NONE", "author": {"login": "dilux-bot"}, "lastEditedAt": None,
             "labels": {"nodes": []}, "userContentEdits": {"nodes": []},
@@ -170,7 +170,7 @@ def test_a_record_edited_by_a_person_is_refused(monkeypatch):
 
     def part(origin="o/app#7", edits=None, edited="2026-12-02T10:00:00Z", history=True):
         record = {"number": 90, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/tickets"},
-                  "author": {"login": "dilux-bot[bot]"}, "body": split.record_body(origin, "boss"),
+                  "title": split.record_title(origin), "author": {"login": "dilux-bot[bot]"}, "body": split.record_body(origin, "boss"),
                   "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
         if history:
             record["lastEditedAt"] = edited if edits else None
@@ -192,6 +192,73 @@ def test_a_record_edited_by_a_person_is_refused(monkeypatch):
     # An edit history that could not be read fails closed.
     ok, why = accepts(part(history=False))
     assert not ok and "could not be read" in why
+
+
+def test_a_marker_after_other_text_or_under_another_title_is_no_record(monkeypatch):
+    # Review of #1700 at 7dbb913: a part the lane's App opened copies a
+    # person's Problem section, which may hold the record's marker further
+    # down; it is no record, so a sub-issue of it inherits nothing through
+    # it. The marker first but another title is no record either. A real
+    # record still is.
+    requires(autonomy, "record_origin", "parent", "lane", "read_origin")
+    requires(autonomy, "record_title", "ref")
+    requires(split, "record_title", "ref")
+    monkeypatch.setenv("DX_BOT_LOGIN", "dilux-bot[bot]")
+    origin = {"number": 9, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/x"},
+              "labels": {"nodes": [{"name": "accepted"}]},
+              "timelineItems": {"nodes": [{"__typename": "LabeledEvent", "label": {"name": "accepted"}, "actor": {"__typename": "User", "login": "boss"}}]}}
+    read = lambda ref: origin if ref == "o/x#9" else None
+    lane = {"origin": {"parent": True, "app": "dilux-bot"}}
+    mark = "<!-- dx-split-record origin=o/x#9 acceptor= -->"
+    real = split.record_body("o/x#9", "boss")
+
+    def parent(body, title=split.record_title("o/x#9")):
+        return {"number": 30, "title": title, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/web"},
+                "author": {"login": "dilux-bot[bot]"}, "body": body, "lastEditedAt": None,
+                "userContentEdits": {"nodes": []}, "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
+
+    def sub(p):
+        return {"number": 31, "authorAssociation": "MEMBER", "author": {"login": "member"}, "lastEditedAt": None,
+                "labels": {"nodes": []}, "userContentEdits": {"nodes": []},
+                "timelineItems": {"nodes": [{"__typename": "ParentIssueAddedEvent", "createdAt": "2026-12-01T10:00:00Z"}]}, "parent": p}
+
+    forged = [parent("### Problem\n\nDates differ.\n" + mark), parent("\n" + mark), parent(" " + real),
+              parent(real, title="feat: one date format"), parent(real, title=None)]
+    for p in forged:
+        assert autonomy.record_origin(p, lane, read) == (p, None), p
+        assert not autonomy.delegated_accepts("delegated", lane, sub(p), "o/vault", lambda r, w, n: True, read)[0], p
+    assert autonomy.record_origin(parent(real), lane, read) == (origin, None)
+    assert autonomy.delegated_accepts("delegated", lane, sub(parent(real)), "o/vault", lambda r, w, n: True, read)[0]
+    assert split.record_title("o/x#9") == autonomy.record_title("o/x#9")
+
+
+def test_find_record_takes_the_marker_only_at_the_start_of_the_body(monkeypatch):
+    # Review of #1700 at 7dbb913: find_record reads the same anchored
+    # marker; an issue the bot opened with the record's title and the
+    # marker after other text is no record, and a rerun opens its own.
+    requires(split, "record_title", "ref")
+    title = split.record_title("o/web#7")
+    real = split.record_body("o/web#7", "ann")
+    listed = [{"number": 4, "title": title, "body": "### Problem\n\n" + real, "author": {"login": "dilux-bot[bot]"}}]
+    opened = []
+
+    def gh(*args, **_):
+        if args[:2] == ("issue", "list"):
+            return json.dumps(listed)
+        if args[:2] == ("issue", "create"):
+            opened.append(args)
+            return "https://github.com/o/.families/issues/9"
+        return ""
+    real_load = split._load
+    monkeypatch.setattr(split, "gh", gh)
+    monkeypatch.delenv("DX_BOT_LOGIN", raising=False)
+    monkeypatch.setattr(split, "_load", lambda name, f: type("E", (), {"refuse": staticmethod(lambda *a: None)})
+                        if f == "engine-post.py" else real_load(name, f))
+    find = split._gh_io("o/web", 7, "o/.families")["record_issue"]
+    assert find(title, real) == ("o/.families", 9) and len(opened) == 1
+    opened.clear()
+    listed.append({"number": 5, "title": title, "body": real, "author": {"login": "dilux-bot[bot]"}})
+    assert find(title, real) == ("o/.families", 5) and opened == []
 
 
 def selection(query):
@@ -245,7 +312,7 @@ def test_the_reader_asks_for_the_parents_edit_history(monkeypatch):
 
     def record(edits):
         return {"number": 90, "state": "OPEN", "stateReason": None, "repository": {"nameWithOwner": "o/tickets"},
-                "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"),
+                "title": split.record_title("o/app#7"), "author": {"login": "dilux-bot[bot]"}, "body": split.record_body("o/app#7", "boss"),
                 "lastEditedAt": "2026-12-02T10:00:00Z" if edits else None,
                 "userContentEdits": {"nodes": [{"createdAt": "2026-12-02T10:00:00Z", "editor": {"login": w}} for w in edits]},
                 "labels": {"nodes": []}, "timelineItems": {"nodes": []}}
