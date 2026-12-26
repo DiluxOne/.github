@@ -64,3 +64,13 @@ def test_c2_the_same_line_answered_no_or_unsure_is_refused_by_name():
         assert ".families" in said and CONTROL not in said, said
         # The same widening written two ways is named once.
         assert said.count(".families") == 1, said
+
+
+def test_c3_a_widening_that_differs_from_every_answer_in_a_word_is_refused():
+    other = LINE.replace("read-only", "write")
+    rec = record([(CONTROL, "yes"), (f"Widens: {other}", "yes")])
+    said = ap.engine_refusal([CONTROL, ASK], rec, HEAD)
+    assert said.startswith(ap.WIDENING_NOT_ASKED) and ".families" in said, said
+    # Punctuation other than quotes is not folded either.
+    rec = record([(CONTROL, "yes"), (ASK.replace(":", ";"), "yes")])
+    assert ap.engine_refusal([CONTROL, ASK], rec, HEAD).startswith(ap.WIDENING_NOT_ASKED)
