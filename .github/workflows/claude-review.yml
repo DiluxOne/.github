@@ -88,7 +88,9 @@ name: Claude review
 #      (autopilot.py second-asked), the job `second-review` has another
 #      model (`second-review` in policy/review-policy.default.yml) read the
 #      diff, the sealed PRD and the Spec (scripts/second-review-brief.sh),
-#      never the first review's answer, and records whether it blocks and
+#      with its own earlier answers on the pull request at a new head
+#      (#1759, data, no verdict on this head), never the first review's
+#      answer, and records whether it blocks and
 #      whether the reasons' tests prove them (dx-second-review-record),
 #      once per head; G7 reads it. Nothing holds: it is skipped, unpaid.
 #      No answer is no review (#1624): no record, the job fails, and a
@@ -2447,8 +2449,10 @@ jobs:
   # pull request of an issue a person accepted (Security, Access, Rules,
   # No way back) or the first review was unsure, another model
   # (policy/review-policy.default.yml `second-review`, the organisation's
-  # alone) reads the diff, the sealed PRD and the Spec, never the first
-  # review's answer (scripts/second-review-brief.sh), and says whether it
+  # alone) reads the diff, the sealed PRD and the Spec, and its own
+  # earlier answers on the pull request at a new head (#1759, as data),
+  # never the first review's answer (scripts/second-review-brief.sh), and
+  # says whether it
   # blocks and whether the reasons' tests prove them. Its record
   # (dx-second-review-record) is G7's evidence (auto-merge.yml). Skipped
   # when nothing asks for it, so it is paid for only then; once per head.
@@ -2550,7 +2554,8 @@ jobs:
             FILES="$RUNNER_TEMP/asks-files" WIDENING="$RUNNER_TEMP/asks-widening" python3 .dx-central/scripts/autopilot.py engine-asks > "$RUNNER_TEMP/asks" \
               || echo "Widens: unknown: whether it widens a permission, a secret, a lane or a limit could not be told" > "$RUNNER_TEMP/asks"
           fi
-          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" OUT=.dx-central/second-brief.md bash .dx-central/scripts/second-review-brief.sh
+          # #1759: its own earlier answers on this pull request, as data.
+          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" EARLIER="$RUNNER_TEMP/second-bodies.txt" OUT=.dx-central/second-brief.md bash .dx-central/scripts/second-review-brief.sh
 
       - name: The Claude token (#1400)
         id: token
