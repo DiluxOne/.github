@@ -41,16 +41,20 @@ _spec.loader.exec_module(families)
 
 PRIVATE = "a private repository of the family"
 KINDS = ("offers", "needs")
+# A kind's line: a heading (`### Offers`), its label alone on the line, or
+# with a colon (`- **Offers**: ...`, `**Needs:** ...`), never a line of
+# prose that only starts with the word (review of #1754).
+HEAD = re.compile(r"^\s*(?:[-*+]\s+)?(?:#{1,6}\s+)?[*_]*(offers?|needs?)[*_]*\s*(?::|$)", re.I)
 
 
 def names(section, kind):
     """The backticked names of SECTION's KIND (`offers` or `needs`): on a
-    line that starts with it (`- **Offers**: ...`) and the lines after it,
+    label's line (`- **Offers**: ...`, never prose that starts with the word) and the lines after it,
     up to the other kind's line, or under a `### Offers` heading. Pure."""
     out, current = [], ""
     for line in (section or "").splitlines():
-        bare = re.sub(r"[*_#>\-\s]+", " ", line).strip().lower()
-        head = next((k for k in KINDS if bare.startswith(k) or bare.startswith(k[:-1] + " ") or bare == k[:-1]), "")
+        m = HEAD.match(line)
+        head = next((k for k in KINDS if k.startswith(m.group(1).lower())), "") if m else ""
         if head:
             current = head
         elif re.match(r"^\s*#{1,6}\s", line) or re.match(r"^\s*-\s+\*\*", line):
@@ -164,6 +168,8 @@ def _test():
     eq("offers", names(sec, "offers"), ["a", "b", "c"])
     eq("needs", names(sec, "needs"), ["h"])
     eq("headings", names("### Offers\n- `x`\n### Needs\n- `y`\n", "needs"), ["y"])
+    eq("a prose line that starts with the word switches nothing", names("- **Offers**: `a`,\n  Needs care: no.\n  Needs `b` too.\n", "offers"), ["a", "b"])
+    eq("labels with the colon inside or none", (names("**Needs:** `n`\n", "needs"), names("Need: `m`\n", "needs")), (["n"], ["m"]))
     base, head = "- **Offers**: `a`, `b`\n", "- **Offers**: `b`\n"
     m = {"repo": "o/u", "private": False, "main": "- **Needs**: `a`\n", "release": {"tag": "v1.0.0", "section": "- **Needs**: `a`\n"}}
     got = check(base, head, {"repo": "o/r", "private": False, "members": [m]})
