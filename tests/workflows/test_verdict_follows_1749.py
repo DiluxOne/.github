@@ -286,7 +286,7 @@ def test_c4_the_engines_own_stop_of_that_head_comes_off_and_the_merge_is_decided
     ok, done = unstop(monkeypatch, ["autopilot", "needs-human"], G7_BOARD)
     assert ok is True, done
     assert done["removed"] == [9], done
-    assert done["boards"] == [(9, "pr", ap.stop_over())], done
+    assert done["boards"] == [(9, "pr", {ap.STOP_LIFTED: HEAD}), (9, "pr", ap.stop_over())], done
     assert done["redone"] == [(9, HEAD)], done
 
 
@@ -329,6 +329,7 @@ OTHERS = {
     "G7 refusing it as untested at the head": (["needs-human"], {**G7_BOARD, "stop_refusal": "untested", "refusal_fix_head": HEAD, "refusal_fix_kind": "untested"}, True, True),
     "G7 refusing it for evidence, its rounds spent at an older head": (
         ["needs-human"], {**G7_BOARD, "stop_refusal": "evidence", "refusal_fix_head": "c" * 40, "refusal_fix_kind": "evidence"}, True, True),
+    "a widening stop of this head already lifted once": (["needs-human"], {**G7_BOARD, "stop_lifted_head": HEAD}, True, True),
     # What the stop at this head records decides it, never refusal_fix_kind.
     "a g7 stop that records no kind for this head": (
         ["needs-human"], {**G7_BOARD, "stop_refusal": None, "refusal_fix_head": "c" * 40, "refusal_fix_kind": "widening"}, True, True),
@@ -433,9 +434,90 @@ def test_c4_a_decision_that_cannot_run_again_puts_the_stop_back(monkeypatch):
             assert "its stop is back" in str(err), err
         else:
             raise AssertionError(f"{outcome}: verdict_unstop did not say the decision did not run again")
-        back = {k: G7_BOARD.get(k) for k in ap.STOP_RECORD}
-        assert done["boards"] == [ap.stop_over(), back], (outcome, done)
+        back = {**{k: G7_BOARD.get(k) for k in ap.STOP_RECORD}, ap.STOP_LIFTED: None}
+        assert done["boards"] == [{ap.STOP_LIFTED: HEAD}, ap.stop_over(), back], (outcome, done)
         assert ["pr", "edit", "9", "--repo", REPO, "--add-label", "needs-human"] in fake.calls, (outcome, fake.calls)
+
+
+class Board:
+    """A pull request's board and labels, GitHub replaced by fixtures: what
+    set_board writes is what board_state reads next; FAIL_AT, the 1-based
+    set_board calls that raise."""
+
+    def __init__(self, monkeypatch, board, fail_at=()):
+        self.board, self.labels, self.writes, self.redone, self.fail_at = dict(board), ["autopilot", "needs-human"], [], [], set(fail_at)
+        self.fake = Fake()
+        monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"labels": [{"name": n} for n in self.labels], "headRefOid": HEAD})
+        monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(self.board), True))
+        monkeypatch.setattr(ap, "stopped_by_bot", lambda repo, n: True)
+        monkeypatch.setattr(ap, "remove_needs_human", lambda repo, n, run=None: self.labels.remove("needs-human") or "")
+        monkeypatch.setattr(ap, "set_board", self.set_board)
+        monkeypatch.setattr(ap, "decision_redo", lambda repo, pr, head, *a, **k: self.redone.append(head) or ("rerun", "1"))
+        monkeypatch.setattr(ap, "gh", self.gh)
+
+    def set_board(self, repo, n, item="issue", body=None, **keys):
+        self.writes.append(keys)
+        if len(self.writes) in self.fail_at:
+            raise RuntimeError("board unwritable")
+        self.board.update(keys)
+
+    def gh(self, *args, input_text=None):
+        if args[:2] == ("pr", "edit") and "--add-label" in args and "needs-human" not in self.labels:
+            self.labels.append("needs-human")
+        return self.fake(*args, input_text=input_text)
+
+    def stop_again(self, head=HEAD):
+        """The decision run again refused HEAD for a widening: the stop."""
+        self.labels.append("needs-human")
+        self.board.update(ap.stop_pairs("g7", "r1", head, wait=True, refusal="widening"))
+
+
+def test_c4_a_heads_stop_is_lifted_at_most_once(monkeypatch):
+    # Pass, the decision stops the same head again for a widening (its own
+    # second review disagreeing with the verdict's), pass: the second pass
+    # writes nothing and runs nothing, and the label stays.
+    b = Board(monkeypatch, G7_BOARD)
+    assert ap.verdict_unstop(REPO, 9, HEAD) is True
+    assert b.board.get(ap.STOP_LIFTED) == HEAD and "needs-human" not in b.labels and b.redone == [HEAD], b.board
+    b.stop_again()
+    assert b.board.get(ap.STOP_LIFTED) == HEAD, "the stop recorded again keeps the mark"
+    writes, calls = len(b.writes), len(b.fake.calls)
+    for _ in range(2):
+        assert ap.verdict_unstop(REPO, 9, HEAD) is False
+    assert len(b.writes) == writes and len(b.fake.calls) == calls and b.redone == [HEAD], (b.writes, b.fake.calls)
+    assert "needs-human" in b.labels
+
+
+def test_c4_a_new_head_lifts_once_again(monkeypatch):
+    b = Board(monkeypatch, {**G7_BOARD, "stop_head": OLD, ap.STOP_LIFTED: OLD})
+    b.board.update(ap.stop_pairs("g7", "r1", HEAD, wait=True, refusal="widening"))
+    assert ap.verdict_unstop(REPO, 9, HEAD) is True
+    assert b.board.get(ap.STOP_LIFTED) == HEAD and b.redone == [HEAD], b.board
+
+
+def test_c4_a_board_write_that_fails_after_the_label_came_off_puts_it_back(monkeypatch):
+    # The mark is written (1), the label comes off, stop_over fails (2): the
+    # label goes back and the mark with the stop (3), so `follow` can retry.
+    b = Board(monkeypatch, G7_BOARD, fail_at={2})
+    try:
+        ap.verdict_unstop(REPO, 9, HEAD)
+    except RuntimeError as err:
+        assert "its label is back" in str(err), err
+    else:
+        raise AssertionError("verdict_unstop did not say the board could not be written")
+    assert "needs-human" in b.labels and b.redone == [], b.labels
+    assert b.board.get(ap.STOP_LIFTED) is None and b.board.get("stop_refusal") == "widening", b.board
+    assert ap.verdict_unstop(REPO, 9, HEAD) is True, "a re-run of follow still tries"
+
+
+def test_c4_a_decision_that_cannot_run_again_takes_the_mark_back(monkeypatch):
+    b = Board(monkeypatch, G7_BOARD)
+    monkeypatch.setattr(ap, "decision_redo", lambda repo, pr, head, *a, **k: ("none", ""))
+    try:
+        ap.verdict_unstop(REPO, 9, HEAD)
+    except RuntimeError:
+        pass
+    assert "needs-human" in b.labels and b.board.get(ap.STOP_LIFTED) is None and b.board.get("stop_head") == HEAD, b.board
 
 
 def test_c5_engine_unstop_ok_leaves_any_other_needs_human():

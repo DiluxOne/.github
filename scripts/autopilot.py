@@ -3392,6 +3392,10 @@ STOP_KINDS = ENGINE_STOPS + ("test", "agent", "rounds", "other")
 # `stop_refusal` (#1749): the kind of G7's refusal (fixable_refusal) the
 # stop itself was for, at its `stop_head`, or None when it records none.
 STOP_RECORD = ("stop_kind", "stop_ref", "stop_head", "stop_redecide_ref", "stop_confirmed_ref", "stop_refusal")
+# `stop_lifted_head` (#1749): the head whose stop a passed `Merge verdict`
+# lifted (verdict_unstop), at most once per head. Not in STOP_RECORD: a
+# stop recorded again, or over, keeps it.
+STOP_LIFTED = "stop_lifted_head"
 # The causes with a sweep's pass of their own: a key that holds it, and
 # those that hold it only at the head they name.
 STOP_ELSEWHERE = ("rate_limited", "model_limited", "main_red_stop")
@@ -3505,7 +3509,8 @@ def engine_unstop_ok(labels, board, intact, head, by_bot):
     same head (`stop_kind` g7 at `stop_head` HEAD, recorded by the stop
     itself as a `widening`, `stop_refusal`: never G7's own rules,
     G7_OWN_REFUSALS, nor a stop that records no kind for this head), and
-    no cause with a pass of its own; and the bot added the label last (BY_BOT). A person's own
+    no cause with a pass of its own; no stop of that head lifted already
+    (STOP_LIFTED); and the bot added the label last (BY_BOT). A person's own
     `needs-human`, a question, spent rounds or any other stop is left. Pure."""
     labels = [str(l) for l in labels or []]
     board = board if isinstance(board, dict) else {}
@@ -3522,6 +3527,11 @@ def engine_unstop_ok(labels, board, intact, head, by_bot):
     # rounds ran out leaves as an older head's.
     if board.get("stop_refusal") != "widening":
         return False
+    # At most once per head: the decision run again judges the widenings
+    # from the pull request's own second review, the verdict from its own,
+    # so they can disagree at one head; a second stop there is the person's.
+    if board.get(STOP_LIFTED) == head:
+        return False
     return by_bot is True
 
 
@@ -3529,20 +3539,34 @@ def verdict_unstop(repo, pr, head):
     """#1749 C4: once `Merge verdict` passed at HEAD, pull request PR's
     `needs-human` comes off, its stop off the board (stop_over) and the
     merge decision of that head runs again (decision_redo), only for the
-    engine's own stop of that head (engine_unstop_ok). True when it did.
-    When the decision cannot run again, the label and the stop go back and
-    it raises, so a re-run of `follow` tries again. Raises when GitHub
-    cannot be read or written."""
+    engine's own stop of that head (engine_unstop_ok), and at most once
+    per head: the head is marked on the board (STOP_LIFTED) before the
+    label comes off. True when it did. When the label, the board or the
+    decision fails after that, the label, the stop and the mark go back
+    as they were and it raises, so a re-run of `follow` tries again.
+    Raises when GitHub cannot be read or written."""
     labels = [l.get("name") for l in pr_json(repo, pr, "labels").get("labels") or [] if isinstance(l, dict)]
     board, intact = board_state(repo, pr, "pr")
     # Who added the label last is read only once the rest holds.
     if not engine_unstop_ok(labels, board, intact, head, True) or not stopped_by_bot(repo, pr):
         print(f"#{pr}: its verdict passed at {head[:12]}; no stop of the engine's rule at this head to lift.")
         return False
+    before = {**{k: board.get(k) for k in STOP_RECORD}, STOP_LIFTED: board.get(STOP_LIFTED)}
+    set_board(repo, pr, "pr", **{STOP_LIFTED: head})
     err = remove_needs_human(repo, pr)
     if err:
+        set_board(repo, pr, "pr", **before)
         raise RuntimeError(f"needs-human could not come off #{pr}: {err}")
-    set_board(repo, pr, "pr", **stop_over())
+    try:
+        set_board(repo, pr, "pr", **stop_over())
+    except RuntimeError as err:
+        # #1062 C5: the stop already posted, its label put back first.
+        gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+        try:
+            set_board(repo, pr, "pr", **before)
+        except RuntimeError:
+            pass
+        raise RuntimeError(f"#{pr}'s stop could not come off its board ({str(err)[:200]}); its label is back") from err
     print(f"#{pr}: its verdict passed at {head[:12]}, which the engine's rule had stopped: needs-human came off.")
     try:
         status, detail = decision_redo(repo, pr, head)
@@ -3551,9 +3575,10 @@ def verdict_unstop(repo, pr, head):
     if status == "rerun":
         print(f"#{pr}: its merge decision runs again.")
         return True
-    # Nothing decides it again: the stop goes back as it was, so the next
-    # passed verdict at this head (a re-run of `follow`) tries once more.
-    set_board(repo, pr, "pr", **{k: board.get(k) for k in STOP_RECORD})
+    # Nothing decides it again: the stop and the mark go back as they were,
+    # so the next passed verdict at this head (a re-run of `follow`) tries
+    # once more.
+    set_board(repo, pr, "pr", **before)
     # #1062 C5: the stop already posted, its label put back.
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     raise RuntimeError(f"its merge decision did not run again ({status} {detail}".strip() + "); its stop is back")
