@@ -540,6 +540,16 @@ class Reader:
         tags = [r.get("tag_name") for r in rels if not r.get("draft") and not r.get("prerelease") and VERSION.match(str(r.get("tag_name") or ""))]
         return max(tags, key=lambda t: tuple(int(x) for x in VERSION.match(t).groups())) if tags else ""
 
+    def publishes(self, repo):
+        """Whether REPO has published a vX.Y.Z release (#1370). Its releases
+        read with a token that cannot (DEPS_TOKEN reads issues and pull
+        requests alone, so a private repository's releases answer 404) count
+        as none: the merge is enough, as before, never a wait forever."""
+        try:
+            return bool(self.newest(repo))
+        except RuntimeError:
+            return False
+
     def released(self, repo, sha):
         """Whether the newest published vX.Y.Z release of REPO carries SHA."""
         top = self.newest(repo)
@@ -571,7 +581,7 @@ class Reader:
             if repo.lower() == central.lower() and self.home.lower() != central.lower() \
                     and any(released_type(p.get("title")) for p in merged):
                 b["released"] = all(self.released(repo, p.get("sha")) for p in merged if released_type(p.get("title")))
-            elif repo.lower() != self.home.lower() and merged and split_part_of(issue.get("body")) and self.newest(repo):
+            elif repo.lower() != self.home.lower() and merged and split_part_of(issue.get("body")) and self.publishes(repo):
                 # #1370: a part of another repository that publishes
                 # releases: done once its release carries the merge.
                 b["part"] = True

@@ -20,7 +20,7 @@ AUTOPILOT = ROOT / "scripts" / "autopilot.py"
 PART = "This part, P1 of o/r#9: the API's export.\n\n### Problem\n\nx\n"
 
 
-def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, releases=True, title="refactor(api): x"):
+def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, releases=True, title="refactor(api): x", unread=False):
     blocker = {"number": 4, "state": "closed", "state_reason": "completed", "body": body,
                "repository_url": f"https://api.github.com/repos/{where}"}
     api = {f"repos/{home}": {"private": False}, f"repos/{where}": {"private": False},
@@ -30,6 +30,8 @@ def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, relea
            f"repos/{where}/releases?per_page=100": ([{"tag_name": "v1.2.0", "draft": False, "prerelease": False},
                                                      {"tag_name": "v1.3.0", "draft": True, "prerelease": False}] if releases else []),
            f"repos/{where}/compare/v1.2.0...abc123": {"status": "identical" if released else "ahead"}}
+    if unread:
+        del api[f"repos/{where}/releases?per_page=100"]
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "api.json"
     path.write_text(json.dumps(api), encoding="utf-8")
@@ -69,3 +71,9 @@ def test_a_blocker_that_is_no_part_keeps_the_merge(tmp_path):
 
 def test_a_part_in_the_same_repository_waits_only_for_its_merge(tmp_path):
     assert blockers(tmp_path, where="o/r") == []
+
+
+def test_releases_the_token_cannot_read_keep_the_merge(tmp_path):
+    """The dependency token reads issues and pull requests alone: a private
+    repository's releases answer 404, and the part never waits forever."""
+    assert blockers(tmp_path, unread=True) == []
