@@ -4376,8 +4376,9 @@ jobs:
           # marks ready itself. Compared by tree with the pull request's
           # head, since the push makes the commits again (new SHAs).
           # #1177 C6: never while the core check could not be read.
-          # #1370: never when `verify` failed the family check.
-          PREPR_PASSED: ${{ steps.applied.outputs.core_unread != 'true' && ((needs.work.outputs.checked == 'true' && needs.verify.outputs.verdict != 'fail') || needs.verify.outputs.verdict == 'pass') && needs.work.outputs.head || '' }}
+          # #1370: when `verify` ran (the family check), only on its pass: a
+          # fail, a time-out or no verdict at all never marks it ready.
+          PREPR_PASSED: ${{ steps.applied.outputs.core_unread != 'true' && ((needs.work.outputs.checked == 'true' && needs.verify.result == 'skipped') || needs.verify.outputs.verdict == 'pass') && needs.work.outputs.head || '' }}
           # #1292 C2: a round that started in conflict with main and whose
           # head still lacks it stops, naming the files and hunks left
           # (the work's `merge-main` list, or its dry run when missing).

@@ -168,7 +168,13 @@ def test_the_wiring_reads_before_the_agent_and_checks_after():
     assert "needs.draft.outputs.family-read == 'yes'" in verify["if"]
     names = [x.get("name") for x in verify["steps"]]
     assert names.index("make pre-pr") < names.index("The family's contracts (#1370)") < names.index("Its verdict")
-    assert "verdict != 'fail'" in next(x for x in wf["jobs"]["apply"]["steps"] if x.get("id") == "end")["env"]["PREPR_PASSED"]
+    passed = next(x for x in wf["jobs"]["apply"]["steps"] if x.get("id") == "end")["env"]["PREPR_PASSED"]
+    # The agent's own pass counts only when `verify` did not run: a verify
+    # that ran and left no `pass` (a fail, a time-out, the engine, or no
+    # verdict at all when it died first) never marks the head ready, so the
+    # family check fails closed (review of #1754).
+    assert "(needs.work.outputs.checked == 'true' && needs.verify.result == 'skipped')" in passed
+    assert "verdict != 'fail'" not in passed
 
 
 def test_make_pre_pr_runs_unless_verify_need_is_false(tmp_path):
