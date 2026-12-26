@@ -17161,7 +17161,9 @@ def dependabot_red_landed(issues, mine, states):
     autopilot pull requests)], "unread": [(issue, Dependabot's number)]}:
     an open issue whose Dependabot pull request is `MERGED` is to close (C1,
     C2); one whose state could not be read is unread (C4). A Dependabot
-    pull request closed unmerged or still open gives nothing. Pure."""
+    pull request closed unmerged or still open gives nothing. Never one a
+    person holds (held_by: a claim, a person assigned) nor one whose
+    autopilot pull request merged (C3). Pure."""
     out = {"close": [], "unread": []}
     for i in sorted(issues or [], key=lambda i: int((i or {}).get("number") or 0)):
         m = autonomy.DEPENDABOT_MARKER.search((i or {}).get("body") or "")
@@ -17170,6 +17172,11 @@ def dependabot_red_landed(issues, mine, states):
         number = int(m.group(2))
         prs = [p for p in mine or [] if isinstance(p, dict)
                and any(int((r or {}).get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+        # C3: never one a person holds (a claim, a person assigned), nor one
+        # whose autopilot pull request merged: this rule closes nothing.
+        people = [str((a.get("login") if isinstance(a, dict) else a) or "") for a in i.get("assignees") or []]
+        if held_by({"labels": _labels(i), "assignees": people}, []) or any(str(p.get("state") or "").upper() == "MERGED" for p in prs):
+            continue
         got = (states or {}).get(number)
         if not isinstance(got, dict) or not got.get("state"):
             out["unread"].append((i, number))

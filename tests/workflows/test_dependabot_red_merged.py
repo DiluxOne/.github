@@ -151,3 +151,28 @@ def test_c2_its_open_autopilot_pull_request_closes_with_the_same_link_and_its_br
     base = fake_gh(issues, mine, calls, {332: "MERGED"})
     assert ap.dependabot_red_merged(PRODUCT, True, failing) == ([336], [336])
     assert not closes(calls, "issue")
+
+
+def test_c3_a_held_issue_or_one_whose_autopilot_pull_request_merged_is_left(monkeypatch):
+    ap = load("autopilot_1684_c3")
+    offline(ap, monkeypatch)
+    lane = {"name": "lane:dependabot-red"}
+    merged = {332: {"state": "MERGED", "url": dep_url(332)}}
+    cases = [
+        (lane_issue(ap, 336, 332, labels=[lane, {"name": "claimed"}]), [mine_pr(335, 336)]),
+        (lane_issue(ap, 336, 332, assignees=[{"login": "ana"}]), [mine_pr(335, 336)]),
+        (lane_issue(ap, 336, 332), [mine_pr(335, 336, state="MERGED")]),
+        (lane_issue(ap, 336, 332), [mine_pr(333, 336, state="MERGED"), mine_pr(335, 336)]),
+    ]
+    for issue, mine in cases:
+        assert ap.dependabot_red_landed([issue], mine, merged) == {"close": [], "unread": []}, (issue["labels"], issue["assignees"], mine)
+        calls = []
+        assert ap.dependabot_red_merged(PRODUCT, True, fake_gh([issue], mine, calls, {332: "MERGED"})) == ([], [])
+        assert not closes(calls, "issue") and not closes(calls, "pr")
+        # Nothing is read for it either.
+        assert not [c for c in calls if c[:2] == ("pr", "view")]
+    # The bot assigned holds nothing.
+    issue = lane_issue(ap, 336, 332, assignees=[{"login": "dilux-bot[bot]"}])
+    calls = []
+    assert ap.dependabot_red_merged(PRODUCT, True, fake_gh([issue], [], calls, {332: "MERGED"})) == ([], [336])
+    assert [c[2] for c in closes(calls, "issue")] == ["336"]
