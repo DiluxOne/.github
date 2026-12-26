@@ -197,6 +197,37 @@ def test_the_sweep_reads_the_bots_records_and_an_issue_with_no_author_is_not_its
     assert ran.output.get("read") == "yes"
 
 
+def famwhere(tmp_path, records, bot):
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    (tmp_path / "records.json").write_text(json.dumps(records), encoding="utf-8")
+    gh = f'case "$*" in *"issue list"*) cat {str(tmp_path / "records.json")!r} ;; esac\n'
+    return run(step("autopilot-sweep.yml", "famwhere", job="sweep"), tmp_path, central=False, stubs={"gh": gh},
+               files={".dx-central/scripts/split.py": "def model_view(doc, own):\n    pass\n",
+                      ".dx-central/scripts/families.py": "print('no')\n"},
+               env={"GH_TOKEN": "t", "REPO": "o/tickets", "DX_BOT_APP": bot})
+
+
+def test_with_no_app_name_no_record_is_the_bots_and_it_says_so(tmp_path):
+    # Review of #1700 at d04365da: with DX_BOT_APP empty, an issue whose
+    # author is null was taken as the bot's.
+    ran = famwhere(tmp_path, RECORDS, "")
+    assert ran.code == 0, ran.stderr
+    assert (ran.temp / "records.txt").read_text() == ""
+    assert "read" not in ran.output
+    assert "::warning::" in ran.stdout and "DX_BOT_APP" in ran.stdout
+
+
+def test_a_full_page_of_records_says_there_may_be_more(tmp_path):
+    # Review of #1700 at d04365da: the list is cut at 100 with no sign.
+    full = [{"number": n, "author": {"login": "app/dilux-bot"}, "body": MARK} for n in range(1, 101)]
+    ran = famwhere(tmp_path, full, "dilux-bot")
+    assert ran.code == 0, ran.stderr
+    assert "::warning::" in ran.stdout and "100" in ran.stdout
+    ran = famwhere(tmp_path / "fewer", full[:99], "dilux-bot")
+    assert ran.code == 0, ran.stderr
+    assert "::warning::" not in ran.stdout
+
+
 FAKE_FAMILIES = """import importlib.util, json, os, sys
 spec = importlib.util.spec_from_file_location("families_real", {real!r})
 mod = importlib.util.module_from_spec(spec)
