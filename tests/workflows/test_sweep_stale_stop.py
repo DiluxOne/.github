@@ -166,3 +166,35 @@ def test_c2_the_sweep_takes_needs_human_off_and_reruns_the_job():
     failed, posted, _, removed = sweep(ap, [SERVER[0]], FAILED_DECISION, st)
     assert failed == [] and removed == ["repos/o/r/issues/9/labels/needs-human"]
     assert posted == ["repos/o/r/actions/jobs/6/rerun"] and st["stale_stop_head"] == HEAD
+
+
+OTHER = [stop("The checks failed in a way the autopilot could not fix.", "AssertionError: expected 3"),
+         stop("The run timed out.", "The job running on runner X has exceeded the maximum execution time"),
+         stop("A permission is needed.", "HTTP 403: Resource not accessible by integration"),
+         stop("The runner's network failed.", "connection reset by peer"),
+         stop("A product choice is needed.")]
+
+
+def test_c3_the_step_keeps_any_other_stop():
+    ap = load()
+    need(ap, "stale_stop_step")
+    for c in OTHER:
+        what, why = ap.stale_stop_step(c["body"], {}, HEAD, "review")
+        assert what == "" and "another reason" in why, c["body"]
+
+
+def test_c3_the_sweep_keeps_needs_human_on_any_other_stop():
+    ap = load()
+    need(ap, "stale_stop_step", "stopped_job")
+    for c in OTHER:
+        st = {}
+        failed, posted, written, removed = sweep(ap, [c], FAILED_REVIEW, st)
+        assert (failed, posted, written, removed) == ([], [], [], []), c["body"]
+        assert st == {}
+
+
+def test_c3_only_the_last_stop_counts():
+    ap = load()
+    need(ap, "stale_stop_step", "stopped_job")
+    assert sweep(ap, [RATE, OTHER[0]], FAILED_REVIEW)[1:] == ([], [], []), "a later stop for another reason"
+    assert sweep(ap, [OTHER[0], RATE], FAILED_REVIEW)[3] == ["repos/o/r/issues/9/labels/needs-human"]

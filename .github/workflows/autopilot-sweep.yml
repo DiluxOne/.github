@@ -123,7 +123,11 @@ name: Autopilot in step with main
 # the limit reset) runs again once (scripts/autopilot.py sweep
 # pr-rate-limited, the step "Run again a job the rate limit stopped"): that
 # one job of the head's last run, its dependents with it, and
-# `rate_limited_rerun` on the board.
+# `rate_limited_rerun` on the board. The same pass gives a pull request
+# with `needs-human` whose last stop by the bot names the rate limit or
+# GitHub's HTTP 5xx (#1542, stopped before the engine retried them) those
+# keys and `stale_stop_head`, takes `needs-human` off, and runs its failed
+# review or decision again, once per head.
 # An accepted issue whose start was missed (#1002: an edit, a comment or a
 # refused run that started nothing) gets its `autopilot:continue`, with
 # `swept_start` (the time) and `swept_tries` (the count) on its board, when
@@ -1121,6 +1125,10 @@ jobs:
       # claude-review.yml once the limit reset) runs again once: that one
       # job of the head's last run, its dependents with it, with this
       # token's actions: write; `rate_limited_rerun` on the board says it ran.
+      # #1542: first, a pull request with `needs-human` whose last stop by
+      # the bot names the rate limit or GitHub's HTTP 5xx, and whose head's
+      # review or decision failed, gets those keys (and `stale_stop_head`,
+      # one retry per head), and `needs-human` comes off (issues: write).
       - name: Run again a job the rate limit stopped
         if: ${{ !cancelled() }}
         env:
