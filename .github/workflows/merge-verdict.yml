@@ -209,6 +209,19 @@ jobs:
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           model: ${{ steps.brief.outputs.model }}
 
+      # The App's slug for the action's allowed_bots, read as
+      # claude-review.yml reads it: the engine's run is started by the bot,
+      # and the action refuses a bot it does not allow as its actor.
+      - name: App token
+        id: bot
+        if: steps.brief.outputs.model != ''
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: read
+
       - name: Second review
         id: second
         if: steps.brief.outputs.model != ''
@@ -219,6 +232,7 @@ jobs:
           claude_code_oauth_token: ${{ steps.token.outputs.token }}
           anthropic_api_key: ${{ steps.token.outputs.api-key }}
           github_token: ${{ github.token }}
+          allowed_bots: dependabot[bot],${{ steps.bot.outputs.app-slug }}
           prompt: |
             You are the second reviewer for ${{ github.repository }}, pull request #${{ steps.pr.outputs.pr }}.
 

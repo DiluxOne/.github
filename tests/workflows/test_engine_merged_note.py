@@ -97,3 +97,42 @@ def test_c8_the_push_to_main_posts_it():
     assert "workflow_run.head_sha" in job["steps"][-1]["env"]["SHA"]
     run = " ".join(s.get("run", "") for s in job["steps"])
     assert "autopilot.py merged-note" in run, run
+
+
+def run_cli(monkeypatch, pulls, comments):
+    """Runs `autopilot.py merged-note` itself, with gh faked, and gives its
+    exit code and the notes it posted (#1434's review: it fell through to
+    the usage fallback and exited 64 after posting)."""
+    posted = []
+
+    def gh(*args, input_text=None):
+        if args[:2] == ("api", f"repos/DiluxOne/.github/commits/{SHA}/pulls"):
+            return ap.json.dumps(pulls)
+        if args[:2] == ("pr", "comment"):
+            posted.append(args)
+            return ""
+        raise AssertionError(f"unexpected gh {args}")
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "DiluxOne/.github")
+    monkeypatch.setenv("SHA", SHA)
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "issue_comments", lambda repo, number: comments)
+    monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"closingIssuesReferences": [{"number": 7}]})
+    monkeypatch.setattr(ap.autonomy, "read_issue", lambda repo, number: ISSUE)
+    return ap.main(["merged-note"]), posted
+
+
+def test_c8_the_command_exits_0_when_it_posts_the_note(monkeypatch):
+    code, posted = run_cli(monkeypatch, [PULL], [record_comment(ASKS)])
+    assert code == 0 and len(posted) == 1 and "@soydiloreto" in posted[0][-1], (code, posted)
+
+
+def test_c8_the_command_exits_0_when_told_already(monkeypatch):
+    told = {"user": {"login": "dilux-bot[bot]"}, "body": plan()[1]}
+    code, posted = run_cli(monkeypatch, [PULL], [record_comment(ASKS), told])
+    assert code == 0 and not posted, (code, posted)
+
+
+def test_c8_the_command_exits_0_on_a_push_that_is_no_merge(monkeypatch):
+    code, posted = run_cli(monkeypatch, [dict(PULL, merge_commit_sha="c" * 40)], [])
+    assert code == 0 and not posted, (code, posted)

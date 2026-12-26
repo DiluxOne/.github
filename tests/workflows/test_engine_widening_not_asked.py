@@ -127,3 +127,16 @@ def test_c4_the_answer_schema_has_the_keys():
     assert {"widens", "asked"} <= set(schema["required"]), schema["required"]
     answer = schema["properties"]["asked"]["items"]["properties"]["answer"]
     assert answer["enum"] == ["yes", "no", "unsure"], answer
+
+
+def test_c4_an_ask_longer_than_300_characters_can_be_answered_yes():
+    # #1434's review: second_record cuts each ask at 300 characters, and
+    # engine_refusal compared the whole ask with it, so a long one never
+    # matched. Both sides are cut the same way.
+    long_ask = "Widens: " + WF + ": job update gets " + "x" * 400
+    answer = {"blocking": False, "summary": "read it", "proves": {}, "tests": {}, "widens": [],
+              "asked": [{"ask": long_ask, "answer": "yes"}]}
+    rec = ap.second_record(answer, HEAD)
+    assert ap.engine_refusal([long_ask], rec, HEAD) == "", rec
+    answer["asked"][0]["answer"] = "no"
+    assert ap.engine_refusal([long_ask], ap.second_record(answer, HEAD), HEAD).startswith(ap.WIDENING_NOT_ASKED)

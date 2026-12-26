@@ -7495,7 +7495,11 @@ def engine_refusal(asks, record, head=""):
         line = w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w
         if w and line not in named:
             named.append(line)
-    unasked = [a for a in named if asked.get(a) != "yes"]
+    # second_record keeps each ask cut at 300 characters: both sides are
+    # cut the same way, so a longer ask can still be answered `yes`.
+    cut = lambda a: str(a).strip()[:300]
+    asked = {cut(k): v for k, v in asked.items()}
+    unasked = [a for a in named if asked.get(cut(a)) != "yes"]
     if unasked:
         return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
     return ""
@@ -20272,6 +20276,7 @@ def main(argv):
             print(f"::warning::The note on the merged change could not be written ({str(err)[:300]}).")
             return 1
         print(f"#{planned[0]}: whoever accepted its issue is told what it changed and how to undo it.")
+        return 0
     if argv[:1] == ["second-done"]:
         # #1624, for claude-review.yml: whether HEAD's second review is
         # there (BODIES, a file of the bot's dx-second-review comments).
