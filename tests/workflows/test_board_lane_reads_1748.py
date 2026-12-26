@@ -115,3 +115,66 @@ def test_c3_a_read_that_raises_leaves_it_unaccepted(monkeypatch):
     waiting._LANE_ACCEPTED.clear()
     item = waiting.lane_accepted(sync_pr(), read=broken)
     assert waiting.blocker(item) == ("an acceptance", waiting.MAINTAINER)
+
+
+# C4: what each origin key makes a lane read from GitHub (lane_accepts):
+# the reads `sync` must hold for it. dependabot-red's is lane_accepts'
+# default pull read, used when `sync` carries no `dependabot_pr`.
+READS = {"runs": {"org"}, "evidence:published-advisory": {"advisory", "released"}, "dependabot": set()}
+# Origin keys whose judgement reads nothing through `sync`: `workflows`
+# reads the run, which the board passes apart (read_run); the others are
+# read from the issue itself or name what the lane writes.
+NO_READS = {"workflows", "parent", "script", "adopt", "branch", "app", "people"}
+
+
+def origin_reads(origin):
+    """The READS keys an origin uses; fails for a key the test does not know."""
+    keys = []
+    for k, v in (origin or {}).items():
+        key = f"{k}:{v}" if k == "evidence" else k
+        if key in READS:
+            keys.append(key)
+        else:
+            assert k in NO_READS, f"origin key {key!r} is unknown to this test: say what it reads from GitHub"
+    return keys
+
+
+POLICY = autonomy.load(str(ROOT / "policy" / "autonomy.yml"))
+LANES = sorted(n for n, lane in POLICY["lanes"].items() if origin_reads(lane.get("origin")))
+
+
+def test_c4_the_lanes_that_read_github_are_known():
+    assert {"org-sync", "security-carry", "dependabot-red"} <= set(LANES)
+    for lane in POLICY["lanes"].values():
+        origin_reads(lane.get("origin"))
+
+
+def lane_issue(name):
+    return {"number": 40, "author": {"login": "dilux-bot"}, "lastEditedAt": None, "body": "x",
+            "labels": {"nodes": [{"name": f"lane:{name}"}]}, "timelineItems": {"nodes": []}}
+
+
+@pytest.mark.parametrize("name", LANES)
+def test_c4_the_board_gives_each_lane_the_gates_reads(tmp_path, monkeypatch, name):
+    seen = []
+    monkeypatch.setattr(autonomy, "lane_accepts", lambda *a: seen.append(a[5] if len(a) > 5 else None) or (False, "recorded"))
+    issue = lane_issue(name)
+    item = waiting.lane_accepted(sync_pr(40, labels=(f"lane:{name}",)), read=lambda r, n: issue)
+    assert waiting.blocker(item)[0] == "an acceptance"
+    board_reads = seen.pop()
+    assert board_reads, f"the board gives lane {name} no reads"
+    for key in origin_reads(POLICY["lanes"][name].get("origin")):
+        for read in READS[key]:
+            assert callable(board_reads.get(read)), f"the board gives lane {name} no {read!r}"
+    assert "dependabot_pr" not in board_reads  # dependabot-red reads its pull request as the gate does
+    assert board_reads.get("issue_only") is True  # the board judges the issue alone
+
+    p = tmp_path / "issue.json"
+    p.write_text(json.dumps(issue), encoding="utf-8")
+    monkeypatch.setenv("LANE_ISSUE", str(p))
+    monkeypatch.setenv("LANE_SCOPE", "issue")
+    monkeypatch.setattr(sys, "argv", ["autonomy.py", "lane-accept"])
+    assert autonomy.main() == 1
+    gate_reads = seen.pop()
+    assert sorted(board_reads) == sorted(gate_reads)
+    assert {k: v for k, v in board_reads.items() if not callable(v)} == {k: v for k, v in gate_reads.items() if not callable(v)}
