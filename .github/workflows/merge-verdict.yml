@@ -76,6 +76,13 @@ jobs:
       checks: read # the head's check runs
       pull-requests: read # #1421: the pull request and its files, for the engine's rule
       issues: read # #1421: its issue and its seal
+    # #1749: what follows the verdict (the job `follow`) reads it here.
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+      issue: ${{ steps.pr.outputs.issue }}
+      head: ${{ steps.head.outputs.sha }}
+      conclusion: ${{ steps.published.outputs.conclusion }}
+      summary: ${{ steps.published.outputs.summary }}
     steps:
       # main's files (scripts, policy) and its history, where the pull
       # request's commits are fetched as objects for no-widening.py.
@@ -304,3 +311,56 @@ jobs:
             '{name: $name, head_sha: $sha, status: .status, output: {title: .title, summary: .summary}}
              + (if .status == "completed" then {conclusion: .conclusion} else {} end)' \
             "$RUNNER_TEMP/verdict.json" | gh api -X POST "repos/$REPO/check-runs" --input - --jq '"\(.name): \(.status) \(.conclusion // "")"'
+      # #1749: the verdict as published, for the job `follow`.
+      - name: What was published
+        id: published
+        if: steps.head.outputs.sha != ''
+        run: |
+          set -euo pipefail
+          delim="dx_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "conclusion=$(jq -r '.conclusion // ""' "$RUNNER_TEMP/verdict.json")"
+            echo "summary<<$delim"
+            jq -r '.summary // ""' "$RUNNER_TEMP/verdict.json" | head -c 4000
+            echo
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+
+  # #1749: what follows the verdict, from main's files, never in the job
+  # that holds dilux-gate's key: no environment, so the `engine-merge`
+  # secrets never reach it, and its own dilux-bot token, the bot's so its
+  # marker and its stops count as the bot's (BOT_LOGINS). An "accept asked:
+  # …" failure asks the issue once (accept_ask_apply).
+  follow:
+    name: Merge verdict · follow
+    needs: verdict
+    if: needs.verdict.outputs.pr != '' && needs.verdict.outputs.head != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write # the ask on the issue, the label off
+          permission-pull-requests: write # its board
+          permission-actions: write # the decision of the head, run again
+          permission-checks: read # which job is the decision's
+          permission-contents: read
+      - name: What follows the verdict
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ needs.verdict.outputs.pr }}
+          HEAD: ${{ needs.verdict.outputs.head }}
+          CONCLUSION: ${{ needs.verdict.outputs.conclusion }}
+          SUMMARY: ${{ needs.verdict.outputs.summary }}
+        run: python3 scripts/autopilot.py verdict-follow

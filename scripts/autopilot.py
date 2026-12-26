@@ -7480,6 +7480,32 @@ def accept_ask_text(why, repo, issue, pr):
 
 
 ACCEPT_ASK_MARK = "<!-- dx-accept-asked -->"
+
+
+def accept_ask_apply(repo, pr, why):
+    """#1421 C9, #1749 C1: WHY, G7's "accept asked: …" on the engine's
+    change PR of an issue accepted by policy: accept_ask_text on the issue
+    PR closes, once (a comment of the bot's that starts with its marker),
+    only on an autopilot pull request of the bot's. (True, what it did)
+    when it asked or had asked already; (False, why not) when it is not
+    such a refusal. Raises when GitHub cannot be read or written."""
+    if not str(why or "").startswith(ACCEPT_ASKED):
+        return False, f"not a refusal that asks for accepted: {why}"
+    info = pr_json(repo, pr, "author,labels,closingIssuesReferences")
+    labels = [l.get("name") for l in info.get("labels") or []]
+    if "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+        return False, "not an autopilot pull request of the bot's"
+    issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    if not issues:
+        return False, "no issue to ask it on"
+    number = issues[0]["number"]
+    if any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
+           for c in issue_comments(repo, number)):
+        return True, f"#{pr}: its issue #{number} was asked for `accepted` already."
+    gh("issue", "comment", str(number), "--repo", repo, "--body", accept_ask_text(why, repo, number, pr))
+    return True, f"#{pr}: its issue #{number} is asked for `accepted`; nobody is asked to merge it."
+
+
 WIDENING_NOT_ASKED = "widening not asked: "
 
 
@@ -18955,28 +18981,30 @@ def main(argv):
         # engine's change of an issue accepted by policy: accept_ask_text on
         # the issue PR closes, once (its marker). Exit 0 when asked or asked
         # already, 1 when it is not such a refusal.
-        why = os.environ.get("WHY", "")
         try:
-            if not why.startswith(ACCEPT_ASKED):
-                print(f"not a refusal that asks for accepted: {why}")
-                return 1
-            info = pr_json(repo, pr, "author,labels,closingIssuesReferences")
-            labels = [l.get("name") for l in info.get("labels") or []]
-            if "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
-                print("not an autopilot pull request of the bot's")
-                return 1
-            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
-            if not issues:
-                print("no issue to ask it on")
-                return 1
-            number_ = issues[0]["number"]
-            if not any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
-                       for c in issue_comments(repo, number_)):
-                gh("issue", "comment", str(number_), "--repo", repo, "--body", accept_ask_text(why, repo, number_, pr))
+            asked, said = accept_ask_apply(repo, pr, os.environ.get("WHY", ""))
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"the ask could not be written ({str(err)[:300]})")
             return 1
-        print(f"#{pr}: its issue is asked for `accepted`; nobody is asked to merge it.")
+        print(said)
+        return 0 if asked else 1
+    if argv[:1] == ["verdict-follow"]:
+        # #1749, for merge-verdict.yml's job `follow`, after the verdict on
+        # PR's HEAD was published (CONCLUSION, SUMMARY): an "accept asked:
+        # …" failure asks its issue once (accept_ask_apply, C1).
+        # Exit 0 when done or nothing to do, 1 when GitHub failed it.
+        conclusion, summary, head = (os.environ.get(k, "") for k in ("CONCLUSION", "SUMMARY", "HEAD"))
+        if not pr or not head:
+            print("verdict-follow: no pull request at this head: nothing follows.")
+            return 0
+        try:
+            if conclusion == "failure" and summary.startswith(ACCEPT_ASKED):
+                print(accept_ask_apply(repo, pr, summary)[1])
+            else:
+                print(f"#{pr}: its verdict ({conclusion or 'none'}) asks nothing of what follows it.")
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"::warning::#{pr}: what follows its verdict could not be done ({str(err)[:300]}).")
+            return 1
         return 0
     if argv[:1] == ["widening-stop"]:
         # #1421 C5, for auto-merge.yml once refusal-fix asked no round (the

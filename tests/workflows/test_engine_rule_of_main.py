@@ -253,7 +253,13 @@ def test_c6_the_verdict_job_runs_from_main_only():
     for name, job in wf["jobs"].items():
         assert job["runs-on"] == "ubuntu-latest", name
         env = job.get("environment")
-        assert (env if isinstance(env, str) else (env or {}).get("name")) == "engine-merge", name
+        env = env if isinstance(env, str) else (env or {}).get("name")
+        # #1749: the job that holds dilux-gate's key takes `engine-merge`;
+        # what follows it (`follow`) takes none, so that key never reaches it.
+        if "DX_GATE_PRIVATE_KEY" in yaml.safe_dump(job):
+            assert env == "engine-merge", name
+        else:
+            assert env is None and "DX_GATE" not in yaml.safe_dump(job), name
         for step in job.get("steps") or []:
             uses = str(step.get("uses") or "")
             assert "actions/cache" not in uses and "download-artifact" not in uses, step
@@ -265,7 +271,7 @@ def test_c6_the_verdict_job_runs_from_main_only():
     for bad in ("workflow_run.head_sha }}", "artifacts", "outputs.", "head_branch }}"):
         for line in text.splitlines():
             if bad in line and "run:" not in line and not line.strip().startswith("#"):
-                assert line.strip().startswith(("HEAD_SHA:", "RUN_HEAD:", "RUN_EVENT:", "HEAD_BRANCH:", "if:", "group:")) or "steps." in line, line
+                assert line.strip().startswith(("HEAD_SHA:", "RUN_HEAD:", "RUN_EVENT:", "HEAD_BRANCH:", "if:", "group:")) or "steps." in line or "needs.verdict.outputs." in line, line
     assert "engine-verdict" in text and "second-review-brief.sh" in text and "merge-verdict.py engine" in text
 
 
@@ -311,7 +317,10 @@ def test_c6_the_second_review_runs_once_the_engine_has_reviewed():
     assert names.index("Second review") < overlay < names.index("dilux-gate's token"), names
     rule = job["steps"][overlay]
     assert rule["env"]["ENGINE_RUN"] == "${{ github.event.workflow.name == 'Pull request engine' }}"
-    last = job["steps"][-1]
+    # #1749: after the publish, only what was published, for `follow`.
+    publish = names.index("The verdict, on the head")
+    assert names[publish + 1:] == ["What was published"], names
+    last = job["steps"][publish]
     assert last["env"]["SHA"] == "${{ steps.head.outputs.sha }}", last
 
 
