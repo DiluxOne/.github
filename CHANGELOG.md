@@ -2,6 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.59.0](https://github.com/DiluxOne/.github/releases/tag/v7.59.0) · 2026-12-26
+
+### Features
+
+- the engine goes on with the next Claude token at a limit ([#1727](https://github.com/DiluxOne/.github/pull/1727))
+
+### Fixes
+
+- the templates pass only the token the released engine declares ([#1735](https://github.com/DiluxOne/.github/pull/1735))
+- a queue drop no round took is asked for again ([#1731](https://github.com/DiluxOne/.github/pull/1731))
+
+### Maintenance
+
+- release v7.58.0 ([#1730](https://github.com/DiluxOne/.github/pull/1730))
+
 ## [7.58.0](https://github.com/DiluxOne/.github/releases/tag/v7.58.0) · 2026-12-25
 
 ### Features
