@@ -2873,6 +2873,8 @@ def sweep_stale_stop(repo, n, head, st, now):
     last stop by the bot, stale_stop_step; on `retry`, the #1533 keys and
     `stale_stop_head` = HEAD on the board (and in ST), then `needs-human`
     off. Returns whether it failed."""
+    if str(st.get("stale_stop_head") or "") == head:
+        return False  # already retried at this head: it stays with a person, nothing read
     try:
         body = last_stop_of(issue_comments(repo, n))
     except (RuntimeError, ValueError, TypeError) as err:
@@ -17108,12 +17110,9 @@ def dependabot_red_comment(what, why=""):
 def stop_reason_of(comments):
     """The reason of the last stop the bot wrote (STOP) in COMMENTS (the
     REST API's), one line, or "". Pure."""
-    for c in reversed(comments or []):
-        body = str((c or {}).get("body") or "")
-        if body.startswith(STOP) and str(((c.get("user") or {}).get("login")) or "").lower().removesuffix("[bot]") in {b.lower().removesuffix("[bot]") for b in BOT_LOGINS}:
-            first = next((ln for ln in body.splitlines()[1:] if ln.strip()), "")
-            return " ".join(first.replace("**The autopilot stopped here.**", "").split())[:600]
-    return ""
+    body = last_stop_of(comments)
+    first = next((ln for ln in body.splitlines()[1:] if ln.strip()), "")
+    return " ".join(first.replace("**The autopilot stopped here.**", "").split())[:600]
 
 
 def dependabot_red_items(repo, read=None):
