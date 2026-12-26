@@ -4,6 +4,7 @@ their parent is not open. Written from the report as the reproduction's writer
 would (#376).
 """
 import importlib.util
+import inspect
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -38,5 +39,8 @@ def sub_issue(parent_state, state_reason):
 def test_the_delegated_lane_accepts_a_sub_issue_whose_accepted_parent_closed_as_completed():
     autonomy = load("autonomy")
     lane = {"origin": {"parent": True, "app": "dilux-bot"}}
-    ok, why = autonomy.delegated_accepts("delegated", lane, sub_issue("CLOSED", "COMPLETED"), "DiluxOne/dilux-agentic-workflow")
+    # #1369 C3: in another repository than its parent's, the lane reads whether
+    # the parent's acceptor decides there; here they do.
+    assert "may_accept" in inspect.signature(autonomy.delegated_accepts).parameters, "the lane reads no acceptor's rights in the sub-issue's repository"
+    ok, why = autonomy.delegated_accepts("delegated", lane, sub_issue("CLOSED", "COMPLETED"), "DiluxOne/dilux-agentic-workflow", may_accept=lambda repo, who, n: True)
     assert ok, why
