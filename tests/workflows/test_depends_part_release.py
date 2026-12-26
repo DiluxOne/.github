@@ -20,7 +20,7 @@ AUTOPILOT = ROOT / "scripts" / "autopilot.py"
 PART = "This part, P1 of o/r#9: the API's export.\n\n### Problem\n\nx\n"
 
 
-def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, releases=True, title="refactor(api): x", unread=False):
+def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, releases=True, title="refactor(api): x", unread=False, failed=""):
     blocker = {"number": 4, "state": "closed", "state_reason": "completed", "body": body,
                "repository_url": f"https://api.github.com/repos/{where}"}
     api = {f"repos/{home}": {"private": False}, f"repos/{where}": {"private": False},
@@ -32,6 +32,8 @@ def blockers(tmp_path, home="o/r", where="o/x", body=PART, released=False, relea
            f"repos/{where}/compare/v1.2.0...abc123": {"status": "identical" if released else "ahead"}}
     if unread:
         del api[f"repos/{where}/releases?per_page=100"]
+    if failed:
+        api[f"repos/{where}/releases?per_page=100"] = failed
     tmp_path.mkdir(parents=True, exist_ok=True)
     path = tmp_path / "api.json"
     path.write_text(json.dumps(api), encoding="utf-8")
@@ -77,3 +79,12 @@ def test_releases_the_token_cannot_read_keep_the_merge(tmp_path):
     """The dependency token reads issues and pull requests alone: a private
     repository's releases answer 404, and the part never waits forever."""
     assert blockers(tmp_path, unread=True) == []
+
+
+def test_a_release_read_that_fails_otherwise_waits(tmp_path):
+    """Only a 404 means the releases cannot be read: a 5xx, a rate limit or
+    a network error is not known, so the part waits (`unreadable`) and the
+    sweep reads it again, never starts before the release (review of #1754)."""
+    for i, failed in enumerate(["HTTP 502 Bad Gateway", "HTTP 403 API rate limit exceeded"]):
+        got = blockers(tmp_path / str(i), failed=failed)
+        assert [(e["ref"], e["why"]) for e in got] == [("o/x#4", "unreadable")], got

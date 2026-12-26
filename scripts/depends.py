@@ -466,6 +466,9 @@ class Reader:
                 return self.fixture.get(key, {})
             if path not in self.fixture or self.fixture[path] is None:
                 raise RuntimeError(f"HTTP 404 Not Found: {path}")
+            if isinstance(self.fixture[path], str) and self.fixture[path].startswith("HTTP "):
+                # A fixture's failed read other than a 404 (a 5xx, a rate limit).
+                raise RuntimeError(f"{self.fixture[path]}: {path}")
             return self.fixture[path]
         env = dict(os.environ)
         if repo and repo.lower() != self.home.lower() and os.environ.get("DEPS_TOKEN"):
@@ -544,11 +547,16 @@ class Reader:
         """Whether REPO has published a vX.Y.Z release (#1370). Its releases
         read with a token that cannot (DEPS_TOKEN reads issues and pull
         requests alone, so a private repository's releases answer 404) count
-        as none: the merge is enough, as before, never a wait forever."""
+        as none: the merge is enough, as before, never a wait forever. Any
+        other failed read (a 5xx, a rate limit, the network) is not known,
+        and raises: the blocker is unreadable, waits, and the sweep reads it
+        again, never a part started before its release."""
         try:
             return bool(self.newest(repo))
-        except RuntimeError:
-            return False
+        except RuntimeError as err:
+            if "HTTP 404" in str(err):
+                return False
+            raise
 
     def released(self, repo, sha):
         """Whether the newest published vX.Y.Z release of REPO carries SHA."""
