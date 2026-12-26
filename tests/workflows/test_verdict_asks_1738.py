@@ -174,3 +174,41 @@ def test_c4_a_refusal_no_round_fixes_asks_nothing(monkeypatch):
         fake = Fake(monkeypatch, board={"rounds": 0})
         assert fake.ask(why=why)[0] == "", why
         assert not fake.calls and fake.board == {"rounds": 0}, (why, fake.calls)
+
+
+def test_c5_no_job_that_holds_dilux_gates_key_holds_a_token_that_writes(monkeypatch):
+    import yaml
+
+    wf = yaml.safe_load((ROOT / ".github/workflows/merge-verdict.yml").read_text(encoding="utf-8"))
+    jobs = wf["jobs"]
+    writes = lambda job: [s for s in job.get("steps") or [] if "create-github-app-token" in str(s.get("uses") or "")
+                          and any(k.startswith("permission-") and v == "write" and k != "permission-checks"
+                                  for k, v in (s.get("with") or {}).items())]
+    keyed = [k for k, j in jobs.items() if "DX_GATE_" in yaml.safe_dump(j)]
+    assert keyed == ["verdict"], keyed
+    for name in keyed:
+        job = jobs[name]
+        assert set((job.get("permissions") or {}).values()) <= {"read"}, job.get("permissions")
+        assert not writes(job), name
+    # The job that asks writes with dilux-bot's token of its own, after the
+    # key's job, with no environment and a GITHUB_TOKEN that only reads.
+    asks = jobs.get("asks")
+    assert asks is not None, "merge-verdict.yml has no job `asks` (#1738)"
+    assert asks.get("needs") in ("verdict", ["verdict"]), asks.get("needs")
+    assert "environment" not in asks, asks.get("environment")
+    assert asks.get("permissions") == {"contents": "read"}, asks.get("permissions")
+    tokens = writes(asks)
+    assert len(tokens) == 1 and tokens[0]["with"]["private-key"] == "${{ secrets.DILUX_BOT_PRIVATE_KEY }}", tokens
+    assert {k for k, v in tokens[0]["with"].items() if k.startswith("permission-")} == {"permission-issues", "permission-pull-requests"}
+    assert "needs.verdict.outputs.state == 'failure'" in asks["if"] and "needs.verdict.outputs.pr" in asks["if"], asks["if"]
+    for step in asks["steps"]:
+        if str(step.get("uses") or "").startswith("actions/checkout"):
+            assert step["with"]["ref"] == "${{ github.event.repository.default_branch }}" and step["with"]["persist-credentials"] is False
+        run = str(step.get("run") or "")
+        assert "${{" not in run, step
+    run = [s for s in asks["steps"] if s.get("run")]
+    assert run and "autopilot.py verdict-ask" in run[-1]["run"] and set(run[-1]["env"]) >= {"PR", "HEAD", "WHY", "GH_TOKEN"}, run
+    # The key's job gives what was refused, from main's own steps.
+    outs = jobs["verdict"].get("outputs") or {}
+    assert {"pr", "head", "issue", "state", "why"} <= set(outs), outs
+    assert all("steps." in str(v) for v in outs.values()), outs
