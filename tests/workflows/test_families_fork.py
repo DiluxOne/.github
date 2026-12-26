@@ -35,7 +35,11 @@ def test_c7_only_the_engines_trusted_jobs_mint_a_token_for_the_list():
                     minting.append((path.name, name))
     # The family proposal's job (#1368) writes the proposal issue there,
     # under the maintainer's option A.
-    assert sorted(minting) == [("autopilot.yml", "prep"), ("org-drift.yml", "families"), ("org-drift.yml", "family-proposal")], minting
+    # #1369: the draft job, the `parts` job and the sweep read the family of
+    # a split among it (the maintainer's option 1 on #1700); none of them
+    # runs a model.
+    assert sorted(minting) == [("autopilot-sweep.yml", "sweep"), ("autopilot.yml", "draft"), ("autopilot.yml", "parts"), ("autopilot.yml", "prep"),
+                               ("org-drift.yml", "families"), ("org-drift.yml", "family-proposal")], minting
     # None runs on a pull request's event: the autopilot's start is an
     # issue's, the daily check and the proposal a schedule's.
     drift = workflow("org-drift.yml")

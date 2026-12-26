@@ -36,17 +36,37 @@ it as completed, or opens one more part with what is missing, at most
                       JSON) is split: JSON {decide: criteria|modules|whole|
                       skip|parts, why}
   split.py prompt     the model's task (BODY; REASONS, a file of the last
-                      refusal's reasons, optional)
+                      refusal's reasons, optional; FAMILY, the family's
+                      repositories and sections as data, #1369)
+  split.py family-view
+                      FAMILY as the `split` job sees it (#1369 C4: from a
+                      public repository, each private one aliased, with no
+                      section) and its `sha`, for a job output
+  split.py repos      the repositories other than GITHUB_REPOSITORY that
+                      opening PROPOSAL (else the one stored on the board)
+                      writes in, by name, comma separated: the `parts`
+                      job's token is scoped to them; a private split left
+                      half open, the repositories its record's parts name
+                      (read with RECORD_TOKEN), else the family's
+  split.py record-home
+                      the record's home, by name, when the board is a
+                      private split left half open; nothing otherwise
   split.py check      the model's answer (OUT, its structured output) checked
                       against BODY, with TRIES (the refusals so far): JSON
                       {verdict: open|retry|whole, reasons, proposal}
   split.py open       the parts opened for NUMBER from PROPOSAL (a file):
                       the contracts on its board first, then the sub-issues,
-                      their links and their order, then the table; exit 1
+                      their links and their order, then the table (#1369:
+                      PROPOSAL's aliases mapped back, FAMILY_SHA the
+                      family the model saw); exit 1
                       when the proposal does not hold, 2 when GitHub failed
                       half way (the next start proposes again, and finds
-                      the parts already open by their title)
-  split.py whole      `split: {decided: whole, why: WHY}` on NUMBER's board
+                      the parts already open by their title), 3 when a
+                      public text is refused: stdout {refused: which text
+                      and why, never the private name}, the board's reason
+  split.py whole      `split: {decided: whole, why: WHY}` on NUMBER's board,
+                      with CANDIDATES (JSON, optional), the family's
+                      statement (#1369)
   split.py next       the order of NUMBER's parts: each row's state and
                       cost read from its own repository, the parts whose
                       blockers are merged started (START_WITH=dispatch:
@@ -129,6 +149,38 @@ def limits(policy=None):
     return got
 
 
+def record_home(doc, owner):
+    """Where a split's record lives when a part is private (#1369 C4): the
+    family's `tickets` repository when it is private, else the list's
+    holder, OWNER/.families. Pure."""
+    doc = doc if isinstance(doc, dict) else {}
+    tickets = str(doc.get("tickets") or "").strip().lower()
+    for f in family_repos(doc.get("members")):
+        if f["repo"].lower() == tickets and f["private"]:
+            return f["repo"]
+    return f"{owner}/.families"
+
+
+def load_family_doc():
+    """FAMILY's file as written: {members, tickets}; {} when not named."""
+    path = os.environ.get("FAMILY") or ""
+    if not path:
+        return {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            got = json.load(f)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"the family ({path}) could not be read: {exc}") from exc
+    return {"members": got} if isinstance(got, list) else got if isinstance(got, dict) else {}
+
+
+def load_family():
+    """The family FAMILY names (a file `families.py members` wrote; #1369):
+    not named, or of one repository, no family, as today. Named and not
+    readable, it raises: never split as if there were no family."""
+    return family_repos(load_family_doc().get("members"))
+
+
 def load_limits():
     """The limits in force here: the organisation's policy made stricter by
     the repository's own file (autonomy.py merge)."""
@@ -193,16 +245,151 @@ def has_repositories(body):
     return bool(t) and t.lower() not in schema.EMPTY
 
 
-def needs(body, issue_type, parent="", board=None, lim=None):
+def family_repos(family):
+    """The family as `families.py members` wrote it (FAMILY): a list of
+    {repo, private, section}, each `owner/name` once; anything else is
+    dropped. One repository, or none, is no family. Pure."""
+    out, seen = [], set()
+    for f in family or []:
+        if not isinstance(f, dict):
+            continue
+        r = str(f.get("repo") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", r) or r.lower() in seen:
+            continue
+        seen.add(r.lower())
+        row = {"repo": r, "private": f.get("private") is not False, "section": str(f.get("section") or "")}
+        if isinstance(f.get("id"), int) and not isinstance(f.get("id"), bool):
+            row["id"] = f["id"]
+        out.append(row)
+    return out if len(out) >= 2 else []
+
+
+# A private repository as the model's job sees it from a public one.
+ALIAS = "a-private-repository-"
+
+
+def model_view(doc, own):
+    """The family as the `split` job (the model, and its public log) sees
+    it (#1369 C4): a step's environment and inputs are printed, so seen
+    from a public repository each private one is `owner/a-private-
+    repository-N`, in the list's order, with no section: the model says
+    from the PRD alone whether it is affected. From a private repository
+    (its log is private) as it is. A repository not in the list counts as
+    public. Pure."""
+    fam = family_repos((doc or {}).get("members"))
+    if not fam:
+        return {"members": []}
+    if any(f["repo"].lower() == str(own or "").lower() and f["private"] for f in fam):
+        return {"members": fam}
+    owner, out, k = str(own or "").split("/", 1)[0], [], 0
+    for f in fam:
+        if f["private"]:
+            k += 1
+            out.append({"repo": f"{owner}/{ALIAS}{k}", "private": True,
+                        "section": "A private repository: neither its name nor what it offers is shown in this public run. Say from the PRD alone whether it is affected."})
+        else:
+            out.append(f)
+    return {"members": out}
+
+
+def family_sha(doc):
+    """What the alias of each private repository rests on: the family's
+    repositories and visibility, in order. The `parts` job maps the model's
+    aliases back only when its own read gives the same. It is printed in a
+    public log, so it hashes each repository's numeric GitHub id (families.py
+    members), never a name a guess could confirm (review of #1700). Pure."""
+    return sha([[f.get("id"), f["private"]] for f in family_repos((doc or {}).get("members"))])
+
+
+def unalias(answer, doc, own):
+    """ANSWER (a proposal, or a list of candidates) with model_view's
+    aliases turned back into the repositories they stand for; anything
+    else as it is (check refuses a repository outside the family). Pure."""
+    view = family_repos(model_view(doc, own).get("members"))
+    real = family_repos((doc or {}).get("members"))
+    back = {v["repo"].lower(): r["repo"] for v, r in zip(view, real) if v["repo"] != r["repo"]}
+    if not back:
+        return answer
+    got = json.loads(json.dumps(answer))
+    rows = got if isinstance(got, list) else [*(got.get("parts") or []), *(got.get("repositories") or [])] if isinstance(got, dict) else []
+    for row in rows:
+        if isinstance(row, dict) and str(row.get("repo") or "").lower() in back:
+            row["repo"] = back[str(row["repo"]).lower()]
+    return got
+
+
+def write_repos(proposal, doc, own):
+    """The repositories other than OWN that opening PROPOSAL writes in
+    (#1369): each part's, and the record's home when a part is private and
+    OWN is public; by name alone, sorted, for the `parts` job's token. Pure."""
+    fam = family_repos((doc or {}).get("members"))
+    private = {f["repo"].lower() for f in fam if f["private"]}
+    names = {part_repo(p, own) for p in (proposal or {}).get("parts") or [] if isinstance(p, dict)}
+    out = {r for r in names if r.lower() != own.lower()}
+    if own.lower() not in private and any(r.lower() in private for r in names):
+        out.add(record_home(doc, own.split("/", 1)[0]))
+    owner = own.split("/", 1)[0].lower()
+    return sorted(r.split("/", 1)[1] for r in out if r.split("/", 1)[0].lower() == owner)
+
+
+PART_OF = re.compile(r"^(?:This part, P\d+|- Extra part \d+) of ([A-Za-z0-9-]+/[A-Za-z0-9._-]+#\d+)", re.M)
+
+
+def part_of(body):
+    """The parent a part's body names (part_body, extra_body), as
+    `owner/repo#n`; "" when BODY is no part's. Pure."""
+    m = PART_OF.search(str(body or ""))
+    return m.group(1) if m else ""
+
+
+def reopen_scope(earlier, doc, found=None):
+    """What the `parts` job's token covers to reopen a private split left
+    half open (review of #1700): its proposal is on its record, read with
+    a token that only reads the record's home. FOUND, that record's
+    `split` (None: not read, or no record): the repositories its parts
+    name (its stored proposal's parts and its rows), and no wider; when it
+    names none, every repository of the family, a part each. write_repos
+    adds the record's home. None for any other board. Pure."""
+    if not (isinstance(earlier, dict) and earlier.get("private") and earlier.get("decided") == "opening"):
+        return None
+    found = found if isinstance(found, dict) else {}
+    prop = found.get("proposal") if isinstance(found.get("proposal"), dict) else {}
+    named = [p for p in (prop.get("parts") or []) + (found.get("parts") or []) if isinstance(p, dict) and p.get("repo")]
+    if named:
+        return {"parts": [{"id": f"P{i}", "repo": str(p["repo"])} for i, p in enumerate(named, 1)]}
+    return {"parts": [{"id": f"P{i}", "repo": f["repo"]} for i, f in enumerate(family_repos((doc or {}).get("members")), 1)]}
+
+
+def reopening(earlier):
+    """Whether EARLIER, a public board's `split`, is a private split left
+    half open, whose record the `parts` job reads first. Pure."""
+    return reopen_scope(earlier, {}) is not None
+
+
+def has_parts(split):
+    """Whether a board's SPLIT says the issue was split into parts: its
+    rows, or `parts_elsewhere` (public_view), the marker a public parent's
+    board holds when its hidden split has no part in its own repository
+    (review of #1700). The one answer to "has parts" that every reader
+    asks (needs, may_write_whole, the `next` and `end` commands,
+    autopilot.py's next_step and close_unlinked_step, the sweep's start
+    pass). Pure."""
+    return isinstance(split, dict) and (bool(split.get("parts")) or split.get("parts_elsewhere") is True)
+
+
+def needs(body, issue_type, parent="", board=None, lim=None, family=None):
     """Whether an issue is split, from its PRD and its Spec. Pure. Returns
     (decide, why): `skip` (not one to split: a Bug, Docs or Task, a part or
     another sub-issue, a decision with Repositories, or one decided
     already), `parts` (split already: its parts carry the work), `opening`
     (a run failed half way through opening its parts), `criteria`
-    or `modules` (split, for that reason), `whole` (coded whole, as today)."""
+    or `modules` (split, for that reason), `family` (#1369: its repository
+    is one of a FAMILY of two or more, whose repositories each say whether
+    the PRD affects them, whatever its size), `whole` (coded whole, as
+    today)."""
     lim = lim or limits()
     split = (board or {}).get("split") if isinstance(board, dict) else None
-    if isinstance(split, dict) and split.get("parts"):
+    if has_parts(split):
         return "parts", "its parts are open: the parent opens no pull request of its own"
     if isinstance(split, dict) and split.get("decided") == "opening":
         # A run that failed half way through opening: the proposal stored
@@ -213,6 +400,13 @@ def needs(body, issue_type, parent="", board=None, lim=None):
         return "opening", "its parts were being opened when a run failed: its stored proposal is opened again"
     if isinstance(split, dict) and split.get("decided"):
         return "skip", f"decided already: {split.get('decided')}"
+    # A part is a part whoever accepted it (review of #1700): one a person
+    # accepts in a family's repository has no PARENT from the lane, and
+    # its own body says what it is a part of.
+    parent = parent or part_of(body)
+    fam = family_repos(family)
+    if fam and not parent and not has_repositories(body):
+        return "family", f"its repository is one of a family of {len(fam)}: each says whether the PRD affects it"
     if (issue_type or "") != "Feature":
         return "skip", "only a Feature is split"
     if parent:
@@ -235,7 +429,8 @@ SCHEMA = {
     "properties": {
         "parts": {"type": "array", "maxItems": MAX_PARTS, "items": {
             "type": "object", "additionalProperties": False, "required": ["id", "title", "slice", "criteria", "depends_on", "offers", "uses"],
-            "properties": {"id": {"type": "string", "maxLength": 3}, "title": {"type": "string", "maxLength": 120},
+            "properties": {"id": {"type": "string", "maxLength": 3}, "repo": {"type": "string", "maxLength": 140},
+                           "title": {"type": "string", "maxLength": 120},
                            "slice": {"type": "string", "maxLength": MAX_TEXT}, "why_large": {"type": "string", "maxLength": MAX_TEXT},
                            "criteria": {"type": "array", "items": {"type": "string", "maxLength": 5}},
                            "depends_on": {"type": "array", "items": {"type": "string", "maxLength": 3}},
@@ -247,15 +442,38 @@ SCHEMA = {
                            "owner": {"type": "string", "maxLength": 3}, "test": {"type": "string", "maxLength": 200}}}},
         "carrier": {"type": "string", "maxLength": 3},
         "flow_test": {"type": "string", "maxLength": 200},
+        # #1369: in a family, one entry per repository of it.
+        "repositories": {"type": "array", "maxItems": 30, "items": {
+            "type": "object", "additionalProperties": False, "required": ["repo", "affected"],
+            "properties": {"repo": {"type": "string", "maxLength": 140}, "affected": {"type": "boolean"},
+                           "by": {"type": "string", "maxLength": MAX_TEXT}, "why": {"type": "string", "maxLength": MAX_TEXT}}}},
     },
 }
 
 
-def prompt(body, reasons=(), lim=None):
-    """The model's task: the sealed PRD and its Spec as data, the rules, and
-    the reasons the last proposal was refused. Pure."""
+def family_task(fam, own):
+    """The family's part of the model's task: its rules and each
+    repository's name, visibility and `## Repo family` section, fenced as
+    data. Empty with no family. Pure."""
+    if not fam:
+        return ""
+    data = "\n".join(f"#### {f['repo']} ({'private' if f['private'] else 'public'})\n{schema.inert(f['section'])[:4000]}" for f in fam)
+    return f"""
+This issue is of {own}, one of a family of repositories that form one product. For each of them say, in `repositories`, whether the PRD affects it: `{{"repo", "affected": true, "by": what of it changes}}` or `{{"repo", "affected": false, "why": the reason}}`, every repository of the family exactly once and no other. Every part names its repository in `repo`, one the PRD affects; every repository affected has a part, and may have several. A part that uses a contract lists the part that owns it in `depends_on`: what is offered merges before what uses it. When only {own} is affected and the PRD is small, one part is enough: it is coded whole.
+The family (what each offers and needs, as its own AGENTS.md says it):
+~~~~~~~~
+{data}
+~~~~~~~~
+"""
+
+
+def prompt(body, reasons=(), lim=None, family=None, own=""):
+    """The model's task: the sealed PRD and its Spec as data, the rules, the
+    family's repositories as data (#1369), and the reasons the last proposal
+    was refused. Pure."""
     lim = lim or limits()
     ids = ", ".join(criteria(body)) or "none"
+    fam = family_task(family_repos(family), own)
     again = ""
     if reasons:
         again = ("\nYour last proposal was refused, for these reasons; answer a new one that has none of them:\n"
@@ -270,7 +488,7 @@ The rules of a part:
 5. `depends_on` lists the parts that must merge before it starts; no cycle. Parts that depend on none start at once.
 6. One part, the `carrier`, carries the test of the whole flow across the parts (`flow_test`, its path): it is the last to merge, so no part lists it in `depends_on`.
 7. Two parts at least; ids `P1`, `P2`, ….
-{again}
+{fam}{again}
 The PRD and its Spec:
 ~~~~~~~~
 {schema.inert(body or '')[:40000]}
@@ -278,9 +496,67 @@ The PRD and its Spec:
 """
 
 
-def check(proposal, ids, lim=None):
+def check_family(proposal, fam, own=""):
+    """The reasons a family's proposal is refused (#1369): every repository
+    of the family said once, affected with what of it changes or not with
+    a reason, none outside it; each part in a repository affected, each one
+    affected with a part. Pure."""
+    out = []
+    names = {f["repo"].lower(): f["repo"] for f in fam}
+    said = [e for e in (proposal.get("repositories") or []) if isinstance(e, dict)]
+    if not said:
+        return ["the answer does not say, for each repository of the family, whether the PRD affects it"]
+    count, affected = {}, set()
+    for e in said:
+        r = str(e.get("repo") or "").strip().lower()
+        if r not in names:
+            out.append(f"{plain(e.get('repo'), 140) or '(no name)'} is no repository of the family")
+            continue
+        count[r] = count.get(r, 0) + 1
+        if e.get("affected") is True:
+            affected.add(r)
+            if not str(e.get("by") or "").strip():
+                out.append(f"{names[r]} is affected and the answer does not say by what")
+        elif e.get("affected") is False:
+            if not str(e.get("why") or "").strip():
+                out.append(f"{names[r]} is not affected and the answer does not say why")
+        else:
+            out.append(f"{names[r]} is neither affected nor not")
+    for r, name in names.items():
+        if not count.get(r):
+            out.append(f"{name} is not said affected or not")
+        elif count[r] > 1:
+            out.append(f"{name} is listed twice")
+    has_part = set()
+    for p in proposal.get("parts") or []:
+        if not isinstance(p, dict):
+            continue
+        r = str(p.get("repo") or "").strip().lower()
+        if r not in affected:
+            out.append(f"part {plain(p.get('id'), 10)}'s repository {plain(p.get('repo'), 140) or '(none)'} is not one the PRD affects")
+        has_part.add(r)
+    for r in sorted(affected - has_part):
+        out.append(f"{names[r]} is affected and has no part")
+    return out
+
+
+def part_repo(part, home):
+    """The repository a part opens in: its own `repo`, else the parent's. Pure."""
+    return str((part or {}).get("repo") or "").strip() or home
+
+
+def across(proposal, home):
+    """Whether PROPOSAL opens a part in another repository than HOME: a
+    split across a family, not within one repository. Pure."""
+    parts = (proposal or {}).get("parts") if isinstance(proposal, dict) else None
+    return any(isinstance(p, dict) and part_repo(p, home).lower() != str(home).lower() for p in parts or [])
+
+
+def check(proposal, ids, lim=None, family=None, own=""):
     """The reasons a proposal is refused; empty when it is a split the
-    engine may open. A script decides, never the model. Pure."""
+    engine may open. A script decides, never the model. With a FAMILY of
+    two or more (#1369), its repositories are checked too (check_family).
+    Pure."""
     lim = lim or limits()
     if isinstance(proposal, str):
         try:
@@ -339,14 +615,22 @@ def check(proposal, ids, lim=None):
             out.append(f"contract {plain(name, 60)}'s owner is no part")
         if name:
             offered[name] = str(c.get("owner") or "")
+    carrier = str(proposal.get("carrier") or "")
     for p in parts:
         for u in p.get("uses") or []:
             if str(u) not in offered:
                 out.append(f"part {p.get('id')} uses {plain(u, 60)}, which no contract offers")
+            elif offered[str(u)] == carrier and carrier in known and carrier != str(p.get("id")):
+                # The carrier merges last, so no part may wait on it: a
+                # contract another part uses belongs to another part.
+                out.append(f"part {p.get('id')} uses {plain(u, 60)}, a contract of the carrier {carrier}, which merges last: move {plain(u, 60)} to a part other than the carrier")
+            elif offered[str(u)] in known and offered[str(u)] != str(p.get("id")) and offered[str(u)] not in reach(edges, str(p.get("id"))):
+                # #1369 C1: what is offered merges first, so its owner
+                # blocks the part that uses it ("blocked by").
+                out.append(f"part {p.get('id')} uses {plain(u, 60)} of {offered[str(u)]} and does not depend on it")
         for o in p.get("offers") or []:
             if offered.get(str(o)) not in (None, str(p.get("id"))) or str(o) not in offered:
                 out.append(f"part {p.get('id')} offers {plain(o, 60)}, which is not a contract it owns")
-    carrier = str(proposal.get("carrier") or "")
     if carrier not in known:
         out.append("the carrier of the whole flow's test is no part")
     else:
@@ -357,6 +641,15 @@ def check(proposal, ids, lim=None):
             out.append(f"the carrier {carrier} must merge last, yet {', '.join(on)} depend{'s' if len(on) == 1 else ''} on it")
     if not path_text(proposal.get("flow_test")):
         out.append("the whole flow's test has no path")
+    fam = family_repos(family)
+    if fam:
+        out += check_family(proposal, fam, own)
+    else:
+        # With no family, a part opens only in the issue's own repository.
+        for p in parts:
+            r = str(p.get("repo") or "").strip()
+            if r and r.lower() != str(own or "").lower():
+                out.append(f"part {p.get('id')} names the repository {plain(r, 140)}, and the issue's has no family")
     return out
 
 
@@ -384,18 +677,47 @@ def cycle(edges):
     return []
 
 
-def verdict(answer, ids, tries, lim=None):
+def verdict(answer, ids, tries, lim=None, family=None, own=""):
     """What one checked answer decides, with TRIES the refusals before it:
     `open` (it holds), `retry` (refused, and the model is asked again with
     the reasons), `whole` (refused once more than `retries` allows: the
     issue is coded whole, nothing asked of anyone). Pure."""
     lim = lim or limits()
-    reasons = check(answer, ids, lim)
+    whole = own_only(answer, ids, lim, family, own)
+    if whole:
+        return whole
+    reasons = check(answer, ids, lim, family, own)
     if not reasons:
         return {"verdict": "open", "reasons": [], "tries": tries}
     if tries >= lim["retries"]:
         return {"verdict": "whole", "reasons": reasons, "tries": tries + 1}
     return {"verdict": "retry", "reasons": reasons, "tries": tries + 1}
+
+
+def own_only(answer, ids, lim, family, own):
+    """#1369: a family's answer whose statement holds and where only the
+    issue's own repository is affected, for a PRD within the criteria's
+    limit: `whole`, coded in one pull request as today, with the statement
+    (`candidates`) for its board. None otherwise. Pure."""
+    fam = family_repos(family)
+    if not fam or len(ids) > lim["max-criteria"]:
+        return None
+    if isinstance(answer, str):
+        try:
+            answer = json.loads(answer) if answer.strip() else None
+        except ValueError:
+            return None
+    if not isinstance(answer, dict):
+        return None
+    hit = {str(e.get("repo") or "").lower() for e in answer.get("repositories") or [] if isinstance(e, dict) and e.get("affected") is True}
+    if hit != {str(own or "").lower()}:
+        return None
+    # The statement alone is checked: its parts are not opened.
+    probe = dict(answer, parts=[{"id": "P1", "repo": own}])
+    if check_family(probe, fam, own):
+        return None
+    return {"verdict": "whole", "reasons": [], "tries": 0, "candidates": candidates(answer),
+            "why": "only its own repository is affected, and the PRD is within the limits"}
 
 
 def after_split(proposal, result, why, lost="", rate_limited=""):
@@ -417,7 +739,7 @@ def may_write_whole(split):
     split being opened or open, whose parts carry the work. Pure."""
     if not isinstance(split, dict):
         return True
-    return not split.get("parts") and split.get("decided") != "opening"
+    return not has_parts(split) and split.get("decided") != "opening"
 
 
 def propose(ask, body, lim=None):
@@ -495,11 +817,18 @@ def part_title(parent_title, part):
     return f"{t[:1].upper()}{t[1:]} ({part.get('id')} of {plain(parent_title, 60)})"[:120]
 
 
-def part_body(parent_body, proposal, pid, parent_ref):
+def part_body(parent_body, proposal, pid, parent_ref, private=(), home=""):
     """The part's complete PRD: written by code from the sealed parent's
-    PRD, the model's words escaped. Pure."""
+    PRD, the model's words escaped. PRIVATE, the family's private
+    repositories (#1369 C4): in a public part's body, every other part in
+    one of them is "a private repository", never its name nor what it
+    does. Pure."""
     parts = {str(p["id"]): p for p in proposal["parts"]}
     p = parts[pid]
+    hidden = {str(x).lower() for x in private or ()}
+    if part_repo(p, home).lower() in hidden:
+        hidden = set()  # a private part's body stays in private repositories
+    secret = {n for n, o in parts.items() if part_repo(o, home).lower() in hidden}
     contracts = {str(c["name"]): c for c in proposal.get("contracts") or []}
     lines = criteria(parent_body)
     problem = section(parent_body, "Problem").strip()
@@ -511,12 +840,14 @@ def part_body(parent_body, proposal, pid, parent_ref):
         scope.append(f"- Offers the contract `{plain(o, 120)}`: {plain(c.get('shape'))}; its test, `{path_text(c.get('test'))}`.")
     for u in p.get("uses") or []:
         c = contracts.get(str(u)) or {}
-        scope.append(f"- Uses the contract `{plain(u, 120)}` of {plain(c.get('owner'), 3)}: {plain(c.get('shape'))}; its test, `{path_text(c.get('test'))}`.")
+        owner = "a part in a private repository" if str(c.get("owner")) in secret else plain(c.get("owner"), 3)
+        scope.append(f"- Uses the contract `{plain(u, 120)}` of {owner}: {plain(c.get('shape'))}; its test, `{path_text(c.get('test'))}`.")
     if str(proposal.get("carrier")) == pid:
         scope.append(f"- Carries the test of the whole flow across the parts, `{path_text(proposal.get('flow_test'))}`: it merges last.")
     if p.get("why_large"):
         scope.append(f"- More than the usual criteria, because: {plain(p.get('why_large'))}")
-    others = [f"- Part {n} of {parent_ref}: {plain(o.get('slice'), 200)}" for n, o in sorted(parts.items(), key=lambda x: int(x[0][1:])) if n != pid]
+    others = [f"- Part {n} of {parent_ref}: " + ("in a private repository." if n in secret else plain(o.get('slice'), 200))
+              for n, o in sorted(parts.items(), key=lambda x: int(x[0][1:])) if n != pid]
     crit_lines = [lines[c] if lines[c].startswith("-") else f"- {lines[c]}" for c in p.get("criteria") or [] if c in lines]
     return (f"### Problem\n\n{problem}\n\nThis part, {pid} of {parent_ref}: {plain(p.get('slice'))}\n\n"
             f"### Scope\n\n" + "\n".join(scope) + "\n\n"
@@ -527,27 +858,160 @@ def part_body(parent_body, proposal, pid, parent_ref):
 
 # --- the record: the parent's board key and its table -------------------------
 
+class PublicTextRefused(ValueError):
+    """public_text's refusal: a public text names a private repository of
+    the family. Its own type, so that a caller tells it from any other
+    ValueError (a parse, an int()): review of #1700."""
+
+
+def public_text(text, family, what="a public text"):
+    """TEXT, refused (PublicTextRefused) when it names any private repository of
+    the FAMILY: the one door of every text a public repository receives
+    (#1369 C4). Fails closed on its `owner/name` (so a URL or a reference
+    to it too); its name alone only as code (between backticks) or as a
+    path, since a short name may be a common word (`core`, `docs`: review
+    of #1700). The refusal says WHAT was refused and why, never the name.
+    Pure."""
+    low = str(text or "").lower()
+    for f in family_repos(family):
+        if not f["private"]:
+            continue
+        full = f["repo"].lower()
+        name = re.escape(full.split("/", 1)[1])
+        token = rf"(?<![a-z0-9._-]){name}(?![a-z0-9_-]|\.[a-z0-9])"
+        how = ""
+        if full in low:
+            how = "by its owner and name"
+        elif any(re.search(rf"(?<![a-z0-9_-]){name}(?![a-z0-9_-])", span) for span in re.findall(r"`([^`\n]+)`", low)):
+            how = "as code"
+        elif re.search(rf"(?:(?<=/){name}(?![a-z0-9._-])|{token}(?=/[a-z0-9._-]))", low):
+            how = "as a path"
+        if how:
+            raise PublicTextRefused(f"{what} names a private repository of the family {how}: nothing opens")
+    return text
+
+
+PRIVATE = "a private repository"
+
+
+def public_split(split, private):
+    """What a public board holds of a split whose parts are all public
+    (#1369 C4, review of #1700): the PRIVATE repositories, affected by
+    none of its parts, dropped from its candidates and from its stored
+    proposal's repositories. Pure."""
+    hidden = {str(x).lower() for x in private or ()}
+    out = json.loads(json.dumps(split))
+    if "candidates" in out:
+        out["candidates"] = [c for c in out["candidates"] or [] if str((c or {}).get("repo")).lower() not in hidden]
+    prop = out.get("proposal")
+    if isinstance(prop, dict) and prop.get("repositories"):
+        prop["repositories"] = [e for e in prop["repositories"] if not (isinstance(e, dict) and str(e.get("repo")).lower() in hidden)]
+    return out
+
+
+def public_view(rec, home, private):
+    """What the public parent's board holds of a split whose other parts
+    are private (#1369 C4): `private: true` and its own repository's rows,
+    a blocker in a private repository said as such. With no row of its own,
+    `parts_elsewhere: true` (has_parts): that parts exist, never where nor
+    how many (review of #1700). Pure."""
+    hidden = {str(x).lower() for x in private or ()}
+    rows = []
+    for r in rec.get("parts") or []:
+        if r["repo"].lower() != home.lower():
+            continue
+        r = dict(r, depends_on=[d if (REF.match(d) and REF.match(d).group(1).lower() not in hidden) else PRIVATE for d in r.get("depends_on") or []])
+        rows.append(r)
+    mine = {r["key"] for r in rows}
+    out = {"decided": "split", "private": True, "parts": rows, "extra_parts": 0}
+    if not rows:
+        out["parts_elsewhere"] = True
+    if rec.get("carrier") in mine:
+        out.update(carrier=rec["carrier"], flow_test=rec.get("flow_test") or "")
+    return out
+
+
+# The record's marker: one definition, autonomy.py's, which the lane reads.
+_AUTONOMY = _load("autonomy_split", "autonomy.py")
+RECORD = _AUTONOMY.RECORD
+
+
+def record_body(origin, acceptor):
+    """The record issue's body (#1369 C4): in a private repository, the
+    whole split of ORIGIN, the public parent, which ACCEPTOR accepted; its
+    marker is what autonomy.py's delegated lane reads. Pure."""
+    who = re.sub(r"[^A-Za-z0-9-]", "", str(acceptor or ""))
+    return (f"<!-- dx-split-record origin={origin} acceptor={who} -->\n"
+            f"The record of {origin}'s split among the repositories of its family: its parts in private repositories are "
+            f"sub-issues of this issue, accepted with {origin}. Its board holds the table, the contracts and the repositories "
+            f"affected or not.\n\n{AI}\n")
+
+
 def ref_of(repo, number):
     return f"{repo}#{int(number)}"
 
 
+def record_title(ref):
+    """The record issue's title, by which a rerun finds it again and the
+    lane knows it: autonomy.py's, one definition. Pure."""
+    return _AUTONOMY.record_title(ref)
+
+
+def held(earlier, ref, found):
+    """What a rerun opens of a private split left half open (#1369 C4,
+    review of #1700): its public board (EARLIER) says only `opening` and
+    `private`, and its stored proposal is on its record's board. FOUND,
+    that board's `split` read from the record issue whose marker names REF
+    (None: no such record). Returns ("open", the record's split, whose
+    stored proposal opens again, the parts already open found, never
+    twice), ("done", the record) when every part opened and only the
+    public board's last write was lost, or ("none", why). Pure."""
+    if not (isinstance(earlier, dict) and earlier.get("private")):
+        return "none", "not a private split"
+    if not isinstance(found, dict):
+        return "none", f"no record of {ref}'s split was found"
+    if str(found.get("origin") or "").lower() != ref.lower():
+        return "none", f"the record found is not {ref}'s"
+    if found.get("decided") == "split" and found.get("parts"):
+        return "done", found
+    if found.get("decided") == "opening" and isinstance(found.get("proposal"), dict):
+        return "open", found
+    return "none", f"{ref}'s record holds no proposal to open"
+
+
 def record(proposal, opened, repo):
     """The board's `split` key once the parts are open. OPENED is
-    {part id: number}. Rows are keyed by the part (owner/repo#n), never by
-    the repository alone. Pure."""
+    {part id: number}, each in its part's own repository (`repo`, else
+    REPO, the parent's). Rows are keyed by the part (owner/repo#n), never
+    by the repository alone. Pure."""
     blocked = blockers_of(proposal)
-    keys = {pid: ref_of(repo, n) for pid, n in opened.items()}
+    repos = {str(p["id"]): part_repo(p, repo) for p in proposal["parts"]}
+    keys = {pid: ref_of(repos[pid], n) for pid, n in opened.items()}
     rows = []
     for pid in order(proposal):
         p = next(x for x in proposal["parts"] if str(x["id"]) == pid)
-        rows.append({"part": pid, "key": keys[pid], "repo": repo, "number": int(opened[pid]),
+        rows.append({"part": pid, "key": keys[pid], "repo": repos[pid], "number": int(opened[pid]),
                      "criteria": list(p.get("criteria") or []), "depends_on": [keys[d] for d in blocked[pid] if d in keys],
                      "state": "open", "cost": 0})
     contracts = [{"name": str(c["name"]), "shape": plain(c.get("shape")), "owner": keys.get(str(c.get("owner")), ""),
                   "test": path_text(c.get("test")), "version": 1} for c in proposal.get("contracts") or []]
-    return {"decided": "split", "proposal_sha256": sha(proposal), "contracts": contracts, "parts": rows,
-            "carrier": keys.get(str(proposal.get("carrier")), ""), "flow_test": path_text(proposal.get("flow_test")),
-            "extra_parts": 0}
+    rec = {"decided": "split", "proposal_sha256": sha(proposal), "contracts": contracts, "parts": rows,
+           "carrier": keys.get(str(proposal.get("carrier")), ""), "flow_test": path_text(proposal.get("flow_test")),
+           "extra_parts": 0}
+    if proposal.get("repositories"):
+        rec["candidates"] = candidates(proposal)
+    return rec
+
+
+def candidates(proposal):
+    """The family's statement (#1369): each repository affected, and by
+    what, or not, and why; the model's words escaped. Pure."""
+    out = []
+    for e in proposal.get("repositories") or []:
+        if isinstance(e, dict):
+            hit = e.get("affected") is True
+            out.append({"repo": plain(e.get("repo"), 140), "affected": hit, ("by" if hit else "why"): plain(e.get("by" if hit else "why"))})
+    return out
 
 
 HEAD = "| Part | Repository | Sub-issue | Criteria | Depends on | State | Cost |"
@@ -595,15 +1059,34 @@ def contracts_text(split):
     return "\n".join(rows)
 
 
+def candidates_text(split):
+    """The family's statement on the board (#1369): each repository, whether
+    the PRD affects it, and by what or why not. Pure."""
+    rows = [c for c in (split or {}).get("candidates") or [] if isinstance(c, dict)]
+    if not rows:
+        return ""
+    out = ["**The family's repositories** (a repository not affected gets no issue)", "",
+           "| Repository | Affected | By what, or why not |", "| --- | --- | --- |"]
+    for c in rows:
+        hit = c.get("affected") is True
+        out.append(f"| `{plain(c.get('repo'), 140)}` | {'yes' if hit else 'no'} | {plain(c.get('by' if hit else 'why'))} |")
+    return "\n".join(out)
+
+
 def board_section(split):
     """What the parent's board shows of its split (receipts.py board_text),
     rendered from the `split` key alone. Pure."""
     if not isinstance(split, dict) or not split.get("decided"):
         return ""
+    stated = candidates_text(split)
     if split.get("decided") == "whole":
         why = plain(split.get("why")) or "within the limits"
-        return f"**Split**: coded whole, in one pull request ({why})."
+        return f"**Split**: coded whole, in one pull request ({why})." + (f"\n\n{stated}" if stated else "")
     out = ["**Parts** (the parent opens no pull request of its own; each part has its own Spec, pull request, review and merge)", "", table(split)]
+    if split.get("private"):
+        out += ["", "The other parts are in a private repository, with the record of the split."]
+    if stated:
+        out += ["", stated]
     ct = contracts_text(split)
     if ct:
         out += ["", "**Contracts the parts share** (a part builds on them and does not change them)", "", ct]
@@ -844,16 +1327,38 @@ def sweep_pass(split, parent_body, io, lim=None, with_end=True, parent_ref="the 
     return split, waits, said
 
 
+def extra_home(split, repo):
+    """Where one more part of a split's record (REPO, a private
+    repository) opens (#1369 C4, review of #1700): the repository of its
+    first private part, else REPO itself, never a public part's, since its
+    PRD names the record. Pure."""
+    private = {str(r).lower() for r in (split or {}).get("private_repos") or []}
+    return next((r["repo"] for r in (split or {}).get("parts") or [] if str(r.get("repo")).lower() in private), repo)
+
+
 def finish_extra(split, io):
     """Open the part the board's `pending_extra` records (its title, body
     and criteria), linked under the parent, and add its row: the one a
     sweep or a `/split new` recorded before opening it. Rerun-safe: one
     already a sub-issue with its title, or a number already recorded, is
-    used, never opened twice. IO: create, link, and, optional, board(split)
-    and existing() -> {title: number}. Returns the new part's ref."""
+    used, never opened twice. IO: create, link, home (the repository
+    create opens it in, which its row names: review of #1700), and,
+    optional, board(split), existing() -> {title: number, or `owner/repo#n`
+    for a sub-issue of another repository than `board_repo`'s} and
+    board_repo (the repository a bare number of existing is in; HOME when
+    absent). A title found in another repository than HOME counts as not
+    found (review of #1700). Returns the new part's ref."""
     pend = split["pending_extra"]
+    home = io.get("home") or (split["parts"][0]["repo"] if split.get("parts") else "")
+    base = io.get("board_repo") or home
     have = io["existing"]() if io.get("existing") else {}
-    n, linked = (have[pend["title"]], True) if pend["title"] in have else (pend.get("number"), False)
+    found = found_in(have, pend["title"], home, base)
+    if found is not None:
+        n, linked = number_of(found), True
+        m = REF.match(str(found))
+        home = m.group(1) if m else base
+    else:
+        n, linked = pend.get("number"), False
     if not n:
         n = io["create"](pend["title"], pend["body"])
         pend["number"] = n
@@ -866,7 +1371,7 @@ def finish_extra(split, io):
             io["link"](n)
     elif not linked:
         io["link"](n)
-    repo = split["parts"][0]["repo"] if split.get("parts") else ""
+    repo = home
     split["parts"].append({"part": f"P{len(split['parts']) + 1}", "key": ref_of(repo, n), "repo": repo, "number": n,
                            "criteria": pend["criteria"], "depends_on": [], "state": "open", "cost": 0})
     if pend.get("carrier"):
@@ -875,9 +1380,13 @@ def finish_extra(split, io):
     return ref_of(repo, n)
 
 
-def _pass_io(repo, number, start_with, workflow_ref, flow_test):
+def _pass_io(repo, number, start_with, workflow_ref, flow_test, origin=None, part_home=""):
     """sweep_pass's IO on GitHub: every read of a part in the row's own
-    repository, through depends.py's reader."""
+    repository, through depends.py's reader. For a split's record (#1369
+    C4), ORIGIN (owner/repo, number) is the public parent, closed with it,
+    and one more part opens in PART_HOME, a sub-issue of the record;
+    otherwise in REPO, the parent's. Its row names the repository it opens
+    in (`home`, review of #1700)."""
     rd = reader(repo)
     busy_ids = {}
 
@@ -895,11 +1404,24 @@ def _pass_io(repo, number, start_with, workflow_ref, flow_test):
         gh(*_load("autopilot_split", "autopilot.py").sweep_dispatch(prepo, n, workflow_ref))
         return True
     gio = _gh_io(repo, number)
+    done = f"Every criterion of this issue holds on `main`, and the whole flow's test passed across its parts.\n\n{AI}"
+
+    def close():
+        # The public origin first, the record last (review of #1700): the
+        # sweep lists open records alone, so a record still open is work
+        # left. An origin a pass already closed is not closed (nor
+        # commented) again.
+        if origin and gh("issue", "view", str(origin[1]), "--repo", origin[0], "--json", "state", "--jq", ".state").strip() != "CLOSED":
+            gh("issue", "close", str(origin[1]), "--repo", origin[0], "--reason", "completed", "--comment", done)
+        gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment", done)
+    create, link, home = gio["create"], gio["link"], repo
+    if origin and part_home:
+        home = part_home
+        create = lambda t, b: gio["create_in"](part_home, t, b)  # noqa: E731
+        link = lambda n: gio["link_in"](part_home, n, (repo, number))  # noqa: E731
     return {"read": read_part(rd), "busy": busy, "cost": lambda prepo, n: board_get(prepo, n).get("cost_usd") or 0, "start": start,
-            "validate": _validate(rd, flow_test),
-            "close": lambda: gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment",
-                                f"Every criterion of this issue holds on `main`, and the whole flow's test passed across its parts.\n\n{AI}"),
-            "create": gio["create"], "link": gio["link"], "existing": gio["existing"], "board": gio["board"]}
+            "validate": _validate(rd, flow_test), "close": close,
+            "create": create, "link": link, "home": home, "board_repo": repo, "existing": gio["existing"], "board": gio["board"]}
 
 
 def objection(split, part, name, why):
@@ -1017,16 +1539,67 @@ def read_part(rd):
     return read
 
 
-def to_open(earlier, proposal):
+def to_open(earlier, proposal, family=None):
     """The proposal a run opens: the one a run that failed half way stored
     on the board (EARLIER, the board's `split`), never a new one, whose
-    parts would open beside the ones already open; else PROPOSAL. Pure."""
+    parts would open beside the ones already open; else PROPOSAL. A public
+    board stores it without the FAMILY's private repositories (public_split),
+    none of them affected: each comes back as one, unaffected, so the
+    family's check holds again. Pure."""
     if isinstance(earlier, dict) and earlier.get("decided") == "opening" and isinstance(earlier.get("proposal"), dict):
-        return earlier["proposal"]
+        got = json.loads(json.dumps(earlier["proposal"]))
+        if got.get("repositories"):
+            named = {str(e.get("repo")).lower() for e in got["repositories"] if isinstance(e, dict)}
+            got["repositories"] += [{"repo": f["repo"], "affected": False, "why": PRIVATE + ", not affected"}
+                                    for f in family_repos(family) if f["private"] and f["repo"].lower() not in named]
+        return got
     return proposal
 
 
-def open_parts(io, repo, number, parent, proposal, earlier=None):
+def acceptance_wait(prepo, n, acceptor):
+    """The part's board's one question (#1369 C3): its repository's
+    deciders add `accepted`, the parent's acceptor not being one. Pure."""
+    url = f"https://github.com/{prepo}/issues/{int(n)}"
+    return {"role": f"whoever decides in {prepo}",
+            "what": f"Add `accepted` to {url}: its parent was accepted by {plain('@' + str(acceptor or 'someone'), 60)}, who does not decide in {prepo}."}
+
+
+def number_of(found):
+    """A sub-issue `existing` found: its number in the parent's repository,
+    or the number of its `owner/repo#n`. Pure."""
+    m = REF.match(str(found))
+    return int(m.group(2)) if m else int(found)
+
+
+def found_in(have, title, prepo, home):
+    """The sub-issue titled TITLE in PREPO among what `existing` found
+    (HAVE: {title: an entry, or a list of entries in different
+    repositories, add_found}), else None: two sub-issues with the same
+    title in different repositories are never taken for one another
+    (review of #1700). Pure."""
+    got = (have or {}).get(title)
+    for f in got if isinstance(got, list) else ([] if got is None else [got]):
+        if same_repo(f, prepo, home):
+            return f
+    return None
+
+
+def add_found(have, title, found):
+    """HAVE with FOUND under TITLE, beside one of the same title already
+    there (a list), never over it. Returns HAVE."""
+    got = have.get(title)
+    have[title] = found if got is None else [*(got if isinstance(got, list) else [got]), found]
+    return have
+
+
+def same_repo(found, prepo, home):
+    """Whether a sub-issue `existing` found (a number: the parent's
+    repository; else its `owner/repo#n`) is in PREPO. Pure."""
+    m = REF.match(str(found))
+    return (m.group(1) if m else home).lower() == prepo.lower()
+
+
+def open_parts(io, repo, number, parent, proposal, earlier=None, family=None, record_repo="", acceptor=""):
     """Open the parts: the proposal and its contracts on the parent's board
     first (C1), then one sub-issue per part, linked, its order as "blocked
     by", then the table. IO stands in for GitHub: board(split),
@@ -1035,38 +1608,135 @@ def open_parts(io, repo, number, parent, proposal, earlier=None):
     blocked(number) -> {numbers it is blocked by now}.
     EARLIER, the board's `split`: a half-opened one's stored proposal is
     opened again (to_open). Returns the record."""
-    proposal = to_open(earlier, proposal)
+    proposal = to_open(earlier, proposal, family)
     ref = ref_of(repo, number)
+    fam = family_repos(family)
+    private = {f["repo"].lower() for f in fam if f["private"]}
+    repos = {str(p["id"]): part_repo(p, repo) for p in proposal["parts"]}
+    # #1369 C4: a public parent with a part in a private repository keeps
+    # the whole record in a private one, and every public text is checked
+    # before anything opens.
+    hidden = bool(private) and repo.lower() not in private and any(r.lower() in private for r in repos.values())
+    # A public parent's board, whatever its parts (review of #1700): never
+    # a private repository's name, nor its reason for being unaffected.
+    shown = (lambda s: s) if not private or repo.lower() in private else (lambda s: public_split(s, private))
     pending = {"decided": "opening", "proposal_sha256": sha(proposal), "proposal": proposal,
                "contracts": record(proposal, {str(p["id"]): 0 for p in proposal["parts"]}, repo)["contracts"]}
-    # The contracts first: no part exists before what they share is written.
-    io["board"](pending)
+    if proposal.get("repositories"):
+        pending["candidates"] = candidates(proposal)
+    if hidden and (not record_repo or "record_issue" not in io):
+        raise RuntimeError("a part is in a private repository and no private repository holds the record: nothing opens")
+    if private:
+        # Every text a public repository receives passes public_text before
+        # anything opens, whether or not a part is private: the parent's
+        # board when it is public, and every part in a public repository
+        # (a private parent's part there would carry its name: refused).
+        draft = record(proposal, {pid: 0 for pid in repos}, repo)
+        if hidden:
+            public_text(json.dumps(public_view(draft, repo, private)), fam, "the parent's board")
+        elif repo.lower() not in private:
+            public_text(json.dumps(shown(pending)), fam, "the parent's board")
+            public_text(json.dumps(shown(draft)), fam, "the parent's board")
+        for pid, prepo in repos.items():
+            if prepo.lower() not in private:
+                p = next(x for x in proposal["parts"] if str(x["id"]) == pid)
+                public_text(part_title(parent.get("title"), p), fam, f"{pid}'s title")
+                public_text(part_body(parent["body"], proposal, pid, ref, private, repo), fam, f"{pid}'s text")
+    under = None
+    if hidden:
+        under = io["record_issue"](record_title(ref), record_body(ref, acceptor))
+        io["record_board"](dict(pending, origin=ref))
+        io["board"]({"decided": "opening", "private": True})
+    else:
+        # The contracts first: no part exists before what they share is written.
+        io["board"](shown(pending))
     opened = {}
     # A run that failed half way left some open and linked: the same stored
     # proposal gives the same titles, so they are found, never opened twice.
     have = io["existing"]() if "existing" in io else {}
+    if hidden and "record_existing" in io:
+        for t, f in io["record_existing"]().items():
+            for x in f if isinstance(f, list) else [f]:
+                add_found(have, t, x)
     for pid in order(proposal):
         p = next(x for x in proposal["parts"] if str(x["id"]) == pid)
         title = part_title(parent.get("title"), p)
-        if title in have:
-            opened[pid] = have[title]
+        prepo = repos[pid]
+        f = found_in(have, title, prepo, repo)
+        if f is not None:
+            opened[pid] = number_of(f)
             continue
-        opened[pid] = io["create"](title, part_body(parent["body"], proposal, pid, ref))
-        io["link"](opened[pid])
+        body = part_body(parent["body"], proposal, pid, ref, private, repo)
+        if prepo.lower() == repo.lower():
+            opened[pid] = io["create"](title, body)
+            io["link"](opened[pid])
+        elif hidden and prepo.lower() in private:
+            # A private part: a sub-issue of the record issue, never of the
+            # public parent.
+            opened[pid] = io["create_in"](prepo, title, body)
+            io["link_in"](prepo, opened[pid], under)
+        else:
+            # #1369: a part in another repository of the family, a native
+            # sub-issue of the parent all the same.
+            opened[pid] = io["create_in"](prepo, title, body)
+            io["link_in"](prepo, opened[pid])
     rec = record(proposal, opened, repo)
+    if "accepts" in io:
+        # #1369 C3: the parent's acceptance covers a part where its
+        # acceptor decides; elsewhere that repository's deciders are asked
+        # once. A read that fails is not a yes.
+        for row in rec["parts"]:
+            if row["repo"].lower() == repo.lower():
+                continue
+            try:
+                # With the part's number, as the lane reads it
+                # (delegated_accepts): deciders.py decides from its files.
+                ok = io["accepts"](row["repo"], row["number"])
+            except Exception:  # noqa: BLE001 - unread is no
+                ok = None
+            if ok is not True:
+                io["ask_accept"](row["repo"], row["number"])
+                row["acceptance"] = "asked"
     for pid, deps in blockers_of(proposal).items():
         # A rerun finds the links a failed run already made and adds only
         # the missing ones: GitHub may refuse a link made twice.
-        made = io["blocked"](opened[pid]) if "blocked" in io and deps else set()
+        if not deps:
+            continue
+        if all(repos[x].lower() == repo.lower() for x in [pid, *deps]):
+            made = io["blocked"](opened[pid]) if "blocked" in io else set()
+            for d in deps:
+                if opened[d] not in made:
+                    io["block"](opened[pid], opened[d])
+            continue
+        # Across repositories: "blocked by" names the blocker's owner/repo#n.
+        made = {m.lower() for m in io["blocked_in"](repos[pid], opened[pid])} if "blocked_in" in io else set()
         for d in deps:
-            if opened[d] not in made:
-                io["block"](opened[pid], opened[d])
+            by = ref_of(repos[d], opened[d])
+            if by.lower() not in made:
+                io["block_in"](repos[pid], opened[pid], by)
     # The owners in the contracts are now the parts' own refs.
-    io["board"](rec)
+    if hidden:
+        # The private parts' repositories, where one more part of the
+        # record opens (extra_home): the record holds the public ones too.
+        io["record_board"](dict(rec, origin=ref, private_repos=sorted({r for r in repos.values() if r.lower() in private})))
+        io["board"](public_view(rec, repo, private))
+    else:
+        io["board"](shown(rec))
     return rec
 
 
-def _gh_io(repo, number):
+def bot_opened(issue):
+    """Whether the organisation's bot (DX_BOT_LOGIN, else org.BOT) opened
+    ISSUE, its author as `gh` gives it (`app/<slug>`, `<slug>[bot]` or
+    `<slug>`); no author (a deleted account) is not. Pure but for the
+    environment."""
+    auto = _load("autonomy_split", "autonomy.py")
+    who = auto.login(((issue or {}).get("author") or {}).get("login"))
+    bot = auto.login(os.environ.get("DX_BOT_LOGIN") or auto.org.BOT)
+    return bool(who) and bool(bot) and who.removeprefix("app/") == bot.removeprefix("app/")
+
+
+def _gh_io(repo, number, record_repo=""):
     def create(title, body):
         _load("engine_post_split", "engine-post.py").refuse("issue", body)
         url = gh("issue", "create", "--repo", repo, "--title", title, "--body-file", "-", input_text=body).strip()
@@ -1078,17 +1748,104 @@ def _gh_io(repo, number):
         cid = gh("api", f"repos/{repo}/issues/{n}", "--jq", ".id").strip()
         gh("api", "-X", "POST", f"repos/{repo}/issues/{number}/sub_issues", "-F", f"sub_issue_id={cid}")
 
+    def create_in(prepo, title, body):
+        # #1369: a part in another repository of the family, with the
+        # parent's Type (a part takes it).
+        _load("engine_post_split", "engine-post.py").refuse("issue", body)
+        url = gh("issue", "create", "--repo", prepo, "--title", title, "--body-file", "-", input_text=body).strip()
+        n = int(url.rsplit("/", 1)[-1])
+        gh("api", "-X", "PATCH", f"repos/{prepo}/issues/{n}", "-f", f"type={os.environ.get('ISSUE_TYPE') or 'Feature'}")
+        return n
+
+    def link_in(prepo, n, under=None):
+        cid = gh("api", f"repos/{prepo}/issues/{n}", "--jq", ".id").strip()
+        hrepo, hn = under or (repo, number)
+        gh("api", "-X", "POST", f"repos/{hrepo}/issues/{hn}/sub_issues", "-F", f"sub_issue_id={cid}")
+
+    rec_at = {}
+
+    def find_record(title):
+        # #1369 C4: the record of this split, by its title and its marker,
+        # opened by the organisation's bot (review of #1700): anyone who
+        # writes in the record's home could open one first.
+        found = json.loads(gh("issue", "list", "--repo", record_repo or "", "--state", "open", "--search", f"in:title {title}",
+                              "--json", "number,title,body,author", "--limit", "20") or "[]")
+        mine = ref_of(repo, number).lower()
+        return next((int(i["number"]) for i in found if i.get("title") == title and bot_opened(i)
+                     and (RECORD.search(str(i.get("body") or "")) or [None, ""])[1].lower() == mine), 0)
+
+    def record_split():
+        # A private split left half open (held): its record's board.
+        n = find_record(record_title(ref_of(repo, number)))
+        if not n:
+            return None
+        rec_at["at"] = (record_repo, n)
+        return board_get(record_repo, n).get("split")
+
+    def record_issue(title, body):
+        # #1369 C4: found again by its title on a rerun, never opened twice.
+        home = record_repo or ""
+        n = find_record(title)
+        if not n:
+            _load("engine_post_split", "engine-post.py").refuse("issue", body)
+            n = int(gh("issue", "create", "--repo", home, "--title", title, "--body-file", "-", input_text=body).strip().rsplit("/", 1)[-1])
+        rec_at["at"] = (home, n)
+        return home, n
+
+    def record_existing():
+        if "at" not in rec_at:
+            return {}
+        hrepo, hn = rec_at["at"]
+        subs = json.loads(gh("api", f"repos/{hrepo}/issues/{hn}/sub_issues?per_page=100") or "[]")
+        dep = _load("depends_split", "depends.py")
+        out = {}
+        for s in subs:
+            if isinstance(s, dict) and s.get("title"):
+                add_found(out, s["title"], ref_of(dep.repo_of(s, hrepo), s["number"]))
+        return out
+
     def existing():
         subs = json.loads(gh("api", f"repos/{repo}/issues/{number}/sub_issues?per_page=100") or "[]")
-        return {s["title"]: int(s["number"]) for s in subs if isinstance(s, dict) and s.get("title")}
+        dep = _load("depends_split", "depends.py")
+        out = {}
+        for s in subs:
+            if isinstance(s, dict) and s.get("title"):
+                where = dep.repo_of(s, repo)
+                add_found(out, s["title"], int(s["number"]) if where.lower() == repo.lower() else ref_of(where, s["number"]))
+        return out
 
     def blocked(n):
         return {int(d["ref"].rsplit("#", 1)[-1]) for d in rd.relation(repo, n)
                 if d.get("ref") and d["ref"].lower().startswith(f"{repo.lower()}#")}
 
+    def acceptor():
+        got = json.loads(gh("api", f"repos/{repo}/issues/{number}/events?per_page=100", "--paginate", "--slurp") or "[]")
+        events = [e for page in got for e in (page or []) if isinstance(e, dict)]
+        last = [e for e in events if e.get("event") == "labeled" and (e.get("label") or {}).get("name") == "accepted"]
+        return ((last[-1].get("actor") or {}).get("login") or "") if last else ""
+
+    who = {}
+
+    def accepts(prepo, n):
+        if "login" not in who:
+            who["login"] = acceptor()
+        if not who["login"]:
+            return None
+        return _load("autonomy_split", "autonomy.py").may_accept_live(prepo, who["login"], n)
+
+    def ask_accept(prepo, n):
+        gh("issue", "edit", str(n), "--repo", prepo, "--add-label", "awaiting-acceptance")
+        board_set(prepo, n, waits=acceptance_wait(prepo, n, who.get("login")))
+
     rd = reader(repo)
     return {"board": lambda split: board_set(repo, number, split=split), "create": create, "link": link, "existing": existing,
-            "block": lambda n, by: rd.link(repo, n, ref_of(repo, by)), "blocked": blocked}
+            "acceptor": acceptor, "accepts": accepts, "ask_accept": ask_accept, "record_issue": record_issue, "record_existing": record_existing,
+            "record_split": record_split,
+            "record_board": lambda split: board_set(*rec_at["at"], split=split),
+            "block": lambda n, by: rd.link(repo, n, ref_of(repo, by)), "blocked": blocked,
+            "create_in": create_in, "link_in": link_in,
+            "block_in": lambda prepo, n, by: rd.link(prepo, n, by),
+            "blocked_in": lambda prepo, n: {d["ref"] for d in rd.relation(prepo, n) if d.get("ref")}}
 
 
 def check_runs(rd, repo, sha_):
@@ -1162,15 +1919,67 @@ def main(argv):
     cmd = argv[0] if argv else ""
     if cmd == "needs":
         board = json.loads(os.environ.get("BOARD") or "{}")
-        decide, why = needs(body, os.environ.get("ISSUE_TYPE", ""), os.environ.get("PARENT", ""), board, load_limits())
+        decide, why = needs(body, os.environ.get("ISSUE_TYPE", ""), os.environ.get("PARENT", ""), board, load_limits(), load_family())
         print(json.dumps({"decide": decide, "why": why}))
         return 0
     if cmd == "prompt":
         reasons = json.load(open(os.environ["REASONS"], encoding="utf-8")) if os.environ.get("REASONS") and os.path.exists(os.environ["REASONS"]) else []
-        print(prompt(body, reasons, load_limits()))
+        print(prompt(body, reasons, load_limits(), load_family(), repo))
         return 0
     if cmd == "schema":
         print(json.dumps(SCHEMA, separators=(",", ":")))
+        return 0
+    if cmd == "family-view":
+        # #1369: the `split` job's FAMILY, through a job output, whose
+        # value the public log prints: private names aliased (model_view).
+        doc = load_family_doc()
+        print(json.dumps(dict(model_view(doc, repo), sha=family_sha(doc))))
+        return 0
+    if cmd == "repos":
+        # #1369: the repositories the `parts` job's token is scoped to, by
+        # name, comma separated: the proposal given (its aliases mapped
+        # back), else the one stored on the board.
+        doc = load_family_doc()
+        given = os.environ.get("PROPOSAL") or ""
+        proposal = unalias(json.load(open(given, encoding="utf-8")), doc, repo) if given and os.path.isfile(given) else None
+        if proposal is None:
+            try:
+                earlier = board_get(repo, number).get("split")
+            except RuntimeError as exc:
+                print(f"{exc}", file=sys.stderr)
+                return 2
+            found = None
+            if reopening(earlier) and os.environ.get("RECORD_TOKEN"):
+                # Review of #1700: the record's parts name the repositories
+                # the reopen writes in, read with a token that only reads
+                # the record's home; a read that fails opens nothing.
+                saved = os.environ.get("GH_TOKEN")
+                os.environ["GH_TOKEN"] = os.environ["RECORD_TOKEN"]
+                try:
+                    found = _gh_io(repo, number, record_home(doc, repo.split("/", 1)[0]))["record_split"]()
+                except (RuntimeError, ValueError) as exc:
+                    print(f"the record could not be read: {exc}", file=sys.stderr)
+                    return 2
+                finally:
+                    if saved is None:
+                        os.environ.pop("GH_TOKEN", None)
+                    else:
+                        os.environ["GH_TOKEN"] = saved
+            proposal = reopen_scope(earlier, doc, found) or to_open(earlier, None, doc.get("members"))
+        print(",".join(write_repos(proposal if isinstance(proposal, dict) else {}, doc, repo)))
+        return 0
+    if cmd == "record-home":
+        # Review of #1700: the record's home, by name, when the board is a
+        # private split left half open (its record is read before the
+        # `parts` token is minted); nothing otherwise.
+        doc = load_family_doc()
+        try:
+            earlier = board_get(repo, number).get("split")
+        except RuntimeError as exc:
+            print(f"{exc}", file=sys.stderr)
+            return 2
+        if reopening(earlier):
+            print(record_home(doc, repo.split("/", 1)[0]).split("/", 1)[1])
         return 0
     if cmd == "check":
         out = os.environ.get("OUT") or ""
@@ -1180,7 +1989,7 @@ def main(argv):
             print(json.dumps({"verdict": "lost", "reasons": [f"the model's step ended {os.environ.get('MODEL')} with no answer"],
                               "tries": int(os.environ.get("TRIES") or 0)}))
             return 0
-        got = verdict(out, list(criteria(body)), int(os.environ.get("TRIES") or 0), load_limits())
+        got = verdict(out, list(criteria(body)), int(os.environ.get("TRIES") or 0), load_limits(), load_family(), repo)
         if got["verdict"] == "open":
             got["proposal"] = json.loads(os.environ["OUT"])
         print(json.dumps(got))
@@ -1200,24 +2009,87 @@ def main(argv):
         if not may_write_whole(earlier):
             print(f"{repo}#{number}'s split is {earlier.get('decided') or 'open'}: `whole` is not written over it.", file=sys.stderr)
             return 3
-        board_set(repo, number, split={"decided": "whole", "why": os.environ.get("WHY") or "", "tries": int(os.environ.get("TRIES") or 0)})
+        whole = {"decided": "whole", "why": os.environ.get("WHY") or "", "tries": int(os.environ.get("TRIES") or 0)}
+        try:
+            stated = json.loads(os.environ.get("CANDIDATES") or "[]")
+        except ValueError:
+            stated = []
+        if isinstance(stated, list) and stated:
+            # #1369: the family's statement, escaped again (candidates),
+            # the model's aliases mapped back (model_view).
+            whole["candidates"] = candidates({"repositories": unalias(stated, load_family_doc(), repo)})
+        fam = load_family()
+        if repo.lower() not in {f["repo"].lower() for f in fam if f["private"]}:
+            # #1369 C4: a public board never names a private repository.
+            hidden = {f["repo"].lower() for f in fam if f["private"]}
+            whole["candidates"] = [c for c in whole.get("candidates") or [] if str(c.get("repo")).lower() not in hidden]
+            try:
+                public_text(json.dumps(whole), fam)
+            except PublicTextRefused:
+                whole["why"] = "a repository of its family is private: the reasons stay with it"
+                whole.pop("candidates", None)
+        board_set(repo, number, split=whole)
         return 0
     if cmd == "open":
         # PROPOSAL may be absent: a half-opened split (`split=reopen`)
         # opens the proposal stored on its board, and asks no model.
+        given = os.environ.get("PROPOSAL") or ""
+        doc = load_family_doc()
+        seen = os.environ.get("FAMILY_SHA") or ""
+        if given and not seen and across(unalias(json.load(open(given, encoding="utf-8")), doc, repo), repo):
+            # Review of #1700: a split across the family with no view or no
+            # hash of the family the model saw fails closed; one within
+            # this repository goes on as before.
+            print("The family the parts were proposed against has no view or no hash to compare: nothing opens, "
+                  "and its next start proposes again.", file=sys.stderr)
+            return 2
+        if given and seen and seen != family_sha(doc):
+            # #1369: the family changed between the model's job and this
+            # one: its aliases could name other repositories.
+            print("The family changed since the parts were proposed: nothing opens, and its next start proposes again.", file=sys.stderr)
+            return 2
         try:
             earlier = board_get(repo, number).get("split")
         except RuntimeError as exc:
             print(f"The parts could not all be opened: {exc}", file=sys.stderr)
             return 2
-        given = os.environ.get("PROPOSAL") or ""
-        proposal = to_open(earlier, json.load(open(given, encoding="utf-8")) if given and os.path.isfile(given) else None)
-        if not isinstance(proposal, dict) or check(proposal, list(criteria(body)), load_limits()):
+        mine = unalias(json.load(open(given, encoding="utf-8")), doc, repo) if given and os.path.isfile(given) else None
+        home = record_home(doc, repo.split("/", 1)[0])
+        io = _gh_io(repo, number, home)
+        if isinstance(earlier, dict) and earlier.get("private") and not given:
+            # Review of #1700: a private split left half open reopens from
+            # the proposal its record stores, in a private repository.
+            try:
+                what, got = held(earlier, ref_of(repo, number), io["record_split"]())
+            except RuntimeError as exc:
+                print(f"The parts could not all be opened: {exc}", file=sys.stderr)
+                return 2
+            if what == "none":
+                print(f"{repo}#{number}'s split is recorded in a private repository, and nothing opens: {got}.", file=sys.stderr)
+                return 2
+            if what == "done":
+                private = {f["repo"].lower() for f in load_family() if f["private"]}
+                board_set(repo, number, split=public_view(got, repo, private))
+                print(json.dumps(got))
+                return 0
+            earlier = got
+        proposal = to_open(earlier, mine, load_family())
+        if not isinstance(proposal, dict) or check(proposal, list(criteria(body)), load_limits(), load_family(), repo):
             print("The proposal does not hold: nothing opens.", file=sys.stderr)
             return 1
         try:
             parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-            rec = open_parts(_gh_io(repo, number), repo, number, parent, proposal, earlier)
+            # The parent's acceptor, for a record's hidden state: ACCEPTOR,
+            # else its last `accepted` read from its events.
+            rec = open_parts(io, repo, number, parent, proposal, earlier, doc.get("members"),
+                             home, os.environ.get("ACCEPTOR") or io["acceptor"]())
+        except PublicTextRefused as exc:
+            # #1369 C4: a public text that names a private repository. Its
+            # refusal (which text, and why, never the name) is what the
+            # parent's board then says (review of #1700): exit 3.
+            print(f"Nothing opens: {exc}", file=sys.stderr)
+            print(json.dumps({"refused": str(exc)}))
+            return 3
         except RuntimeError as exc:
             # Half way: the next start proposes again and finds what opened.
             print(f"The parts could not all be opened: {exc}", file=sys.stderr)
@@ -1234,12 +2106,20 @@ def main(argv):
             return 1
         board = board_get(repo, number)
         split = board.get("split") or {}
-        if not split.get("parts"):
+        if split.get("private"):
+            print(f"{repo}#{number}'s parts are ordered from its record, in a private repository.")
+            return 0
+        if not has_parts(split):
             print(f"{repo}#{number} has no parts.")
             return 0
         split["parent_cost"] = float(board.get("cost_usd") or 0)
-        parent = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "title,body"))
-        io = _pass_io(repo, number, os.environ.get("START_WITH", "none"), os.environ.get("WORKFLOW_REF", ""), split.get("flow_test") or "")
+        # A split's record (#1369 C4) orders the parts of its origin, whose
+        # PRD it validates.
+        origin = REF.match(str(split.get("origin") or ""))
+        prepo, pnum = (origin.group(1), origin.group(2)) if origin else (repo, number)
+        parent = json.loads(gh("issue", "view", str(pnum), "--repo", prepo, "--json", "title,body"))
+        io = _pass_io(repo, number, os.environ.get("START_WITH", "none"), os.environ.get("WORKFLOW_REF", ""), split.get("flow_test") or "",
+                      (prepo, pnum) if origin else None, extra_home(split, repo) if origin else "")
         split, waits, said = sweep_pass(split, parent["body"], io, load_limits(), with_end=cmd == "end", parent_ref=ref_of(repo, number))
         changes = {"split": split}
         if waits:
@@ -1357,8 +2237,70 @@ def self_test():
     capped = dict(rec, parent_cost=200)
     ok("sweep pass: nothing starts at the cost cap, the board asks", (sweep_pass(capped, body, fake, with_end=False)[0]["parts"][0]["state"],
                                                                       bool(sweep_pass(capped, body, fake, with_end=False)[1])), ("open", True))
+    # #1369: a family of repositories.
+    fam = [{"repo": "o/lib", "private": False}, {"repo": "o/app", "private": False}, {"repo": "o/vault", "private": True}]
+    ok("family: one repository is no family", family_repos(fam[:1]), [])
+    ok("family: visibility unknown is private", family_repos([{"repo": "o/a"}, {"repo": "o/b", "private": False}])[0]["private"], True)
+    ok("needs: a family splits a small PRD", needs(sample_prd(3), "Feature", family=fam)[0], "family")
+    fp = {"repositories": [{"repo": "o/lib", "affected": True, "by": "x"}, {"repo": "o/app", "affected": True, "by": "y"},
+                           {"repo": "o/vault", "affected": False, "why": "z"}],
+          "parts": [dict(sample_proposal(3)["parts"][0], repo="o/lib"), dict(sample_proposal(3)["parts"][1], repo="o/app")],
+          "contracts": sample_proposal(3)["contracts"], "carrier": "P2", "flow_test": "tests/f.py"}
+    ok("check: a family's proposal", check(fp, ["C1", "C2", "C3"], family=fam, own="o/app"), [])
+    ok("check: a part outside the family's affected is refused", bool(check(dict(fp, parts=[dict(fp["parts"][0], repo="o/vault"), fp["parts"][1]]),
+                                                                            ["C1", "C2", "C3"], family=fam, own="o/app")), True)
+    ok("check: with no family, a part elsewhere is refused", bool(check(fp, ["C1", "C2", "C3"], own="o/app")), True)
+    ok("record: each row in its own repository", [r["repo"] for r in record(fp, {"P1": 1, "P2": 2}, "o/app")["parts"]], ["o/lib", "o/app"])
+    ok("public text: a private name refused", _raises(lambda: public_text("in o/vault", fam)), True)
+    ok("public text: a public name passes", public_text("in o/lib", fam), "in o/lib")
+    shown = public_split({"candidates": [{"repo": "o/vault"}, {"repo": "o/lib"}],
+                          "proposal": {"repositories": [{"repo": "O/Vault"}, {"repo": "o/lib"}]}}, {"o/vault"})
+    ok("public split: a private repository dropped", ([c["repo"] for c in shown["candidates"]], [e["repo"] for e in shown["proposal"]["repositories"]]), (["o/lib"], ["o/lib"]))
+    back = to_open({"decided": "opening", "proposal": shown["proposal"]}, None, [{"repo": "o/vault"}, {"repo": "o/lib", "private": False}])
+    ok("to open: the private repository back, unaffected", [(e["repo"], e.get("affected")) for e in back["repositories"]], [("o/lib", None), ("o/vault", False)])
+    doc = {"members": [{"repo": "o/app", "private": False, "section": "app"}, {"repo": "o/vault", "private": True, "section": "keys"},
+                       {"repo": "o/lib", "private": False, "section": "lib"}], "tickets": ""}
+    view = model_view(doc, "o/app")
+    ok("model view: from a public repository, a private one aliased, no section",
+       ([m["repo"] for m in view["members"]], "keys" in json.dumps(view), "vault" in json.dumps(view)),
+       (["o/app", "o/a-private-repository-1", "o/lib"], False, False))
+    ok("model view: from a private one, as it is", [m["repo"] for m in model_view(doc, "o/vault")["members"]], ["o/app", "o/vault", "o/lib"])
+    told = {"parts": [{"id": "P1", "repo": "o/a-private-repository-1"}, {"id": "P2", "repo": "o/app"}],
+            "repositories": [{"repo": "o/a-private-repository-1", "affected": True}, {"repo": "o/app", "affected": True}]}
+    back = unalias(told, doc, "o/app")
+    ok("unalias: the aliases back", ([p["repo"] for p in back["parts"]], [e["repo"] for e in back["repositories"]]),
+       (["o/vault", "o/app"], ["o/vault", "o/app"]))
+    ok("unalias: candidates too", [c["repo"] for c in unalias([{"repo": "o/a-private-repository-1"}], doc, "o/app")], ["o/vault"])
+    ided = {"members": [dict(m, id=i) for i, m in enumerate(doc["members"], 1)]}
+    ok("across: a part in another repository", across({"parts": [{"repo": "o/lib"}, {"repo": "o/r"}]}, "o/r"), True)
+    ok("across: every part here, named or not", across({"parts": [{"repo": "O/R"}, {}]}, "o/r"), False)
+    ok("family sha: changes with the order", family_sha(ided) != family_sha({"members": ided["members"][::-1]}), True)
+    ok("family sha: changes with a repository", family_sha(ided) != family_sha({"members": [*ided["members"][:-1], dict(ided["members"][-1], id=99)]}), True)
+    ok("family sha: from the ids, never the names", family_sha(ided) == family_sha({"members": [dict(m, repo=f"x/n{i}") for i, m in enumerate(ided["members"])]}), True)
+    ok("write repos: the parts' and the record's home", write_repos(back, doc, "o/app"), [".families", "vault"])
+    ok("write repos: one repository alone, none", write_repos({"parts": [{"id": "P1"}]}, doc, "o/app"), [])
+    ok("reopen scope: a private split half open, the family and the record's home",
+       write_repos(reopen_scope({"decided": "opening", "private": True}, doc), doc, "o/app"), [".families", "lib", "vault"])
+    ok("reopen scope: none for a public board", reopen_scope({"decided": "opening", "proposal": {}}, doc), None)
+    ok("reopen scope: the record's parts alone, when it names them",
+       write_repos(reopen_scope({"decided": "opening", "private": True}, doc,
+                                {"proposal": {"parts": [{"id": "P1", "repo": "o/vault"}, {"id": "P2", "repo": "o/app"}]}}), doc, "o/app"),
+       [".families", "vault"])
+    ok("part of: a part's body names its parent", part_of(part_body(body, sample_proposal(), "P2", "o/r#1")), "o/r#1")
+    ok("part of: a PRD of its own, none", part_of(body), "")
+    ok("needs: a part in a family, never split again", needs(part_body(body, sample_proposal(), "P2", "o/r#1"), "Feature", family=fam)[0], "skip")
+    ok("held: the record's stored proposal", held({"decided": "opening", "private": True}, "o/r#1",
+                                                 {"decided": "opening", "origin": "o/r#1", "proposal": {}})[0], "open")
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0
+
+
+def _raises(fn):
+    try:
+        fn()
+    except ValueError:
+        return True
+    return False
 
 
 if __name__ == "__main__":

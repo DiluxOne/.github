@@ -394,11 +394,18 @@ if [ "${1:-}" = "--test" ]; then
   sub_issue() {
     jq -n --arg r "$repo" --arg who "${1:-User}" --arg assoc "${2:-MEMBER}" --arg state "${3:-OPEN}" --arg reason "${4:-}" '{number: 12, state: "OPEN", repository: {nameWithOwner: $r}, author: {login: "someone"}, authorAssociation: $assoc, body: "Carry it out here.", lastEditedAt: null, labels: {nodes: []}, issueType: {name: "Task"}, timelineItems: {nodes: [{__typename: "ParentIssueAddedEvent", createdAt: "2026-10-16T10:00:00Z"}]}, parent: {number: 189, state: $state, stateReason: (if $reason == "" then null else $reason end), repository: {nameWithOwner: "DiluxOne/.github"}, labels: {nodes: [{name: "accepted"}]}, timelineItems: {nodes: [{__typename: "LabeledEvent", label: {name: "accepted"}, actor: {__typename: $who, login: "soydiloreto"}}]}}}'
   }
-  sub_issue | answer | T="chore(x): carry it out" case_ "passes: a member's sub-issue of a person's accepted issue (#189)" 0 || fail=1
-  sub_issue Bot | answer | T="chore(x): carry it out" case_ "fails: a sub-issue whose parent a bot accepted" 1 || fail=1
-  sub_issue User CONTRIBUTOR | answer | T="chore(x): carry it out" case_ "fails: a sub-issue from outside the organisation" 1 || fail=1
-  sub_issue User MEMBER CLOSED COMPLETED | answer | T="chore(x): carry it out" case_ "passes: a sub-issue whose parent was closed as completed (#572)" 0 || fail=1
-  sub_issue User MEMBER CLOSED NOT_PLANNED | answer | T="chore(x): carry it out" case_ "fails: a sub-issue whose parent was closed as not planned (#572)" 1 || fail=1
+  # The sub-issue is in another repository than its parent's, so whether the
+  # parent's acceptor decides here is read too (deciders.py, #1369 C3): its
+  # fixture stands in for GitHub.
+  decides=$(mktemp); echo '{"roles": {"soydiloreto": "admin"}, "codeowners": null, "files": []}' > "$decides"
+  refuses=$(mktemp); echo '{"roles": {"soydiloreto": "read"}, "codeowners": null, "files": []}' > "$refuses"
+  sub_issue | answer | DECIDERS_FIXTURE=$decides T="chore(x): carry it out" case_ "passes: a member's sub-issue of a person's accepted issue (#189)" 0 || fail=1
+  sub_issue Bot | answer | DECIDERS_FIXTURE=$decides T="chore(x): carry it out" case_ "fails: a sub-issue whose parent a bot accepted" 1 || fail=1
+  sub_issue User CONTRIBUTOR | answer | DECIDERS_FIXTURE=$decides T="chore(x): carry it out" case_ "fails: a sub-issue from outside the organisation" 1 || fail=1
+  sub_issue User MEMBER CLOSED COMPLETED | answer | DECIDERS_FIXTURE=$decides T="chore(x): carry it out" case_ "passes: a sub-issue whose parent was closed as completed (#572)" 0 || fail=1
+  sub_issue User MEMBER CLOSED NOT_PLANNED | answer | DECIDERS_FIXTURE=$decides T="chore(x): carry it out" case_ "fails: a sub-issue whose parent was closed as not planned (#572)" 1 || fail=1
+  sub_issue | answer | DECIDERS_FIXTURE=$refuses T="chore(x): carry it out" case_ "fails: a sub-issue whose parent's acceptor does not decide here (#1369)" 1 || fail=1
+  rm -f "$decides" "$refuses"
   # The fixtures above are built by hand: the live query must read what
   # delegated_accepts() reads of the parent, stateReason included (#572).
   if printf '%s' "$QUERY" | grep -A1 'parent {' | grep -qw stateReason; then
