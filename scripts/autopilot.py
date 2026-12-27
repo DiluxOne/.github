@@ -16471,6 +16471,56 @@ def failed_checks_of(repo, pr):
     return checks_failed(pipeline_jobs(repo, run), issue_comments(repo, pr), head)
 
 
+# #1461 C6: the events of a run on the default branch that stand for it
+# when its head's run has not finished: never a pull request's, whose head
+# branch may be named like the default one.
+MAIN_EVENTS = ("push", "schedule", "workflow_dispatch", "merge_group")
+
+
+def main_jobs_with_fallback(head_jobs, last_jobs):
+    """#1461 C6: the jobs at the head of the default branch, where a job
+    (by workflow and job name) whose latest attempt there has not completed
+    (or was cancelled or skipped) is stood in for by the same job of that
+    workflow's last completed run on the default branch (`last_jobs`).
+    A job not at the head at all gets none: nothing is invented. Pure."""
+    def key(j):
+        return (j.get("workflow_name"), j.get("name"))
+    done = {key(j) for j in head_jobs or [] if j.get("status") == "completed" and j.get("conclusion") not in ("skipped", "cancelled", None)}
+    there = {key(j) for j in head_jobs or []}
+    return list(head_jobs or []) + [j for j in last_jobs or [] if key(j) in there and key(j) not in done]
+
+
+def main_runs_with_fallback(head_runs, last_runs):
+    """#1461 C6: the newest run of each workflow at the head of the default
+    branch, where one that has not completed is stood in for by that
+    workflow's last completed run on the default branch (`last_runs`): one
+    of the repository's own (its head repository is the run's) from a push,
+    a schedule, a dispatch or the merge queue, never a pull request's; with
+    no run at the head at all, those last completed runs. Pure."""
+    trusted = latest_runs([r for r in last_runs or [] if r.get("status") == "completed" and r.get("event") in MAIN_EVENTS
+                           and (r.get("head_repository") or {}).get("full_name")
+                           and (r.get("head_repository") or {}).get("full_name") == (r.get("repository") or {}).get("full_name")])
+    by = {r.get("workflow_id") or r.get("name"): r for r in trusted}
+    head = latest_runs(head_runs)
+    if not head:
+        return trusted
+    return [r if r.get("status") == "completed" else by.get(r.get("workflow_id") or r.get("name"), r) for r in head]
+
+
+def last_completed_runs(repo, default):
+    """#1461 C6: the default branch's last completed runs (one page, the
+    newest 100), as main_runs_with_fallback filters them. Raises when they
+    could not be read."""
+    got = json.loads(gh("api", f"repos/{repo}/actions/runs?branch={urllib.parse.quote(default, safe='')}&status=completed&per_page=100") or "{}")
+    return got.get("workflow_runs") or [] if isinstance(got, dict) else []
+
+
+def main_run_jobs(repo, run):
+    """Every job of RUN, each with its workflow's name. Raises when unread."""
+    pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+    return [dict(j, workflow_name=j.get("workflow_name") or run.get("name")) for page in pages for j in page.get("jobs") or []]
+
+
 def default_head_jobs(repo, workflows=None):
     """(the default branch, its head's SHA, every job of every run at that
     head, each with its workflow's name), as main-red reads them (#1068 C5);
@@ -16484,8 +16534,16 @@ def default_head_jobs(repo, workflows=None):
     for r in runs:
         if workflows is not None and r.get("name") not in workflows:
             continue
-        pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
-        jobs += [dict(j, workflow_name=j.get("workflow_name") or r.get("name")) for page in pages for j in page.get("jobs") or []]
+        jobs += main_run_jobs(repo, r)
+    # #1461 C6: a workflow whose run at the head has not finished: its last
+    # completed run on the default branch stands in, job by job.
+    head = [r for r in latest_runs(runs) if workflows is None or r.get("name") in workflows]
+    if any(r.get("status") not in (None, "completed") for r in head):
+        last = []
+        for r in main_runs_with_fallback(head, last_completed_runs(repo, default)):
+            if r.get("head_sha") != sha and r.get("status") == "completed":
+                last += main_run_jobs(repo, r)
+        jobs = main_jobs_with_fallback(jobs, last)
     return default, sha, jobs
 
 
@@ -16791,6 +16849,13 @@ def main_head_compare(repo, line, key=None):
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
     runs = latest_runs(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs"))
+    # #1461 C6: runs not finished at the head (or none there yet) give way
+    # to the default branch's last completed ones, never a refusal; the
+    # commit compared with is then theirs.
+    if not runs or any(r.get("status") != "completed" for r in runs):
+        runs = main_runs_with_fallback(runs, last_completed_runs(repo, default))
+        older = [r.get("head_sha") for r in runs if r.get("head_sha") and r.get("head_sha") != sha]
+        sha = older[0] if older else sha
     logs = []
     for r in runs:
         if r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):

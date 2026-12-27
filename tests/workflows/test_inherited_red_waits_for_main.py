@@ -302,3 +302,74 @@ def test_c5_a_failure_main_passes_is_the_pull_requests_and_handled_as_today():
     assert "prepr_comment(prepr_verdict" in held and "if engine or repeated:" in held
     # And main_red with a check main passes leaves it the pull request's.
     assert ap.main_red([JOB], [dict(JOB, id=40, conclusion="success")]) == []
+
+
+def fallback_fns(ap):
+    jobs = getattr(ap, "main_jobs_with_fallback", None)
+    runs = getattr(ap, "main_runs_with_fallback", None)
+    assert callable(jobs) and callable(runs), "main's unfinished runs do not give way to its last completed ones (main_jobs_with_fallback)"
+    return jobs, runs
+
+
+def test_c6_an_unfinished_job_at_mains_head_gives_way_to_its_last_completed_run():
+    ap = autopilot()
+    jobs, _ = fallback_fns(ap)
+    running = dict(JOB, id=50, status="in_progress", conclusion=None)
+    last = dict(JOB, id=21)
+    merged = jobs([running], [last])
+    # The pull request's red check fails on main's last completed run: inherited.
+    assert ap.main_red([dict(JOB, id=99)], merged) == [last]
+    # A job that finished at the head keeps the head's result.
+    done = dict(JOB, id=51, conclusion="success")
+    assert ap.main_red([dict(JOB, id=99)], jobs([done], [last])) == []
+    # Nothing at the head and nothing completed: no fallback invented.
+    assert ap.main_red([dict(JOB, id=99)], jobs([running], [])) == []
+
+
+def test_c6_the_failed_prepr_is_compared_with_the_last_completed_run_instead_of_refusing(monkeypatch):
+    ap = autopilot()
+    _, runs = fallback_fns(ap)
+    head = [{"id": 70, "name": "CI", "workflow_id": 1, "status": "in_progress", "conclusion": None, "head_sha": MAIN}]
+    last = [{"id": 60, "name": "CI", "workflow_id": 1, "status": "completed", "conclusion": "failure", "head_sha": OLD,
+             "event": "push", "head_repository": {"full_name": "o/r"}, "repository": {"full_name": "o/r"}, "created_at": "2026-12-20T10:00:00Z"}]
+    merged = runs(head, last)
+    assert merged == last
+    # Today it refused: runs still going at the head.
+    assert ap.main_head_verdict(LINE, head, [])[0] == "unknown"
+    assert ap.main_head_verdict(LINE, merged, [(JOB, LINE + "\n", "")])[0] == "red"
+    # A fork's run on a branch named like the default one never stands in.
+    fork = [dict(last[0], head_repository={"full_name": "mallory/r"})]
+    assert runs(head, fork) == head
+    assert runs(head, [dict(last[0], event="pull_request")]) == head
+
+    # main_head_compare reads that fallback and says which commit it compared with.
+    def gh(*args):
+        path = args[1]
+        if path == "repos/o/r":
+            return json.dumps({"default_branch": "main"})
+        if path == "repos/o/r/commits/main":
+            return json.dumps({"sha": MAIN})
+        if f"head_sha={MAIN}" in path:
+            return json.dumps({"total_count": 1, "workflow_runs": head})
+        if "branch=main" in path and "status=completed" in path:
+            return json.dumps({"total_count": 1, "workflow_runs": last})
+        if path.startswith("repos/o/r/actions/runs/60/jobs"):
+            return json.dumps([{"jobs": [JOB]}])
+        raise AssertionError(args)
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "job_log", lambda repo, job_id: (LINE + "\n", ""))
+    verdict, got, sha = ap.main_head_compare("o/r", LINE)
+    assert verdict == "red" and got == [JOB] and sha == OLD
+
+    # And default_head_jobs, which main-red and main-red-green read.
+    def gh_jobs(*args):
+        path = args[1]
+        if path.startswith("repos/o/r/actions/runs/70/jobs"):
+            return json.dumps([{"jobs": [dict(JOB, id=71, status="in_progress", conclusion=None)]}])
+        return gh(*args)
+
+    monkeypatch.setattr(ap, "gh", gh_jobs)
+    default, sha, jobs = ap.default_head_jobs("o/r")
+    assert default == "main" and sha == MAIN
+    assert ap.main_red([dict(JOB, id=99)], jobs) == [JOB]
