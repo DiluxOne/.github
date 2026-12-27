@@ -211,3 +211,32 @@ def test_c2_the_sweep_marks_the_head_it_decided_again(monkeypatch):
     n, head, kw = redone[0]
     assert (n, head) == (9, SHA)
     assert (kw.get("done") or {}).get("check_wait_rerun_head") == SHA
+
+
+# C3: a check that failed, was skipped or never ran: refused as today, with
+# today's reason; pending mixed with any of them too.
+
+TF_TAIL = ": each criterion's test must fail at the base and pass at the head"
+
+
+def test_c3_a_failed_skipped_or_missing_check_is_refused_as_today():
+    green_tf = {ap.TEST_FIRST_CHECK: "success"}
+    assert decide({PIPELINE: "failure", **green_tf}) == (False, f"C1: `{PIPELINE}` concluded failure at {SHA} (G6)")
+    assert decide({PIPELINE: "skipped", **green_tf}) == (False, f"C1: `{PIPELINE}` concluded skipped at {SHA} (G6)")
+    assert decide(dict(green_tf)) == (False, f"C1: `{PIPELINE}` did not run at {SHA} (G6)")
+    assert decide({PIPELINE: "success", ap.TEST_FIRST_CHECK: "failure"}) == (
+        False, f"{ap.EVIDENCE_MISSING}`{ap.TEST_FIRST_CHECK}` concluded failure at {SHA}{TF_TAIL}")
+    assert decide({PIPELINE: "success"}) == (False, f"{ap.EVIDENCE_MISSING}`{ap.TEST_FIRST_CHECK}` did not run at {SHA}{TF_TAIL}")
+
+
+def test_c3_pending_mixed_with_a_failure_is_refused_as_today():
+    assert decide({PIPELINE: "pending", ap.TEST_FIRST_CHECK: "failure"}) == (False, f"C1: `{PIPELINE}` is pending at {SHA} (G6)")
+    assert decide({PIPELINE: "failure", ap.TEST_FIRST_CHECK: "pending"}) == (False, f"C1: `{PIPELINE}` concluded failure at {SHA} (G6)")
+
+
+def test_c3_auto_merge_still_sends_a_failed_check_on_as_today(tmp_path):
+    why = f"C1: `{PIPELINE}` concluded failure at {SHA} (G6)"
+    ran = decide_step(tmp_path, why)
+    assert not [c for c in ran.of("merge-method.py") if c[0] == "wait"]
+    assert [c for c in ran.of("autopilot.py") if c[0] == "refusal-fix"]
+    assert [c for c in ran.of("merge-method.py") if c[0] == "person"]
