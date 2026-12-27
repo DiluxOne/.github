@@ -163,3 +163,54 @@ def test_c2_the_same_alerts_after_its_round_start_no_second_round_and_wait_on_a_
     assert got["role"] == WAITING.MAINTAINER and "py/unused-import" in got["what"] and "next sweep" not in got["what"], got
     # At a later head it no longer holds: the next sweep's again.
     assert WAITING.blocker(pr_item("h3"))[1] != WAITING.MAINTAINER
+
+
+def sweep_node(red=("CodeQL", SCAN)):
+    nodes = [{"__typename": "CheckRun", "name": "build", "status": "COMPLETED", "conclusion": "SUCCESS"},
+             {"__typename": "CheckRun", "name": red[0], "status": "COMPLETED", "conclusion": "FAILURE"}]
+    return {"number": 9, "isDraft": False, "headRefOid": "h1", "baseRefName": "main", "isCrossRepository": False,
+            "labels": {"nodes": [{"name": "autopilot"}, {"name": "review:full"}]},
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
+                "pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}]}}
+
+
+def test_c3_a_review_asked_for_at_the_head_runs_although_code_scanning_is_red(monkeypatch):
+    ran, reads = [], []
+
+    def gh(*args):
+        path = next((a for a in args if isinstance(a, str) and a.startswith("repos/")), "")
+        reads.append(path)
+        if "/commits/h1/check-runs" in path:
+            runs = check_runs()
+            runs[0]["name"] = "build"
+            return json.dumps([{"total_count": len(runs), "check_runs": runs}])
+        raise AssertionError(f"unexpected call {args}")
+
+    def rereview_run(repo, node, board, latest_ref):
+        ran.append(board.get("rereview"))
+        done = board.get("rereview_ran") == board.get("rereview")
+        board["rereview_ran"] = board.get("rereview")
+        return not done
+
+    board = {"rereview": "h1:description"}
+    node = sweep_node()
+    monkeypatch.setattr(AP, "gh", gh)
+    monkeypatch.setattr(AP, "open_pr_nodes", lambda owner, name: [node])
+    monkeypatch.setattr(AP, "rollup_rest", lambda *a, **k: "")
+    monkeypatch.setattr(AP, "board_state", lambda repo, n, item="issue": (board, True))
+    monkeypatch.setattr(AP, "rereview_run", rereview_run)
+    for later in ("kept_rereview", "empty_range_rereview", "decision_rerun", "decision_redo"):
+        monkeypatch.setattr(AP, later, lambda *a, **k: (_ for _ in ()).throw(AssertionError("a decision runs while a check is red")))
+    assert AP.sweep_decision_rerun(REPO, "v1") == []
+    assert ran == ["h1:description"], "the review asked for at the head did not run while only code scanning is red"
+    # Once per ask: the next sweep runs nothing again.
+    assert AP.sweep_decision_rerun(REPO, "v1") == []
+    assert ran == ["h1:description", "h1:description"] and board["rereview_ran"] == "h1:description"
+    # A red check of GitHub Actions still holds it, as before.
+    ran.clear()
+    monkeypatch.setattr(AP, "open_pr_nodes", lambda owner, name: [sweep_node(("build", "github-actions"))])
+    assert AP.sweep_decision_rerun(REPO, "v1") == [] and ran == []
+    # A check named `CodeQL` of another App is not code scanning.
+    monkeypatch.setattr(AP, "gh", lambda *a: json.dumps([{"total_count": 1, "check_runs": [dict(check_runs(codeql_app="someone")[2])]}]))
+    monkeypatch.setattr(AP, "open_pr_nodes", lambda owner, name: [sweep_node()])
+    assert AP.sweep_decision_rerun(REPO, "v1") == [] and ran == []

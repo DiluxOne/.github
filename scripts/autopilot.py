@@ -3255,6 +3255,40 @@ def decision_redo(repo, pr, head, latest_ref=None, whole=False, done=None, ran=N
     return status, detail
 
 
+def red_run_names(rollup):
+    """#1745: the names of the head's check runs that ended red, when they
+    are all that is not green (every status green, every run completed,
+    every check read); None otherwise. Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict) or (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return None
+    names = []
+    for c in contexts.get("nodes") or []:
+        if not isinstance(c, dict):
+            return None
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            if str(c.get("state") or "").upper() != "SUCCESS":
+                return None
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            return None
+        elif str(c.get("conclusion") or "").upper() not in GREEN_RUN:
+            names.append(str(c.get("name") or ""))
+    return names or None
+
+
+def scan_only_red(repo, head, names, read=None):
+    """#1745: whether every check of NAMES (the red ones at HEAD) is code
+    scanning's (code_scanning: its newest check run of that name is of
+    SCAN_APP), from one read of the head's check runs. Raises when they
+    cannot be read."""
+    latest = {}
+    for c in all_pages(read or gh, f"repos/{repo}/commits/{head}/check-runs?filter=latest&per_page=100", "check_runs"):
+        name = str((c or {}).get("name") or "")
+        if name and (name not in latest or int(c.get("id") or 0) > int(latest[name].get("id") or 0)):
+            latest[name] = c
+    return bool(names) and all(n in latest and code_scanning((latest[n].get("app") or {}).get("slug")) for n in names)
+
+
 def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
@@ -3288,6 +3322,24 @@ def sweep_decision_rerun(repo, latest_ref):
         if not checks_done_green(rollup, but_decision=True):
             # Named, never passed over in silence (#1282).
             print(f"#{n}: nothing: checks not green: {', '.join(not_green(rollup)) or 'its checks could not be read'}")
+            # #1745 C3: only checks of code scanning red: the review asked
+            # for at its head still runs, once per ask; no decision does.
+            reds = red_run_names(rollup)
+            try:
+                only_scan = bool(reds) and scan_only_red(repo, head, reds, gh)
+            except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                print(f"::warning::#{n}: the apps of its red checks could not be read ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+                continue
+            if not only_scan:
+                continue
+            try:
+                st, intact = board_state(repo, n, "pr")
+                if intact and rereview_run(repo, node, st, latest_ref):
+                    print(f"#{n}: only code scanning is red: the review asked for at its head runs.")
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+                print(f"::warning::#{n}: the review asked for at its head could not be run ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
             continue
         try:
             st, intact = board_state(repo, n, "pr")
