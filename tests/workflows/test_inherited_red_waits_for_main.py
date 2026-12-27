@@ -71,6 +71,9 @@ def test_c1_an_inherited_red_prepr_at_the_end_waits_for_main_and_no_person_is_as
     assert re.search(r"inherited = end_inherited\(repo, number, pr, held_back, prepr_verdict, tail", src)
     assert "if held_back and not inherited:" in src
     assert re.search(r'if inherited:\n\s+# #1461 C1.*\n(?:\s+#.*\n)*\s+v = "stopped"', src)
+    # Nor the conflict's stop, nor a lost round's, which add `needs-human`.
+    assert 'conflict_left and not stopped and not asked and not engine and not repeated and not inherited:' in src
+    assert 'v in ("continue", "stopped")) and not stopped and not asked and not inherited:' in src
 
 
 def test_c1_nothing_is_compared_when_the_round_did_not_fail_its_check():
@@ -215,6 +218,9 @@ def test_c3_the_sweep_merges_main_in_with_no_persons_step(monkeypatch):
     assert apply("o/r", 9)[0] == "" and written == [] and not any(c[:3] == ("api", "-X", "PUT") for c in calls)
     # A stop on main's failure keeps main-red-retry, and an edited board is never acted on.
     calls, written = resume(ap, monkeypatch, dict(board, main_red_stop=True), green)
+    assert apply("o/r", 9)[0] == "" and written == []
+    # Its head moved since: it no longer waits on main.
+    calls, written = resume(ap, monkeypatch, dict(board, main_red_head="h8"), green)
     assert apply("o/r", 9)[0] == "" and written == []
     monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), False))
     assert apply("o/r", 9)[0] == "" and written == []

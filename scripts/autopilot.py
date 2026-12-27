@@ -17119,9 +17119,10 @@ def main_red_green_apply(repo, pr):
     """#1461 C3: the sweep's resume of an open autopilot pull request of
     the bot's that waits on main's failure (`main_red`, not `main_red_stop`,
     which main-red-retry keeps): its board read first (one edited by hand
-    is never acted on), main's last completed jobs (default_head_jobs), and
-    on `update` main_red_green_sha written on its board before the default
-    branch is merged in (main_red_bring). No label, no mention. Returns
+    is never acted on), only at the head it waited at (`main_red_head`),
+    main's last completed jobs (default_head_jobs), and on `update`
+    main_red_green_sha written on its board before the default branch is
+    merged in (main_red_bring). No label, no mention. Returns
     (what, why); raises when it could not be read."""
     info = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "headRefOid,author,state") or "{}")
     if (info.get("author") or {}).get("login") not in BOT_LOGINS or info.get("state", "OPEN") != "OPEN":
@@ -17131,6 +17132,8 @@ def main_red_green_apply(repo, pr):
         return "", "its board was edited by hand"
     if not str(board.get("main_red") or "").startswith("https://github.com/") or board.get("main_red_stop") is True:
         return "", "it does not wait on main's failure, or it is a stop main-red-retry takes"
+    if board.get("main_red_head") != info.get("headRefOid"):
+        return "", "its head moved since it waited on main's failure"
     names = board.get("main_red_checks") if isinstance(board.get("main_red_checks"), list) else []
     if not names:
         return "", "its board names no inherited check"
@@ -21683,7 +21686,7 @@ def main(argv):
                     if kind == "pr":
                         record_stop(repo, where, "other", info["headRefOid"])
                     gh(kind, "edit", where, "--repo", repo, "--add-label", "needs-human")
-        elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
+        elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated and not inherited:
             # #1292 C2: the engine's own stop, naming the files and hunks.
             default = os.environ.get("DEFAULT") or "main"
             left = conflicts_left(os.environ.get("CONFLICTS_FILE", ""), info["headRefOid"], default)
