@@ -79,6 +79,9 @@ def test_an_agent_skipped_for_another_reason_keeps_todays_way(tmp_path, monkeypa
 
 def test_c3_a_second_attempt_that_never_starts_stops_naming_the_network(tmp_path, monkeypatch):
     w = world(tmp_path, monkeypatch, 2)
+    # #1439 C3: once its infrastructure retries are spent; before, it waits
+    # for the runner pool (tests/workflows/test_autopilot_capacity.py).
+    w.ap.set_board("o/r", 7, infra_retries=3)
     w.end()
     assert w.labelled("needs-human"), w.calls
     assert any("--add-label" in a and a[a.index("--add-label") + 1] == "needs-human" for a in w.calls)

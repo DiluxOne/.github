@@ -155,3 +155,60 @@ def test_c2_the_sweep_reads_the_queue_and_keeps_the_wait():
     sweep = SWEEP.read_text(encoding="utf-8")
     assert "autopilot.py queued-jobs" in sweep and "POOL_QUEUED" in sweep
     assert '.step == "wait"' in sweep
+
+
+def stub_engine(mod, monkeypatch, board):
+    """gh and the boards of the end, stood in: what it asked GitHub for, and
+    what it wrote on the boards."""
+    calls, writes = [], []
+    monkeypatch.setattr(mod, "gh", lambda *a, **k: calls.append(a) or "")
+    monkeypatch.setattr(mod, "set_board", lambda *a, **k: writes.append(k))
+    monkeypatch.setattr(mod, "board_state", lambda *a, **k: (dict(board), True))
+    monkeypatch.setattr(mod, "refresh_board", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "record_stop", lambda *a, **k: None)
+    monkeypatch.setenv("GITHUB_RUN_ID", "77")
+    monkeypatch.delenv("GITHUB_OUTPUT", raising=False)
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    return calls, writes
+
+
+# C3: free rounds spent on infrastructure failures: once the runner pool is
+# idle again, the work is retried with no `needs-human`.
+def test_c3_infrastructure_failures_are_retried_once_the_pool_is_idle(monkeypatch):
+    mod = load()
+    need(mod, "infra_class", "infra_retry_step", "INFRA_RETRIES")
+    assert mod.INFRA_RETRIES == 3
+    assert mod.infra_class("2026-12-20T10:00:00Z The runner has received a shutdown signal.") == "runner lost"
+    assert mod.infra_class("The job running on runner r has exceeded the maximum execution time of 30 minutes.") == "time limit"
+    assert mod.infra_class("##[error]The action 'Claude works' has timed out after 120 minutes.") == "step timeout"
+    assert mod.infra_class("gh: HTTP 502: Bad Gateway (https://api.github.com/graphql)") == "GitHub 5xx"
+    assert mod.infra_class("FAILED tests/test_x.py::test_y - AssertionError") == ""
+    waiting = {"infra_retry": {"run": "77", "at": "2026-12-21T10:00:00Z", "why": "runner lost"}, "infra_retries": 1}
+    # Idle (0 queued) and an hourly sweep later: retried.
+    assert mod.infra_retry_step(waiting, 0, NOW)[0] == "retry"
+    # The pool still has jobs queued: it waits.
+    assert mod.infra_retry_step(waiting, 3, NOW)[0] == ""
+    # Not before the next hourly sweep.
+    assert mod.infra_retry_step(dict(waiting, infra_retry=dict(waiting["infra_retry"], at="2026-12-21T11:50:00Z")), 0, NOW)[0] == ""
+    # A queue that cannot be read is not busy: retried, and it says so.
+    what, why = mod.infra_retry_step(waiting, None, NOW)
+    assert what == "retry" and "could not be read" in why
+    # Three retries spent: the fourth failure is a person's.
+    assert mod.infra_retry_step(dict(waiting, infra_retries=3), 0, NOW)[0] == "stop"
+    assert mod.infra_retry_step({}, 0, NOW)[0] == ""
+    # The end of a run the infrastructure failed past its two re-runs: no
+    # `needs-human` while retries are left; `infra_retry` on the issue's
+    # board for the sweep.
+    calls, writes = stub_engine(mod, monkeypatch, {"infra_retries": 1})
+    mod.infra_end("o/a", 9, ("pr", 5), "stop", "3", "The runner has received a shutdown signal.", "https://github.com/o/a/actions/runs/77")
+    assert not any("needs-human" in a for a in calls)
+    assert any(isinstance(w.get("infra_retry"), dict) and w["infra_retry"]["run"] == "77" for w in writes)
+    # With three retries spent, the stop goes to a person as before.
+    calls, writes = stub_engine(mod, monkeypatch, {"infra_retries": 3})
+    mod.infra_end("o/a", 9, ("pr", 5), "stop", "3", "The runner has received a shutdown signal.", "https://github.com/o/a/actions/runs/77")
+    assert any("needs-human" in a for a in calls)
+
+
+def test_c3_the_sweep_retries_by_time():
+    sweep = SWEEP.read_text(encoding="utf-8")
+    assert "autopilot.py sweep infra-retry" in sweep

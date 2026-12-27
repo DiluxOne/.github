@@ -2426,6 +2426,77 @@ def infra_plan(run_attempt, matched):
     return "rerun" if attempt <= 2 else "stop"
 
 
+# #1439 C3: an infrastructure failure past the run's own re-runs (infra_plan's
+# `stop`, network_plan's) is retried by time, not handed to a person: the
+# issue's board keeps `infra_retry` ({run, at, why}) and `infra_retries`
+# (the retries spent, across the pull request's runs; absent, 0), and the
+# hourly sweep starts it again once the runner pool is idle (no job queued)
+# and an hour has passed, INFRA_RETRIES times at most; the next failure goes
+# to a person.
+INFRA_RETRIES = 3
+INFRA_RETRY_MINUTES = 60
+# A step cancelled by its own timeout-minutes, and GitHub's 502, 503, 504.
+STEP_TIMEOUT = re.compile(r"has timed out after \d+ minutes?|The action .* has timed out", re.I)
+GITHUB_5XX = re.compile(r"\bHTTP[ /]*(?:1\.[01] |2 )?(?:502|503|504)\b|\b(?:502|503|504) (?:Bad Gateway|Service Unavailable|Gateway Time-?out)\b", re.I)
+
+
+def infra_class(log):
+    """The kind of infrastructure failure a job's log shows (#1439 C3):
+    `runner lost` (INFRA: the runner shut down, lost or out of disk),
+    `time limit` (the job's maximum execution time, TIME_LIMIT), `step
+    timeout` (a step cancelled by its own timeout), `GitHub 5xx` (a 502,
+    503 or 504 from GitHub); "" when it shows none. Pure."""
+    log = str(log or "")
+    for kind, pattern in (("runner lost", INFRA), ("time limit", TIME_LIMIT), ("step timeout", STEP_TIMEOUT), ("GitHub 5xx", GITHUB_5XX)):
+        if pattern.search(log):
+            return kind
+    return ""
+
+
+def infra_retries_of(board):
+    """The infrastructure retries spent on the issue's board (#1439), 0
+    when absent or unreadable. Pure."""
+    n = (board or {}).get("infra_retries") if isinstance(board, dict) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def infra_retry_step(state, pool_queued, now=None):
+    """What the hourly sweep does with an issue whose run the
+    infrastructure failed past its free rounds (#1439 C3, `infra_retry` on
+    its board STATE): `retry` (its work starts again: `infra_retries` + 1)
+    once the runner pool is idle (POOL_QUEUED, queued_jobs' count, is 0;
+    None, unread, is not busy and says so) and INFRA_RETRY_MINUTES passed
+    since the failure (the next hourly sweep), while fewer than
+    INFRA_RETRIES were spent; `stop` (a person has it, `needs-human`) once
+    they were; "" while it waits. Returns (what, why). Pure."""
+    state = state if isinstance(state, dict) else {}
+    entry = state.get("infra_retry")
+    if not entry:
+        return "", "no work waits for an infrastructure retry"
+    spent = infra_retries_of(state)
+    if spent >= INFRA_RETRIES:
+        return "stop", f"the infrastructure failed it again after {spent} retries: a person has it"
+    if pool_queued is not None and pool_queued > 0:
+        return "", f"it waits for the runner pool to be idle ({pool_queued} jobs queued)"
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    at = str(entry.get("at") or "") if isinstance(entry, dict) else ""
+    try:
+        when = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        when = None  # a time that cannot be read waits for nothing: the retries are capped
+    if when is not None and now - when < datetime.timedelta(minutes=INFRA_RETRY_MINUTES):
+        return "", f"the infrastructure failed it at {at}: it is retried on the next hourly sweep"
+    note = f" ({POOL_UNREAD}: it counts as not busy)" if pool_queued is None else ""
+    return "retry", f"the runner pool is idle{note}: infrastructure retry {spent + 1} of {INFRA_RETRIES}"
+
+
+def infra_retry_comment(why, line, run_url, spent):
+    """What the pull request or issue says when the infrastructure failed
+    its run past its free rounds and it waits for a retry (#1439 C3). Pure."""
+    return (f"{why} {quoted_line(line)}\n\nIt is not the work's failure: nobody is asked. The hourly sweep starts it again once the runner pool "
+            f"is idle (infrastructure retry {spent + 1} of {INFRA_RETRIES}); after {INFRA_RETRIES}, a person has it. Run: {run_url}\n\n{AI_LINE}")
+
+
 # #1329: the lines of a job that GitHub's network kept from starting: git
 # could not reach github.com (the working tree's fetch, the central
 # scripts'), or the central scripts are missing because of it. Never a bad
@@ -6226,7 +6297,7 @@ def model_limit_step(board, now=None, head=""):
 CLOSES_NUMBER = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b")
 # The board's keys of the sweep's other passes (the core, the rate limit) and
 # of its own start: an issue that carries one is not a missed start.
-SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited", "capacity_wait")
+SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited", "capacity_wait", "infra_retry")
 # #1439: the keys of SWEEP_HELD_KEYS that are the start's own, never a wait
 # of another pass: `capacity_wait` is the sweep's own wait for a slot.
 SWEEP_OWN_KEYS = ("swept_start", "capacity_wait")
@@ -17011,6 +17082,18 @@ def sweep_model_limited(repo, now=None):
     return failed
 
 
+def infra_retry_left(repo, number):
+    """Whether issue NUMBER has an infrastructure retry left (#1439 C3): its
+    board read intact with fewer than INFRA_RETRIES spent. A board that
+    cannot be read, or was edited by hand, has none: a person has it."""
+    try:
+        board, intact = board_state(repo, number)
+    except RuntimeError as err:
+        print(f"::warning::#{number}'s board could not be read ({str(err)[:200]}): no infrastructure retry.")
+        return False
+    return bool(intact) and infra_retries_of(board) < INFRA_RETRIES
+
+
 def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
     `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
@@ -17031,6 +17114,19 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
                 f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked (#1062).")
         if number and run_id.isdigit():
             set_board(repo, number, infra_rerun=int(run_id))
+    elif number and infra_retry_left(repo, number):
+        # #1439 C3: past the run's own re-runs, retried by time while
+        # INFRA_RETRIES are left: `infra_retry` on the issue's board, the
+        # hourly sweep starts it once the runner pool is idle.
+        spent = infra_retries_of(board_state(repo, number)[0])
+        why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt})." if cause == "network"
+               else f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs.")
+        set_board(repo, number, infra_rerun=None,
+                  infra_retry={"run": run_id, "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                               "why": infra_class(line) or cause or "infrastructure"})
+        gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", infra_retry_comment(why, line, run_url, spent))
+        said = f"{why} {quoted_line(line)} It waits for the runner pool, and is retried by the hourly sweep (#1439)."
+        plan = "rerun"
     else:
         if cause == "network":
             why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt}, after one re-run). "
@@ -19617,6 +19713,32 @@ def main(argv):
                 gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
         if what in ("rerun", "clear"):
             set_board(repo, number, infra_rerun=None)
+        return 0
+    if argv[:2] == ["sweep", "infra-retry"]:
+        # #1439 C3: issue NUMBER's work the infrastructure failed past its
+        # free rounds (`infra_retry` on its board): once the runner pool is
+        # idle (POOL_QUEUED, the sweep's read) and an hour has passed, its
+        # work starts again (`autopilot:continue`, `infra_retries` + 1);
+        # after INFRA_RETRIES, a person has it.
+        st, intact = board_state(repo, number)
+        if not intact:
+            print(f"#{number}'s board was edited by hand: nothing retried.")
+            return 0
+        what, why = infra_retry_step(st, pool_queued_env())
+        print(f"#{number}: {why}")
+        if what == "retry":
+            set_board(repo, number, infra_retry=None, infra_retries=infra_retries_of(st) + 1)
+            subprocess.run(["gh", "label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+                            "--description", "On an issue: the autopilot continues its draft pull request, or starts it"], capture_output=True)
+            gh("issue", "edit", str(number), "--repo", repo, "--add-label", "autopilot:continue")
+        elif what == "stop":
+            entry = st.get("infra_retry") if isinstance(st.get("infra_retry"), dict) else {}
+            url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{entry.get('run') or ''}"
+            text = f"The infrastructure failed this work {INFRA_RETRIES + 1} times ({entry.get('why') or 'infrastructure'})."
+            gh("issue", "comment", str(number), "--repo", repo, "--body",
+               stop_body(text, f"::error::{text}", "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", url))
+            gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
+            set_board(repo, number, infra_retry=None)
         return 0
     if argv[:2] == ["sweep", "model-limited"]:
         # #1330: the open autopilot pull requests and the accepted issues of

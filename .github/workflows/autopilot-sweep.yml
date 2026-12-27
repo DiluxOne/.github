@@ -148,7 +148,18 @@ name: Autopilot in step with main
 # GitHub's transient error; `infra_rerun` on its board, written by the run's
 # end) gets that run's failed jobs re-run once it has completed
 # (scripts/autopilot.py sweep infra-rerun, with the token's actions: write),
-# and the key cleared; the third attempt that fails that way stops instead.
+# and the key cleared; the third attempt that fails that way waits for an
+# infrastructure retry instead (#1439 C3: `infra_retry` on its board): once
+# the runner pool has no job queued (autopilot.py queued-jobs, read once per
+# sweep with a token that reads the organisation's runs) and an hour has
+# passed, `sweep infra-retry` asks `autopilot:continue` and counts it in
+# `infra_retries`; after three, a person has it (`needs-human`). A check of
+# an autopilot pull request cancelled or timed out while more than
+# `busy-queue` jobs are queued waits (head-checks' `wait`, `pool_wait` on
+# its board) and starts no fix round (#1439 C2). A missed start while the
+# autopilot runs in use fill `autopilot-capacity`'s caps waits
+# (`capacity_wait`, "Waits for capacity: <n> of <cap> autopilot runs in
+# use"), spending no try (#1439 C1, autopilot.py runs-in-use).
 # An open, non-draft pull request (any author's) whose head's checks all
 # finished green while GitHub still expects one, or whose last merge
 # decision failed under an engine older than the latest release, has the
@@ -908,6 +919,14 @@ jobs:
             if [ "$(jq -c '.infra_rerun // null' <<<"$st")" != null ]; then
               GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py sweep infra-rerun \
                 || { echo "::warning::$repo#$n: its run could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; }
+            fi
+            # #1439 C3: work the infrastructure failed past its free rounds
+            # (`infra_retry` on its board): once the runner pool is idle
+            # (POOL_QUEUED) and an hour passed, it starts again; after three
+            # retries, a person has it.
+            if [ "$(jq -c '.infra_retry // null' <<<"$st")" != null ]; then
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py sweep infra-retry \
+                || { echo "::warning::$repo#$n: its infrastructure retry could not be asked for; the next sweep tries again."; failed="$failed $repo#$n"; }
             fi
             waits=$(jq -c '.core_wait // null' <<<"$st")
             case $waits in null|false) continue ;; esac
