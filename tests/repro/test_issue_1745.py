@@ -214,3 +214,27 @@ def test_c3_a_review_asked_for_at_the_head_runs_although_code_scanning_is_red(mo
     monkeypatch.setattr(AP, "gh", lambda *a: json.dumps([{"total_count": 1, "check_runs": [dict(check_runs(codeql_app="someone")[2])]}]))
     monkeypatch.setattr(AP, "open_pr_nodes", lambda owner, name: [sweep_node()])
     assert AP.sweep_decision_rerun(REPO, "v1") == [] and ran == []
+
+
+def test_c4_alerts_that_cannot_be_read_start_nothing_and_the_check_is_named(monkeypatch, capsys):
+    for annotations in (RuntimeError("HTTP 502"), []):
+        steps = steps_at("h1", annotations=annotations)
+        scan = [s for s in steps if s.get("check") == "CodeQL"]
+        assert [s.get("step") for s in scan] == ["unreadable"] and scan[0].get("scan") is True, steps
+        assert "CodeQL" in scan[0]["why"] and "could not be read" in scan[0]["why"], scan[0]
+        # The sweep starts nothing, and says which check.
+        what, why = AP.sweep_step(pr("h1"), head_steps=steps)
+        assert what == "" and "`CodeQL`" in why and "nothing starts" in why, (what, why)
+    assert "CodeQL" in capsys.readouterr().out, "the read that failed is not said by name"
+    # The pull request's board says the same.
+    written = []
+    AP.head_checks_apply(REPO, 9, 4, "h1", steps, call=lambda *a: "", state={},
+                         board=lambda repo, n, item="issue", **kw: written.append((item, n, kw)))
+    unread = [kw["scan_unread"] for item, n, kw in written if item == "pr" and "scan_unread" in kw]
+    assert unread and unread[0]["head"] == "h1" and unread[0]["check"] == "CodeQL", written
+    assert not [kw for item, n, kw in written if item == "issue"], "a round started from alerts that could not be read"
+    monkeypatch.setattr(WAITING, "board_of", lambda item, read_all=None: ({"scan_unread": unread[0]}, True))
+    what, who = WAITING.blocker(pr_item("h1"))
+    assert "`CodeQL`" in what and "could not be read" in what and who == WAITING.MAINTAINER, (what, who)
+    got = WAITING.waits_of(pr_item("h1"), ["boss"])
+    assert "CodeQL" in got["what"] and "next sweep" not in got["what"], got
