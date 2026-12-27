@@ -2,6 +2,15 @@
 # rules this repository accepts, each with its reason: {rule, file,
 # fingerprint, reason}. An entry with no reason suppresses nothing.
 suppressions:
+  # #1439: the runner pool, read across the organisation's repositories.
+  - rule: zizmor.github-app
+    file: .github/workflows/autopilot-sweep.yml
+    fingerprint: 8e95eb866dde
+    reason: "The `pool` job's token spans the installation on purpose (#1439, the maintainer's answer: the jobs queued for the self-hosted runners and the autopilot runs in use across the organisation's repositories): it asks for actions and metadata read alone, names no repository so none prints in this public log, and its job writes nothing but two counts to its outputs (tests/workflows/test_app_token_status_reads.py holds it). The fingerprint is of its `owner:` line, whose comment names the runner pool, so this entry covers that token alone; the maintainer approved it on #1776 for this token only."
+  - rule: zizmor.github-app
+    file: .github/workflows/autopilot.yml
+    fingerprint: 8e95eb866dde
+    reason: "The end's runner-pool token spans the installation on purpose (#1439 C5: the jobs queued for the self-hosted runners across the organisation, read once when the agent's step ran out of time): it asks for actions and metadata read alone and is minted only then; every write token of the file stays the repository's own (tests/workflows/test_autopilot_workflows_both_sides.py holds it). The fingerprint is of its `owner:` line, whose comment names the runner pool, so this entry covers that token alone; the maintainer approved it on #1776 for this token only."
   # #1368: the families the engine proposes, org-drift.yml's family-proposal
   # job, with the tokens the maintainer chose on the issue (option A).
   - rule: zizmor.github-app

@@ -324,6 +324,13 @@ files:
       read-by: [scripts/autonomy.py, scripts/claim.py]
       issue: "#488"
       says: A person's claim on an issue, its days and its limits.
+    - key: autopilot-capacity.*
+      org: any
+      repo: lower-only
+      limit: a whole number above 0 (`busy-queue` may be 0)
+      read-by: [scripts/autonomy.py, scripts/autopilot.py]
+      issue: "#1439"
+      says: The runner pool's capacity, the autopilot runs at once per repository and across the organisation, the queued jobs that make the pool busy, and the time `verify` may take.
     - key: split.*
       org: any
       repo: lower-only

@@ -364,8 +364,12 @@ def test_only_the_two_reads_are_added_on_the_sweeps_token():
     # among a family (#1369), the list read, every repository's metadata
     # read, and one scoped to the family that orders its parts.
     assert {n: list(app_tokens(j)) for n, j in jobs.items() if app_tokens(j)} == {
-        "dispatch": ["bot"], "repos": ["bot"], "sweep": ["bot", "famlist", "fammeta", "famsweep"]}
+        "dispatch": ["bot"], "repos": ["bot"], "pool": ["bot"], "sweep": ["bot", "famlist", "fammeta", "famsweep"]}
     fam = app_tokens(jobs["sweep"])
+    # #1439: the runner pool, read once per sweep across the organisation:
+    # runs and jobs, nothing else.
+    pool = app_tokens(jobs["pool"])["bot"]
+    assert _permissions(pool) == {"permission-actions": "read", "permission-metadata": "read"} and "repositories" not in pool
     assert _permissions(fam["famlist"]) == {"permission-contents": "read"} and fam["famlist"]["repositories"] == ".families"
     assert _permissions(fam["fammeta"]) == {"permission-metadata": "read"} and "repositories" not in fam["fammeta"]
     assert _permissions(fam["famsweep"]) == {"permission-issues": "write", "permission-contents": "read", "permission-pull-requests": "read",

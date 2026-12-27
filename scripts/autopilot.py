@@ -1579,7 +1579,26 @@ def with_run(state, entry):
     return sorted(runs, key=lambda r: r["n"])
 
 
-def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False, swept_idle=False):
+# #1439 C5: the agent's step (autopilot.yml "Claude works", 120 minutes) ran
+# into its own limit when it failed at least this long after its deadline
+# (DX_DEADLINE: its start plus 120 less a margin of 10 minutes).
+AGENT_LIMIT_AFTER_DEADLINE = 8 * 60
+
+
+def agent_timed_out(outcome, deadline, now=None):
+    """Whether the agent's step timed out (#1439 C5): it failed or was
+    cancelled (OUTCOME) at or after its DEADLINE (epoch seconds) plus
+    AGENT_LIMIT_AFTER_DEADLINE, as its own limit cuts it. A deadline that
+    cannot be read is not. Pure."""
+    try:
+        deadline = int(deadline)
+    except (TypeError, ValueError):
+        return False
+    now = time.time() if now is None else now
+    return str(outcome or "") in ("failure", "cancelled") and now >= deadline + AGENT_LIMIT_AFTER_DEADLINE
+
+
+def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False, swept_idle=False, timed_out_busy=False, infra_retries=0):
     """Whether the run that ends is free on the pull request's board: its
     runner was lost (#479), its `make pre-pr` held `ready` back (#673), or
     apply-and-end refused its commits because they do not build on the
@@ -1589,10 +1608,15 @@ def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False
     refused for its usage limit (#1330, `model_limited`) is free whatever
     its mode: the agent never ran (a continue's fix round counts a run).
     One the sweep started that changed nothing of the pull request's
-    (#1519, `swept_idle`) is free as well. Pure."""
+    (#1519, `swept_idle`) is free as well, and so is one whose agent's step
+    timed out while the runner pool was busy (#1439 C5, `timed_out_busy`),
+    as a lost runner is, while fewer than INFRA_RETRIES were spent
+    (`infra_retries`, the issue's board); after that it counts towards the
+    run cap. Pure."""
     if model_limited:
         return True
-    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused or swept_idle)
+    busy = timed_out_busy and infra_retries < INFRA_RETRIES
+    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused or swept_idle or busy)
 
 
 # #1377: a lost round. apply-and-end refused the round's commits because the
@@ -2424,6 +2448,78 @@ def infra_plan(run_attempt, matched):
     except (TypeError, ValueError):
         attempt = 1
     return "rerun" if attempt <= 2 else "stop"
+
+
+# #1439 C3: an infrastructure failure past the run's own re-runs (infra_plan's
+# `stop`, network_plan's) is retried by time, not handed to a person: the
+# issue's board keeps `infra_retry` ({run, at, why}) and `infra_retries`
+# (the retries spent, across the pull request's runs; absent, 0), and the
+# hourly sweep starts it again once the runner pool is idle (no job queued)
+# and an hour has passed, INFRA_RETRIES times at most; the next failure goes
+# to a person.
+INFRA_RETRIES = 3
+INFRA_RETRY_MINUTES = 60
+# A step cancelled by its own timeout-minutes, and GitHub's 502, 503, 504.
+STEP_TIMEOUT = re.compile(r"has timed out after \d+ minutes?|The action .* has timed out", re.I)
+GITHUB_5XX = re.compile(r"\bHTTP[ /]*(?:1\.[01] |2 )?(?:502|503|504)\b|\b(?:502|503|504) (?:Bad Gateway|Service Unavailable|Gateway Time-?out)\b", re.I)
+
+
+def infra_class(log):
+    """The kind of infrastructure failure a job's log shows (#1439 C3):
+    `runner lost` (INFRA: the runner shut down, lost or out of disk),
+    `time limit` (the job's maximum execution time, TIME_LIMIT), `step
+    timeout` (a step cancelled by its own timeout), `GitHub 5xx` (a 502,
+    503 or 504 from GitHub); "" when it shows none. Pure."""
+    log = str(log or "")
+    for kind, pattern in (("runner lost", INFRA), ("time limit", TIME_LIMIT), ("step timeout", STEP_TIMEOUT), ("GitHub 5xx", GITHUB_5XX)):
+        if pattern.search(log):
+            return kind
+    return ""
+
+
+def infra_retries_of(board):
+    """The infrastructure retries spent on the issue's board (#1439), 0
+    when absent or unreadable. Pure."""
+    n = (board or {}).get("infra_retries") if isinstance(board, dict) else None
+    return n if isinstance(n, int) and not isinstance(n, bool) and n > 0 else 0
+
+
+def infra_retry_step(state, pool_queued, now=None):
+    """What the hourly sweep does with an issue whose run the
+    infrastructure failed past its free rounds (#1439 C3, `infra_retry` on
+    its board STATE): `retry` (its work starts again: `infra_retries` + 1)
+    once the runner pool is idle (POOL_QUEUED, queued_jobs' count, is 0;
+    None, unread, is not busy and says so) and INFRA_RETRY_MINUTES passed
+    since the failure (the next hourly sweep), while fewer than
+    INFRA_RETRIES were spent; `stop` (a person has it, `needs-human`) once
+    they were; "" while it waits. Returns (what, why). Pure."""
+    state = state if isinstance(state, dict) else {}
+    entry = state.get("infra_retry")
+    if not entry:
+        return "", "no work waits for an infrastructure retry"
+    spent = infra_retries_of(state)
+    if spent >= INFRA_RETRIES:
+        return "stop", f"the infrastructure failed it again after {spent} retries: a person has it"
+    if pool_queued is not None and pool_queued > 0:
+        return "", f"it waits for the runner pool to be idle ({pool_queued} jobs queued)"
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    at = str(entry.get("at") or "") if isinstance(entry, dict) else ""
+    try:
+        when = datetime.datetime.strptime(at, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+    except ValueError:
+        when = None  # a time that cannot be read waits for nothing: the retries are capped
+    if when is not None and now - when < datetime.timedelta(minutes=INFRA_RETRY_MINUTES):
+        return "", f"the infrastructure failed it at {at}: it is retried on the next hourly sweep"
+    note = f" ({POOL_UNREAD}: it counts as not busy)" if pool_queued is None else ""
+    return "retry", f"the runner pool is idle{note}: infrastructure retry {spent + 1} of {INFRA_RETRIES}"
+
+
+def infra_retry_comment(why, line, run_url, spent):
+    """What the pull request or issue says when the infrastructure failed
+    its run past its free rounds and it waits for a retry (#1439 C3). Pure."""
+    quoted = quoted_line(line)
+    return (f"{why}{f' {quoted}' if quoted else ''}\n\nIt is not the work's failure: nobody is asked. The hourly sweep starts it again once the runner pool "
+            f"is idle (infrastructure retry {spent + 1} of {INFRA_RETRIES}); after {INFRA_RETRIES}, a person has it. Run: {run_url}\n\n{AI_LINE}")
 
 
 # #1329: the lines of a job that GitHub's network kept from starting: git
@@ -4735,7 +4831,7 @@ def question_verdict(v, open_, stopped=False, asked=False):
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
                 prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False,
-                silent_streak=None, rounds_left=True, lost_round=0, green=False):
+                silent_streak=None, rounds_left=True, lost_round=0, green=False, timed_out_busy=False, infra_retries=0):
     """model_limited | ready | stopped | asked | continue | retry | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
@@ -4765,9 +4861,15 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     end wrote) continues, uncounted, the first time, after the agent's own
     question or stop; the second in a row stops, and a person is told. The
     one continue of a draft with every box ticked is not held by the cap
-    when no check of its head is red (#1519, `green`)."""
+    when no check of its head is red (#1519, `green`). A run whose agent's
+    step timed out while the runner pool was busy (#1439 C5,
+    `timed_out_busy`) is `retry` while fewer than INFRA_RETRIES were spent
+    (`infra_retries`, the issue's board): the hourly sweep starts it again
+    once the pool is idle, whatever its caps; never a person's."""
     if lost_round and pr and not model_limited and not stopped and not asked:
         return "continue" if lost_round == 1 else "stopped"
+    if timed_out_busy and not model_limited and not stopped and not asked and infra_retries < INFRA_RETRIES:
+        return "retry"
     v = _end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed, asked, nudged, lost, frees, prepr_failed, engine,
                      repeated, prepr_passed, conflict_left, model_limited, green)
     if v == "silent" and pr and not lost and not prepr_failed and silent_streak is not None and silent_streak < SILENT_RETRIES and runs < cap \
@@ -5169,6 +5271,214 @@ def runs_busy(repo, number, run=None):
         return (run or gh)(*args, input_text=input_text)
     claim.gh = strict
     return claim.autopilot_runs(repo, number)
+
+
+# #1439: the runner pool's capacity, policy/autonomy.yml `autopilot-capacity`
+# (a repository only lowers it): how many autopilot runs one repository may
+# have at once (`per-repo`) and the organisation (`org`), how many jobs
+# queued for a self-hosted runner make the pool busy (`busy-queue`), and
+# `verify`'s time limit (`verify-timeout-minutes`). These are the defaults
+# when the policy names none.
+CAPACITY_DEFAULTS = {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 180}
+# The organisation's self-hosted runners' label, whose queued jobs are the
+# pool's queue (#1439).
+POOL_LABEL = "diluxone"
+# A run of autopilot.yml: its prep job is named for its item (claim.py).
+# autopilot.yml is a reusable workflow, so in a real run the name carries
+# its caller's job first (`<caller-job> / Autopilot (fix) · may it run ·
+# #8`); a bare name is matched too. Use .search, as claim.py does.
+AUTOPILOT_PREP = re.compile(r"(?:^|/ )Autopilot \((?:start|continue|fix)\) · may it run · #\d+$")
+
+
+def _capacity_value(key, value):
+    """VALUE as a capacity setting of KEY, or None when it is not one: a
+    whole number, above 0 (`busy-queue` may be 0). Pure."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value if value > 0 or (key == "busy-queue" and value == 0) else None
+
+
+def capacity_of(org_block, repo_block=None):
+    """The capacity in force (#1439 C4): the organisation's
+    `autopilot-capacity` (ORG_BLOCK; its defaults CAPACITY_DEFAULTS where it
+    names none), each value lowered by the repository's own (REPO_BLOCK,
+    its .github/autonomy.yml's block), never raised. Returns (values,
+    raised): `raised`, the keys the repository asked above the
+    organisation's, clamped, which the sweep says on the board. Pure."""
+    org_block = org_block if isinstance(org_block, dict) else {}
+    repo_block = repo_block if isinstance(repo_block, dict) else {}
+    values = {}
+    for key, default in CAPACITY_DEFAULTS.items():
+        got = _capacity_value(key, org_block.get(key))
+        values[key] = default if got is None else got
+    raised = []
+    for key, want in repo_block.items():
+        if key not in values:
+            continue
+        got = _capacity_value(key, want)
+        if got is None:
+            continue
+        if got > values[key]:
+            raised.append(key)
+        else:
+            values[key] = got
+    return values, raised
+
+
+def capacity_note(values, raised):
+    """The board's note on the keys a repository asked to raise (#1439 C4):
+    each kept at the organisation's value; "" when none. Pure."""
+    if not raised:
+        return ""
+    kept = ", ".join(f"`{k}` {values.get(k)}" for k in raised)
+    return f"the repository's `autopilot-capacity` asks more than the organisation allows: kept {kept}"
+
+
+def capacity_wait(runs_repo, runs_org, cap):
+    """Whether a start waits for capacity (#1439 C1): "" when it may start,
+    else the board line "Waits for capacity: <n> of <cap> autopilot runs in
+    use". RUNS_REPO and RUNS_ORG, the autopilot runs queued or in progress
+    in the repository and across the organisation (autopilot_runs_in_use);
+    one that could not be read (None) waits, as runs-busy does; RUNS_ORG
+    False, not counted (a start whose token reads its repository alone).
+    CAP, capacity_of's values. Pure."""
+    cap = cap if isinstance(cap, dict) else CAPACITY_DEFAULTS
+    per_repo, per_org = cap.get("per-repo", CAPACITY_DEFAULTS["per-repo"]), cap.get("org", CAPACITY_DEFAULTS["org"])
+    if runs_repo is None or runs_org is None:
+        return "Waits for capacity: the autopilot runs in use could not be read"
+    if runs_repo >= per_repo:
+        return f"Waits for capacity: {runs_repo} of {per_repo} autopilot runs in use"
+    if runs_org is not False and runs_org >= per_org:
+        return f"Waits for capacity: {runs_org} of {per_org} autopilot runs in use"
+    return ""
+
+
+def _org_repos(owner, read):
+    """The organisation's repositories, not archived, as OWNER/NAME."""
+    out, page = [], 1
+    while True:
+        got = read(f"orgs/{owner}/repos?per_page=100&page={page}")
+        if not isinstance(got, list):
+            raise ValueError("the organisation's repositories are not a list")
+        out += [str(r.get("full_name")) for r in got if isinstance(r, dict) and r.get("full_name") and not r.get("archived")]
+        if len(got) < 100:
+            return out
+        page += 1
+
+
+def _all_pages(read, path, key):
+    """Every item under KEY of the paginated GET PATH (100 a page), read
+    to its last page, so a count is never taken from a partial one."""
+    out, page = [], 1
+    while True:
+        got = read(f"{path}&page={page}")
+        items = (got or {}).get(key) or []
+        if not isinstance(items, list):
+            raise ValueError(f"{key} is not a list")
+        out += items
+        if len(items) < 100:
+            return out
+        page += 1
+
+
+def _active_runs(repo, read):
+    """REPO's workflow runs queued or in progress, each with its jobs,
+    every page of both read."""
+    runs = []
+    for status in ("in_progress", "queued"):
+        for r in _all_pages(read, f"repos/{repo}/actions/runs?status={status}&per_page=100", "workflow_runs"):
+            jobs = _all_pages(read, f"repos/{repo}/actions/runs/{r.get('id')}/jobs?filter=latest&per_page=100", "jobs")
+            runs.append(dict(r, jobs=jobs))
+    return runs
+
+
+def _api_read(path):
+    """One GET of GitHub's API with GH_TOKEN, as JSON."""
+    return json.loads(gh("api", path) or "null")
+
+
+def autopilot_runs_in_use(where, read=None, org=False, exclude=""):
+    """How many runs of autopilot.yml are queued or in progress (#1439 C1):
+    in the repository WHERE (OWNER/NAME), or with ORG across the
+    organisation WHERE (OWNER) names; a run of it is one with its `may it
+    run` job (AUTOPILOT_PREP). EXCLUDE, a run id left out (the run that
+    asks). READ(path) stands in for the API (a test's); a read that fails
+    raises."""
+    read = read or _api_read
+    repos = _org_repos(where, read) if org else [where]
+    n = 0
+    for repo in repos:
+        for r in _active_runs(repo, read):
+            if str(r.get("id")) != str(exclude or "") and any(AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"]):
+                n += 1
+    return n
+
+
+def capacity_in_force():
+    """capacity_of the organisation's policy (ORG_AUTONOMY, else
+    policy/autonomy.yml) and the repository's (REPO_AUTONOMY, its
+    .github/autonomy.yml; none, nothing lowered) (#1439)."""
+    pol = autonomy.load(os.environ.get("ORG_AUTONOMY") or os.path.join(HERE, "..", "policy", "autonomy.yml")) or {}
+    mine = autonomy.load(os.environ.get("REPO_AUTONOMY")) or {}
+    return capacity_of(pol.get("autopilot-capacity"), mine.get("autopilot-capacity") if isinstance(mine, dict) else None)
+
+
+def queued_jobs(owner, read=None, label=POOL_LABEL):
+    """How many jobs wait for one of the organisation's self-hosted runners
+    (#1439 C2): jobs in status `queued` that ask for LABEL, in the runs
+    queued or in progress of every repository of OWNER. READ(path) stands
+    in for the API (a test's); a read that fails raises."""
+    read = read or _api_read
+    n = 0
+    for repo in _org_repos(owner, read):
+        for r in _active_runs(repo, read):
+            n += sum(1 for j in r["jobs"] if j.get("status") == "queued" and label in (j.get("labels") or []))
+    return n
+
+
+def pool_snapshot(owner, read=None, label=POOL_LABEL):
+    """The runner pool in one read of OWNER's repositories (#1439, the
+    sweep's `pool` job): (jobs queued for LABEL, autopilot runs queued or
+    in progress), as queued_jobs and autopilot_runs_in_use count them. A
+    read that fails raises."""
+    read = read or _api_read
+    queued = in_use = 0
+    for repo in _org_repos(owner, read):
+        for r in _active_runs(repo, read):
+            queued += sum(1 for j in r["jobs"] if j.get("status") == "queued" and label in (j.get("labels") or []))
+            in_use += any(AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"])
+    return queued, in_use
+
+
+POOL_UNREAD = "the runner pool's queue could not be read"
+
+
+def pool_busy(queued, busy_queue):
+    """Whether the runner pool is busy (#1439 C2): more than BUSY_QUEUE jobs
+    queued for it (QUEUED, queued_jobs' count). Returns (busy, note): a
+    count that could not be read (None) is not busy, and the note says so
+    for the board. Pure."""
+    if queued is None:
+        return False, POOL_UNREAD
+    return queued > busy_queue, ""
+
+
+def pool_queued_env():
+    """POOL_QUEUED as the sweep read it once (queued-jobs): a count, or None
+    when it was not read (#1439)."""
+    raw = str(os.environ.get("POOL_QUEUED") or "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
+def _token_read(token):
+    """A READ for the API with TOKEN in place of GH_TOKEN (#1439: the
+    organisation's reads)."""
+    def read(path):
+        out = subprocess.run(["gh", "api", path], capture_output=True, text=True, env=dict(os.environ, GH_TOKEN=token))
+        if out.returncode != 0:
+            raise RuntimeError(out.stderr.strip()[:300])
+        return json.loads(out.stdout or "null")
+    return read
 
 
 # #832 C1: the waiter the sweep starts carries `core_started` (UTC) on its
@@ -5743,6 +6053,11 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
         if pr.get("isInMergeQueue"):
             return "", "a check is red at its head, and the merge queue retries it on its own"
         return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
+    # #1439 C2: a check cut while the runner pool is busy: nothing starts
+    # for it now, and a later sweep runs it again.
+    waits = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "wait"]
+    if waits:
+        return "", "; ".join(str(s.get("why") or s.get("check")) for s in waits)
     # #1745 C2: the same alerts of code scanning after its round: no
     # second round; its board names them, and it waits on a maintainer.
     same = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "scan-same"]
@@ -6045,7 +6360,10 @@ def model_limit_step(board, now=None, head=""):
 CLOSES_NUMBER = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b")
 # The board's keys of the sweep's other passes (the core, the rate limit) and
 # of its own start: an issue that carries one is not a missed start.
-SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited")
+SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited", "capacity_wait", "infra_retry")
+# #1439: the keys of SWEEP_HELD_KEYS that are the start's own, never a wait
+# of another pass: `capacity_wait` is the sweep's own wait for a slot.
+SWEEP_OWN_KEYS = ("swept_start", "capacity_wait")
 
 
 def closed_by_person(prs, number):
@@ -6197,7 +6515,7 @@ def continue_held(labels, holder, closed):
     return ""
 
 
-def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None):
+def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None, capacity=""):
     """Whether the hourly sweep starts an accepted issue whose start was
     missed (#1002 C3, autopilot-sweep.yml). Pure. `step`: next-step's answer
     from the issue's state (a hold, an unmatched seal, a question asked, a
@@ -6211,16 +6529,20 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
     continue already asked for and no run queued or in progress. #1438 C3:
     started again once the backoff since the last (`swept_start`) passed,
     up to SWEEP_START_TRIES starts (`swept_tries`); after the last, `say`,
-    once (`swept_said`). Returns (what, why): `start`, `say` or ""."""
+    once (`swept_said`). #1439 C1: `capacity`, capacity_wait's line when
+    the runs in use fill the cap: `wait` with that line instead of a start,
+    which is no try (`capacity_wait` on the board: the start that waited
+    for a slot is not held back by the tries' backoff). Returns (what,
+    why): `start`, `say`, `wait` or ""."""
     step, board, labels = step or {}, board if isinstance(board, dict) else {}, list(labels or ())
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    held = [k for k in SWEEP_HELD_KEYS if k != "swept_start" and board.get(k) not in (None, False, "", [])]
+    held = [k for k in SWEEP_HELD_KEYS if k not in SWEEP_OWN_KEYS and board.get(k) not in (None, False, "", [])]
     if held:
         return "", f"its board says `{held[0]}`: the sweep's other pass has it"
     tries = swept_tries(board)
     if tries >= SWEEP_START_TRIES and board.get("swept_said"):
         return "", f"the sweep asked for its start {tries} times and said so ({board.get('swept_said')})"
-    if 0 < tries < SWEEP_START_TRIES:
+    if 0 < tries < SWEEP_START_TRIES and not board.get("capacity_wait"):
         wait = datetime.timedelta(minutes=SWEEP_START_BACKOFF_MINUTES * 2 ** (tries - 1))
         try:
             last = datetime.datetime.strptime(str(board.get("swept_start")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
@@ -6242,7 +6564,9 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
         return "", str(step.get("why") or "next-step starts nothing")
     if str(busy or "").strip():
         return "", "an autopilot run of it is queued or in progress, or its runs could not be read"
-    if tries >= SWEEP_START_TRIES:
+    if str(capacity or "").strip():
+        return "wait", str(capacity).strip()
+    if tries >= SWEEP_START_TRIES and not board.get("capacity_wait"):
         return "say", f"a missed start the sweep asked for {tries} times: it says so once and asks no more"
     return "start", f"a missed start{f' (try {tries + 1} of {SWEEP_START_TRIES})' if tries else ''}: {step.get('why')}"
 
@@ -9743,7 +10067,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy, notes=None, board=None):
+def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=False):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -9776,7 +10100,12 @@ def head_check_steps(required, runs, busy, notes=None, board=None):
     the `unreadable` why carries. A red check of code scanning (#1745,
     code_scanning: its App is SCAN_APP) is never re-run: it gives one step
     marked `scan` (scan_check_step), read against BOARD, the pull request's
-    (`scan_fix`; None when unread). Pure but for org.yml."""
+    (`scan_fix`; None when unread). #1439 C2: while the runner pool is busy
+    (`pool_busy`), a check cancelled or timed out with no test failed is a
+    `wait` (with its attempt's `id`): no re-run and never a fix round; the
+    attempts that waited (BOARD's `pool_wait`, {check: [ids]}) are not
+    counted towards CANCELLED_TRIES, so it runs again once the pool frees.
+    Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
@@ -9825,11 +10154,21 @@ def head_check_steps(required, runs, busy, notes=None, board=None):
         # not of the change (rerunnable: GitHub's 5xx, the runner's network,
         # a registry, #928 C3, #1345 C6), gets the cancelled one's tries.
         runner = concl in FAILED_CONCLUSIONS and rerunnable(last.get("log")) and test_failed(last.get("log")) is False
-        if (concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False) or runner:
-            if len(tries) < CANCELLED_TRIES:
+        cut = concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False
+        if cut and pool_busy:
+            steps.append(dict(base, step="wait", id=last.get("id"),
+                              why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'was cancelled'} while the runner pool is busy: "
+                                  "it runs again once the pool frees, and no fix round starts"))
+            continue
+        pool = board.get("pool_wait") if isinstance(board, dict) and isinstance(board.get("pool_wait"), dict) else {}
+        waited = {str(i) for i in pool[name]} if isinstance(pool.get(name), list) else set()
+        counted = len([t for t in tries if str(t.get("id")) not in waited])
+        if cut or runner:
+            if counted < CANCELLED_TRIES:
                 steps.append(dict(base, step="rerun", target="job", id=last.get("id"), run_id=last.get("run_id"),
                                   why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'failed on an error of the runner' if runner else 'was cancelled'} with no test failed "
-                                      f"(attempt {len(tries)} of {CANCELLED_TRIES}): it runs again"))
+                                      f"(attempt {counted} of {CANCELLED_TRIES}"
+                                      f"{f', {len(tries) - counted} more while the runner pool was busy' if counted < len(tries) else ''}): it runs again"))
             else:
                 minutes = _minutes(last.get("started_at"), last.get("completed_at"))
                 steps.append(dict(base, step="fix", limit=last.get("limit"), minutes=minutes, output=last.get("log") or "",
@@ -16806,6 +17145,18 @@ def sweep_model_limited(repo, now=None):
     return failed
 
 
+def infra_retry_left(repo, number):
+    """Whether issue NUMBER has an infrastructure retry left (#1439 C3): its
+    board read intact with fewer than INFRA_RETRIES spent. A board that
+    cannot be read, or was edited by hand, has none: a person has it."""
+    try:
+        board, intact = board_state(repo, number)
+    except RuntimeError as err:
+        print(f"::warning::#{number}'s board could not be read ({str(err)[:200]}): no infrastructure retry.")
+        return False
+    return bool(intact) and infra_retries_of(board) < INFRA_RETRIES
+
+
 def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     """The end of a run the infrastructure failed (#1062 C4): on `rerun`,
     `infra_rerun: <run id>` on the issue's board for the hourly sweep, in
@@ -16826,6 +17177,19 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
                 f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked (#1062).")
         if number and run_id.isdigit():
             set_board(repo, number, infra_rerun=int(run_id))
+    elif number and infra_retry_left(repo, number):
+        # #1439 C3: past the run's own re-runs, retried by time while
+        # INFRA_RETRIES are left: `infra_retry` on the issue's board, the
+        # hourly sweep starts it once the runner pool is idle.
+        spent = infra_retries_of(board_state(repo, number)[0])
+        why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt})." if cause == "network"
+               else f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs.")
+        set_board(repo, number, infra_rerun=None,
+                  infra_retry={"run": run_id, "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                               "why": infra_class(line) or cause or "infrastructure"})
+        gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", infra_retry_comment(why, line, run_url, spent))
+        said = f"{why} {quoted_line(line)} It waits for the runner pool, and is retried by the hourly sweep (#1439)."
+        plan = "rerun"
     else:
         if cause == "network":
             why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt}, after one re-run). "
@@ -17387,6 +17751,22 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
                     print(f"::warning::{repo}#{pr}: the alerts of `{scan.get('check')}` could not be marked on its board ({str(err)[:200]}).")
                     failed.append("scan_fix")
     failed += _scan_board_apply(repo, pr, head, steps, board)
+    # #1439 C2: the attempts cut while the runner pool was busy, on the pull
+    # request's board (`pool_wait`, {check: [ids]}): not counted later.
+    waits = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "wait" and s.get("id") is not None]
+    if waits and pr:
+        prev = state.get("pool_wait") if isinstance(state, dict) and isinstance(state.get("pool_wait"), dict) else {}
+        pool = {k: list(v) for k, v in prev.items() if isinstance(v, list)}
+        for s in waits:
+            ids = pool.setdefault(str(s.get("check")), [])
+            if s["id"] not in ids:
+                ids.append(s["id"])
+        if pool != prev:
+            try:
+                board(repo, pr, "pr", pool_wait=pool)
+            except RuntimeError as err:
+                print(f"::warning::{repo}#{pr}: its board could not keep the checks that wait for the runner pool ({str(err)[:200]}).")
+                failed.append("pool_wait")
     second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
               if isinstance(s, dict) and s.get("step") == "passed-second"]
     if second and pr:
@@ -19268,6 +19648,103 @@ def main(argv):
         for rid in ids:
             print(rid)
         return 0
+    if argv[:1] == ["runs-in-use"]:
+        # #1439 C1, for autopilot-sweep.yml: the autopilot runs queued or in
+        # progress in GITHUB_REPOSITORY and, with ORG_TOKEN, across its
+        # organisation, as one JSON line {repo, org}: null where the count
+        # could not be read (a start then waits), org false with no token.
+        out = {}
+        try:
+            out["repo"] = autopilot_runs_in_use(repo)
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::warning::{repo}'s autopilot runs could not be counted ({str(err)[:200]}): a start waits.", file=sys.stderr)
+            out["repo"] = None
+        token = os.environ.get("ORG_TOKEN", "")
+        if "ORG_IN_USE" in os.environ:
+            # The sweep's `pool` job's count: empty when it could not read it.
+            raw = os.environ["ORG_IN_USE"].strip()
+            out["org"] = int(raw) if raw.isdigit() else None
+        elif not token:
+            out["org"] = False
+        else:
+            try:
+                out["org"] = autopilot_runs_in_use(repo.split("/")[0], read=_token_read(token), org=True)
+            except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                print(f"::warning::The organisation's autopilot runs could not be counted ({str(err)[:200]}): a start waits.", file=sys.stderr)
+                out["org"] = None
+        print(json.dumps(out))
+        return 0
+    if argv[:1] == ["agent-timed-out"]:
+        # #1439 C5, for autopilot.yml's work job: `true` when the agent's
+        # step (OUTCOME) timed out at its DEADLINE's limit, else `false`.
+        print("true" if agent_timed_out(os.environ.get("OUTCOME", ""), os.environ.get("DEADLINE", "")) else "false")
+        return 0
+    if argv[:1] == ["pool"]:
+        # #1439, for autopilot-sweep.yml's `pool` job: the runner pool read
+        # once with ORG_TOKEN (pool_snapshot), as `queued=<n>` and
+        # `in-use=<n>` lines for GITHUB_OUTPUT; both empty, with a warning,
+        # when it could not be read.
+        token = os.environ.get("ORG_TOKEN", "")
+        try:
+            if not token:
+                raise RuntimeError("no token reads the organisation's runs")
+            queued, in_use = pool_snapshot(repo.split("/")[0], read=_token_read(token))
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::warning::The runner pool could not be read ({str(err)[:200]}): it counts as not busy, and a start waits.", file=sys.stderr)
+            queued = in_use = ""
+        print(f"queued={queued}\nin-use={in_use}")
+        return 0
+    if argv[:1] == ["queued-jobs"]:
+        # #1439 C2, for autopilot-sweep.yml: the jobs queued for the
+        # organisation's self-hosted runners (queued_jobs), read with
+        # ORG_TOKEN; nothing printed, with a warning, when it could not be
+        # read (the pool then counts as not busy).
+        token = os.environ.get("ORG_TOKEN", "")
+        try:
+            if not token:
+                raise RuntimeError("no token reads the organisation's runs")
+            print(queued_jobs(repo.split("/")[0], read=_token_read(token)))
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::notice::The runner pool's queue is not known ({str(err)[:200]}): it counts as not busy.", file=sys.stderr)
+        return 0
+    if argv[:1] == ["capacity"]:
+        # #1439 C4: the capacity in force (capacity_in_force) as one JSON
+        # line {values, raised, note}; `--key K` prints the one value.
+        values, raised = capacity_in_force()
+        if argv[1:2] == ["--key"] and len(argv) > 2:
+            print(values.get(argv[2], ""))
+            return 0
+        print(json.dumps({"values": values, "raised": raised, "note": capacity_note(values, raised)}))
+        return 0
+    if argv[:1] == ["capacity-gate"]:
+        # #1439 C1, for autopilot.yml's prep: a start of issue NUMBER while
+        # GITHUB_REPOSITORY's autopilot runs (this one, OWN_RUN, left out)
+        # fill its cap waits: `capacity_wait` on its board, the line on
+        # stdout; the hourly sweep starts it once a slot frees. Nothing on
+        # stdout when it may start. Its token reads its repository alone:
+        # the organisation's cap is the sweep's.
+        values, raised = capacity_in_force()
+        try:
+            n = autopilot_runs_in_use(repo, exclude=os.environ.get("OWN_RUN", ""))
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::warning::{repo}'s autopilot runs could not be counted ({str(err)[:200]}): it starts, as before.", file=sys.stderr)
+            return 0
+        line = capacity_wait(n, False, values)
+        if not line:
+            # It starts: a wait of an earlier start comes off its board.
+            try:
+                if board_state(repo, number)[0].get("capacity_wait"):
+                    set_board(repo, number, capacity_wait=None)
+            except RuntimeError as err:
+                print(f"::warning::#{number}'s board: its earlier wait could not be cleared ({str(err)[:200]}).", file=sys.stderr)
+        if line:
+            note = capacity_note(values, raised)
+            try:
+                set_board(repo, number, capacity_wait=line + (f" ({note})" if note else ""))
+            except RuntimeError as err:
+                print(f"::warning::#{number}'s board: the wait could not be written ({str(err)[:200]}).", file=sys.stderr)
+            print(line)
+        return 0
     if argv[:1] == ["core-next"]:
         # #832 C1, for autopilot-sweep.yml: {waiters: [{repo, number,
         # expedite, entries}], started: [{repo, number, at, busy, entries}]}
@@ -19330,6 +19807,35 @@ def main(argv):
                 gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
         if what in ("rerun", "clear"):
             set_board(repo, number, infra_rerun=None)
+        return 0
+    if argv[:2] == ["sweep", "infra-retry"]:
+        # #1439 C3: issue NUMBER's work the infrastructure failed past its
+        # free rounds (`infra_retry` on its board): once the runner pool is
+        # idle (POOL_QUEUED, the sweep's read) and an hour has passed, its
+        # work starts again (`autopilot:continue`, `infra_retries` + 1);
+        # after INFRA_RETRIES, a person has it.
+        st, intact = board_state(repo, number)
+        if not intact:
+            print(f"#{number}'s board was edited by hand: nothing retried.")
+            return 0
+        what, why = infra_retry_step(st, pool_queued_env())
+        print(f"#{number}: {why}")
+        if what == "retry":
+            # The label first, the board after: a label add that fails
+            # leaves `infra_retry` (and the retry unspent) for the next
+            # sweep; a repeated label is harmless.
+            subprocess.run(["gh", "label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
+                            "--description", "On an issue: the autopilot continues its draft pull request, or starts it"], capture_output=True)
+            gh("issue", "edit", str(number), "--repo", repo, "--add-label", "autopilot:continue")
+            set_board(repo, number, infra_retry=None, infra_retries=infra_retries_of(st) + 1)
+        elif what == "stop":
+            entry = st.get("infra_retry") if isinstance(st.get("infra_retry"), dict) else {}
+            url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{entry.get('run') or ''}"
+            text = f"The infrastructure failed this work {INFRA_RETRIES + 1} times ({entry.get('why') or 'infrastructure'})."
+            gh("issue", "comment", str(number), "--repo", repo, "--body",
+               stop_body(text, f"::error::{text}", "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", url))
+            gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
+            set_board(repo, number, infra_retry=None)
         return 0
     if argv[:2] == ["sweep", "model-limited"]:
         # #1330: the open autopilot pull requests and the accepted issues of
@@ -19438,8 +19944,15 @@ def main(argv):
         prs = got.get("prs") if isinstance(got.get("prs"), list) else []
         # #1538: `closed`, closed-hold's answer; not given, any one closed.
         closed = got["closed"] is not False if got.get("closed") is not None else closed_by_person(prs, got.get("number"))
+        # #1439 C1: `in_use`, runs-in-use's counts; none given, no cap.
+        capacity = ""
+        if isinstance(got.get("in_use"), dict):
+            values, raised = capacity_in_force()
+            capacity = capacity_wait(got["in_use"].get("repo"), got["in_use"].get("org", False), values)
+            note = capacity_note(values, raised)
+            capacity = capacity + (f" ({note})" if capacity and note else "")
         what, why = sweep_start(got.get("step") or {}, got.get("board") or {}, got.get("labels") or [], got.get("busy") or "",
-                                closed, open_by_autopilot(prs, got.get("number")))
+                                closed, open_by_autopilot(prs, got.get("number")), capacity=capacity)
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["closed-hold"]:
@@ -19578,13 +20091,18 @@ def main(argv):
             # #1745: the pull request's board, for a round of code scanning
             # already asked for (`scan_fix`); unread or edited, none.
             pr_board = None
-            if pr and any(code_scanning((r or {}).get("app")) for r in runs or []):
+            # #1439 C2: the runner pool's queue, as the sweep read it once
+            # (POOL_QUEUED), against `busy-queue`; and the board for the
+            # attempts that waited on it, when a check was cut.
+            busy_pool = pool_busy(pool_queued_env(), capacity_in_force()[0]["busy-queue"])[0]
+            cut = any(str((r or {}).get("conclusion") or "") in CANCELLED_CONCLUSIONS for r in runs or [])
+            if pr and (cut or any(code_scanning((r or {}).get("app")) for r in runs or [])):
                 try:
                     pr_board, intact = board_state(repo, pr, "pr")
                     pr_board = pr_board if intact else None
                 except RuntimeError as err:
                     print(f"{repo}#{pr}: its board could not be read ({str(err)[:200]})")
-        steps = head_check_steps(required, runs, busy, notes, board=pr_board)
+        steps = head_check_steps(required, runs, busy, notes, board=pr_board, pool_busy=busy_pool)
         for s in steps:
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
@@ -20545,6 +21063,32 @@ def main(argv):
         network_line = ""
         if not stopped and not asked and never_started(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
             network_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["work"], network_failure)
+        # #1439 C5: the agent's step timed out (the work job's `timed-out`)
+        # while more than `busy-queue` jobs waited for the runner pool, read
+        # once here with ORG_TOKEN (unread, not busy): a free run, retried.
+        timed_busy, infra_spent = False, 0
+        if os.environ.get("AGENT_TIMED_OUT") == "true" and not stopped and not asked:
+            queued = None
+            if os.environ.get("ORG_TOKEN"):
+                try:
+                    queued = queued_jobs(repo.split("/")[0], read=_token_read(os.environ["ORG_TOKEN"]))
+                except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                    print(f"::warning::{POOL_UNREAD} ({str(err)[:200]}): it counts as not busy.")
+            timed_busy, pool_note = pool_busy(queued, capacity_in_force()[0]["busy-queue"])
+            print(f"The agent's step ran out of time with {'an unknown number of' if queued is None else queued} jobs queued for the runner pool: "
+                  f"{'busy, so the run is free and retried (#1439)' if timed_busy else (pool_note or 'not busy')}.")
+            if timed_busy and number:
+                try:
+                    board, intact = board_state(repo, number)
+                    infra_spent = infra_retries_of(board) if intact else INFRA_RETRIES
+                except RuntimeError as err:
+                    print(f"::warning::#{number}'s board could not be read ({str(err)[:200]}): no infrastructure retry.")
+                    infra_spent = INFRA_RETRIES
+            elif timed_busy:
+                # No issue's board to count on: not free, no retry.
+                infra_spent = INFRA_RETRIES
+            if timed_busy and infra_spent >= INFRA_RETRIES:
+                print(f"Its {INFRA_RETRIES} infrastructure retries are spent: the run counts towards the cap.")
         if pr:
             info = pr_json(repo, pr, "body,isDraft,headRefOid")
             draft_ = info["isDraft"]
@@ -20571,7 +21115,7 @@ def main(argv):
             # #856 C1: apply-and-end refused the agent's commits, which do
             # not build on the branch as GitHub has it: free, and it stops.
             refused = bool(os.environ.get("REFUSED"))
-            free = free_end(mode, stopped, asked, lost, held_back, refused)
+            free = free_end(mode, stopped, asked, lost, held_back, refused, timed_out_busy=timed_busy, infra_retries=infra_spent)
             st, intact = board_state(repo, pr, "pr")
             if not intact:
                 # Edited by hand: the most restrictive count, no continue.
@@ -20612,7 +21156,7 @@ def main(argv):
                 # (HEAD_BEFORE is a fix round's); without it, it counts.
                 began = os.environ.get("HEAD_START", "")
                 swept_idle = swept_run(st, runs) and bool(began) and (info["headRefOid"] == began or merged_main_only(repo, began, info["headRefOid"]))
-                free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle)
+                free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle, timed_out_busy=timed_busy, infra_retries=infra_spent)
                 freed = freed_runs(st, runs, free)
                 if freed is not None:
                     st = dict(st, runs=freed)
@@ -20659,7 +21203,8 @@ def main(argv):
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
                         prepr_passed, conflict_left, silent_streak=streak, rounds_left=rounds_ok,
-                        lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0, green=green)
+                        lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0, green=green,
+                        timed_out_busy=timed_busy and bool(number), infra_retries=infra_spent)
         merged_lost = bool(lost_entry) and os.environ.get("REFUSED") == "merged" and not stopped and not asked
         if merged_lost:
             # #1377: the pull request merged while the round worked: no
@@ -20766,6 +21311,17 @@ def main(argv):
             line, is_check = silent_log_line(line, tail, last_check_line(check_log) if check_log and not line else None)
         if in_queue:
             pass
+        elif v == "retry" and timed_busy and number and infra_spent < INFRA_RETRIES:
+            # #1439 C5: the agent's step timed out on a busy runner pool:
+            # free, and retried as an infrastructure failure (C3): the
+            # hourly sweep starts it again once the pool is idle.
+            set_board(repo, number, infra_retry={"run": os.environ.get("GITHUB_RUN_ID", ""),
+                                                 "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                 "why": "step timeout"})
+            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
+               infra_retry_comment("The agent's step ran out of time while the runner pool was busy: the run does not count.",
+                                   "", run_url, infra_spent))
+            said()
         elif v == "retry":
             # #1345: another round, from this run's log: the failed job's
             # failed steps, else `verify`'s output, else the agent's check.

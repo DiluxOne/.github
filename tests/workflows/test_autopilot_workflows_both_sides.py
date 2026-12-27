@@ -256,7 +256,10 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
         {"permission-contents": "write", "permission-workflows": "write"}]
     bot = {"permission-actions": "read", "permission-checks": "read", "permission-contents": "write",
            "permission-issues": "write", "permission-pull-requests": "write"}
-    assert jobs["apply"]["apps"] == [{**bot, "permission-workflows": ENGINE_ONLY}, bot]
+    # #1439 C5: and, for an agent's step that ran out of time, the runner
+    # pool's queue read across the organisation: runs and jobs alone.
+    assert jobs["apply"]["apps"] == [{**bot, "permission-workflows": ENGINE_ONLY}, bot,
+                                     {"permission-actions": "read", "permission-metadata": "read"}]
     for name in ("where", "prep", "draft", "apply", "workflows", "rate-limited"):
         assert jobs[name]["permissions"] == {} and jobs[name]["secrets"] == ["DILUX_BOT_PRIVATE_KEY"], name
     # #1357: the split's model reads the code, and the issue's body the draft
@@ -272,3 +275,112 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
         {"permission-contents": "read"}, {"permission-metadata": "read"}, {"permission-contents": "read", "permission-issues": "read"},
         {"permission-contents": "read", "permission-issues": "write"}]}
     assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "work", "verify", "apply", "workflows", "rate-limited"}
+
+
+# --- #1439: the runner pool's read-only token, and no other ------------------
+# The maintainer approved one new token on #1776 (option a): minted over the
+# whole installation from DILUX_BOT_PRIVATE_KEY with `actions: read` and
+# `metadata: read` and nothing else, in the sweep's `pool` job and in
+# autopilot.yml's end (`apply`). The other tokens over the whole installation
+# stay as they were before #1439 (BEFORE_1439), and no other is let in.
+
+POOL_TOKEN = {"client-id": "${{ vars.DILUX_BOT_CLIENT_ID }}", "private-key": "${{ secrets.DILUX_BOT_PRIVATE_KEY }}",
+              "owner": "${{ github.repository_owner }}", "permission-actions": "read", "permission-metadata": "read"}
+POOL_PLACES = {("autopilot-sweep.yml", "pool"), ("autopilot.yml", "apply")}
+BEFORE_1439 = {
+    ("autopilot-sweep.yml", "repos"): {"permission-issues": "read", "permission-pull-requests": "read", "permission-metadata": "read"},
+    ("autopilot-sweep.yml", "sweep"): {"permission-metadata": "read"},
+    ("autopilot.yml", "draft"): {"permission-metadata": "read"},
+    ("autopilot.yml", "parts"): {"permission-metadata": "read"}}
+
+
+def pool_token_problems(workflows):
+    """What breaks the approval in WORKFLOWS ({file: parsed yaml}): every
+    App token that names no repository is either the runner pool's, exactly
+    POOL_TOKEN in a job of POOL_PLACES (one there, and the pool job holds
+    nothing else), or the one its job had before #1439. Returns the
+    problems."""
+    found, problems = set(), []
+    for file, wf in workflows.items():
+        for name, job in (wf.get("jobs") or {}).items():
+            for step in job.get("steps") or []:
+                if "create-github-app-token" not in str(step.get("uses", "")):
+                    continue
+                with_ = {k: str(v).strip() for k, v in (step.get("with") or {}).items()}
+                if "repositories" in with_:
+                    continue
+                perms = {k: v for k, v in with_.items() if k.startswith("permission-")}
+                if BEFORE_1439.get((file, name)) == perms:
+                    continue
+                if with_ != POOL_TOKEN:
+                    problems.append(f"{file} job `{name}`: a token over the whole installation with {perms or 'every permission'}")
+                elif (file, name) not in POOL_PLACES:
+                    problems.append(f"{file} job `{name}`: the runner pool's token outside the jobs it was approved for")
+                elif (file, name) in found:
+                    problems.append(f"{file} job `{name}`: the runner pool's token twice")
+                else:
+                    found.add((file, name))
+    problems += [f"{f} job `{n}`: the runner pool's token is missing" for f, n in sorted(POOL_PLACES - found)]
+    pool = (workflows.get("autopilot-sweep.yml") or {}).get("jobs", {}).get("pool")
+    if pool is not None:
+        secrets = sorted(set(re.findall(r"secrets\.([A-Z0-9_]+)", json.dumps(pool))))
+        if pool.get("permissions") != {} or secrets != ["DILUX_BOT_PRIVATE_KEY"]:
+            problems.append(f"autopilot-sweep.yml job `pool`: permissions {pool.get('permissions')}, secrets {secrets}")
+    return problems
+
+
+def _shipped():
+    return {f: yaml.safe_load((ROOT / ".github/workflows" / f).read_text(encoding="utf-8")) for f in ("autopilot-sweep.yml", "autopilot.yml")}
+
+
+def _token_steps(wf, job):
+    return [s for s in wf["jobs"][job]["steps"] if "create-github-app-token" in str(s.get("uses", ""))]
+
+
+def test_1439_the_runner_pools_token_is_the_approved_one_and_no_other():
+    assert pool_token_problems(_shipped()) == []
+    # The end mints it only for an agent's step that ran out of time.
+    end = [s for s in _token_steps(_shipped()["autopilot.yml"], "apply") if "repositories" not in (s.get("with") or {})]
+    assert len(end) == 1 and "needs.work.outputs.timed-out == 'true'" in end[0]["if"]
+
+
+@pytest.mark.parametrize("change", ["wider", "write", "repository-key", "elsewhere", "twice", "gone", "pool-secret", "pool-permission", "older-wider"])
+def test_1439_anything_beyond_the_approved_token_is_refused(change):
+    wfs = _shipped()
+    sweep, ap = wfs["autopilot-sweep.yml"], wfs["autopilot.yml"]
+    pool = _token_steps(sweep, "pool")[0]
+    if change == "wider":
+        pool["with"]["permission-contents"] = "read"
+    elif change == "write":
+        pool["with"]["permission-actions"] = "write"
+    elif change == "repository-key":
+        pool["with"]["private-key"] = "${{ secrets.OTHER_KEY }}"
+    elif change == "elsewhere":
+        sweep["jobs"]["sweep"]["steps"].insert(0, json.loads(json.dumps(pool)))
+    elif change == "twice":
+        ap["jobs"]["apply"]["steps"].insert(0, json.loads(json.dumps(pool)))
+    elif change == "gone":
+        sweep["jobs"]["pool"]["steps"].remove(pool)
+    elif change == "pool-secret":
+        sweep["jobs"]["pool"]["env"] = {"X": "${{ secrets.ANTHROPIC_API_KEY }}"}
+    elif change == "pool-permission":
+        sweep["jobs"]["pool"]["permissions"] = {"actions": "read"}
+    elif change == "older-wider":
+        repos = [t for t in _token_steps(sweep, "repos") if "repositories" not in t["with"]][0]
+        repos["with"]["permission-actions"] = "read"
+    assert pool_token_problems(wfs) != []
+
+
+def test_1439_the_suppressions_cover_the_runner_pools_token_alone():
+    # zizmor's github-app finding sits on a token's `owner:` line, and a
+    # suppression names the fingerprint of that line: each of the two
+    # entries of #1439 must match the pool token's line and no other.
+    import hashlib
+    fp = lambda line: hashlib.sha1(" ".join(line.split()).encode()).hexdigest()[:12]
+    entries = yaml.safe_load((ROOT / ".github/review-suppressions.yml").read_text(encoding="utf-8"))["suppressions"]
+    for file in ("autopilot-sweep.yml", "autopilot.yml"):
+        mine = [e for e in entries if e["rule"] == "zizmor.github-app" and e["file"] == f".github/workflows/{file}"]
+        assert len(mine) == 1, file
+        lines = (ROOT / ".github/workflows" / file).read_text(encoding="utf-8").splitlines()
+        hits = [l.strip() for l in lines if fp(l) == mine[0]["fingerprint"]]
+        assert hits == ["owner: ${{ github.repository_owner }} # the runner pool's read, across the organisation (#1439)"], (file, hits)

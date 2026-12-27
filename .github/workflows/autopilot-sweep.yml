@@ -148,7 +148,19 @@ name: Autopilot in step with main
 # GitHub's transient error; `infra_rerun` on its board, written by the run's
 # end) gets that run's failed jobs re-run once it has completed
 # (scripts/autopilot.py sweep infra-rerun, with the token's actions: write),
-# and the key cleared; the third attempt that fails that way stops instead.
+# and the key cleared; the third attempt that fails that way waits for an
+# infrastructure retry instead (#1439 C3: `infra_retry` on its board): once
+# the runner pool has no job queued (autopilot.py pool, read once per sweep
+# by the `pool` job, with a token that only reads the organisation's runs and
+# jobs) and an hour has
+# passed, `sweep infra-retry` asks `autopilot:continue` and counts it in
+# `infra_retries`; after three, a person has it (`needs-human`). A check of
+# an autopilot pull request cancelled or timed out while more than
+# `busy-queue` jobs are queued waits (head-checks' `wait`, `pool_wait` on
+# its board) and starts no fix round (#1439 C2). A missed start while the
+# autopilot runs in use fill `autopilot-capacity`'s caps waits
+# (`capacity_wait`, "Waits for capacity: <n> of <cap> autopilot runs in
+# use"), spending no try (#1439 C1, autopilot.py runs-in-use).
 # An open, non-draft pull request (any author's) whose head's checks all
 # finished green while GitHub still expects one, or whose last merge
 # decision failed under an engine older than the latest release, has the
@@ -434,10 +446,60 @@ jobs:
           echo "To sweep: $list"
           echo "list=$list" >> "$GITHUB_OUTPUT"
 
+  # #1439: the runner pool, read once per sweep across the organisation's
+  # repositories (their workflow runs and jobs, nothing else): the jobs
+  # queued for the self-hosted runners (label `diluxone`) and the autopilot
+  # runs queued or in progress, for `autopilot-capacity`'s `busy-queue` and
+  # `org`. It never fails the sweep: a count it cannot read is empty (the
+  # pool not busy; a start waits).
+  pool:
+    name: The runner pool
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest # fresh: it holds the bot's key, that may only read the organisation's runs (#287)
+    timeout-minutes: 10
+    permissions: {}
+    outputs:
+      queued: ${{ steps.read.outputs.queued }}
+      in-use: ${{ steps.read.outputs.in-use }}
+    steps:
+      - name: App token (the runner pool, read)
+        id: bot
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }} # the runner pool's read, across the organisation (#1439)
+          permission-actions: read # the workflow runs queued or in progress, and their jobs
+          permission-metadata: read
+
+      - name: The organisation's scripts
+        env:
+          REF: ${{ job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD || true
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh .dx-central || true
+
+      - name: The queue and the runs in use
+        id: read
+        env:
+          ORG_TOKEN: ${{ steps.bot.outputs.token }}
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          [ -f .dx-central/scripts/autopilot.py ] || { echo "::warning::The central scripts could not be fetched: the runner pool is not read."; exit 0; }
+          got=$(GITHUB_REPOSITORY="$OWNER/.github" python3 .dx-central/scripts/autopilot.py pool) || got=""
+          queued=$(sed -n 's/^queued=\([0-9]*\)$/\1/p' <<<"$got"); in_use=$(sed -n 's/^in-use=\([0-9]*\)$/\1/p' <<<"$got")
+          echo "Jobs queued for the runner pool: ${queued:-unknown}; autopilot runs in use: ${in_use:-unknown}."
+          { echo "queued=$queued"; echo "in-use=$in_use"; } >> "$GITHUB_OUTPUT"
+
   sweep:
     name: Autopilot pull requests in step with main
-    needs: repos
-    if: needs.repos.outputs.list != '' && needs.repos.outputs.list != '[]'
+    needs: [repos, pool]
+    # #1439: whatever the `pool` job did; its counts empty when it failed.
+    if: ${{ !cancelled() && needs.repos.result == 'success' && needs.repos.outputs.list != '' && needs.repos.outputs.list != '[]' }}
     runs-on: ubuntu-latest # fresh: it holds the bot's key, with contents: write on the repository it sweeps (#287)
     # #1614: a repository with many open pull requests, or a wait on the
     # App's API limit, takes more than 15 minutes, and what a cut leaves out
@@ -540,8 +602,14 @@ jobs:
           REPO: ${{ matrix.repo }}
           # #1547: what the hold's predicate reads, as the start pass does.
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+          # #1439 C2: the runner pool's queue, as the `pool` job read it.
+          POOL_QUEUED: ${{ needs.pool.outputs.queued }}
         run: |
           set -euo pipefail
+          # #1439 C2: the jobs queued for the self-hosted runners, read once
+          # per sweep by the `pool` job, for every pull request here
+          # (head-checks: a check cut while the pool is busy waits, with no
+          # fix round); unread, empty, and the pool counts as not busy.
           # The catch-up and the wait for the core are on the issue's board
           # (#802), never in a label (#805).
           if [ -n "$REPO" ]; then where=(--repo "$REPO"); else where=(--owner "$OWNER"); fi
@@ -658,7 +726,9 @@ jobs:
             # board, with both runs' links, whatever the step. #1745: so are
             # the same code-scanning alerts after its round (`scan-same`) and
             # alerts that could not be read (an `unreadable` step of `scan`).
-            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or (.step == "unreadable" and .scan == true))]'
+            # #1439 C2: so is a check cut while the runner pool is busy
+            # (`wait`): its attempt is not counted when it runs again.
+            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or .step == "wait" or (.step == "unreadable" and .scan == true))]'
             if [ "$head_steps" != null ] && jq -e "$board_only | length > 0" >/dev/null <<<"$head_steps"; then
               GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c "$board_only" <<<"$head_steps")" || true
@@ -877,6 +947,14 @@ jobs:
             if [ "$(jq -c '.infra_rerun // null' <<<"$st")" != null ]; then
               GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py sweep infra-rerun \
                 || { echo "::warning::$repo#$n: its run could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; }
+            fi
+            # #1439 C3: work the infrastructure failed past its free rounds
+            # (`infra_retry` on its board): once the runner pool is idle
+            # (POOL_QUEUED) and an hour passed, it starts again; after three
+            # retries, a person has it.
+            if [ "$(jq -c '.infra_retry // null' <<<"$st")" != null ]; then
+              GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py sweep infra-retry \
+                || { echo "::warning::$repo#$n: its infrastructure retry could not be asked for; the next sweep tries again."; failed="$failed $repo#$n"; }
             fi
             waits=$(jq -c '.core_wait // null' <<<"$st")
             case $waits in null|false) continue ;; esac
@@ -1313,8 +1391,16 @@ jobs:
           # #1369: the token scoped to this repository's family, for a
           # split whose parts are in several of its repositories.
           FAMILY_TOKEN: ${{ steps.famsweep.outputs.token }}
+          # #1439 C1: the organisation's autopilot runs in use, as the `pool`
+          # job read them (empty: unread, and a start waits).
+          ORG_IN_USE: ${{ needs.pool.outputs.in-use }}
         run: |
           set -euo pipefail
+          # #1439 C1: the autopilot runs queued or in progress, per
+          # repository (read once, then counted up with each start here) and
+          # across the organisation, for `autopilot-capacity`'s caps.
+          declare -A in_use=()
+          org_in_use=""
           # #1438: the candidates of acceptance (autopilot.py candidates, the
           # searches of accept-queries), each one started only when the one
           # predicate says it is accepted. Search gives 1000 at most: when it
@@ -1515,17 +1601,41 @@ jobs:
                 || echo "::warning::$repo#$n: the question on its blocker could not be asked."
             fi
             busy=""
+            use=null
             case $(jq -r .action <<<"$step") in
-              spec|split|draft) busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)" ;;
+              spec|split|draft)
+                busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                # A count that cannot be read is null (the start waits); no
+                # count at all (scripts older than #1439), no cap.
+                if [ -z "${in_use[$repo]+x}" ]; then
+                  got=$(GITHUB_REPOSITORY="$repo" python3 .dx-central/scripts/autopilot.py runs-in-use) || got='{"repo": null, "org": null}'
+                  if jq -e 'type == "object" and has("repo")' <<<"$got" >/dev/null 2>&1; then
+                    in_use[$repo]=$(jq -r '.repo // "null"' <<<"$got")
+                    [ -n "$org_in_use" ] || org_in_use=$(jq -r 'if .org == false then "false" else (.org // "null") end' <<<"$got")
+                  else
+                    in_use[$repo]=none
+                  fi
+                fi
+                [ "${in_use[$repo]}" = none ] || use=$(jq -cn --argjson r "${in_use[$repo]}" --argjson o "${org_in_use:-false}" '{repo: $r, org: $o}') ;;
             esac
             out=$(jq -n --argjson step "$step" --argjson board "$board" --argjson labels "$labels" --arg busy "$busy" \
-              --slurpfile prs "$prs" --argjson number "$n" --argjson closed "${closed:-null}" \
-              '{step: $step, board: $board, labels: $labels, busy: $busy, prs: $prs[0], number: $number, closed: $closed}' \
-              | python3 .dx-central/scripts/autopilot.py sweep start) || { echo "::warning::$repo#$n: sweep start could not say."; continue; }
+              --slurpfile prs "$prs" --argjson number "$n" --argjson closed "${closed:-null}" --argjson use "$use" \
+              '{step: $step, board: $board, labels: $labels, busy: $busy, prs: $prs[0], number: $number, closed: $closed}
+               + (if $use == null then {} else {in_use: $use} end)' \
+              | REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep start) || { echo "::warning::$repo#$n: sweep start could not say."; continue; }
             at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             tries=$(jq -r '[(.swept_tries // 0 | numbers), (if (.swept_start // "") != "" then 1 else 0 end)] | max' <<<"$board")
             case ${out%%$'\t'*} in
               start) ;;
+              wait)
+                # #1439 C1: the runs in use fill a cap: its board says so,
+                # no try is spent, and a later sweep starts it.
+                echo "$repo#$n: not started: ${out#*$'\t'}"
+                if [ "$(jq -r '.capacity_wait // ""' <<<"$board")" != "${out#*$'\t'}" ]; then
+                  GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "capacity_wait=$(jq -cn --arg v "${out#*$'\t'}" '$v')" >/dev/null \
+                    || echo "::warning::$repo#$n: its board could not say it waits for capacity."
+                fi
+                continue ;;
               say)
                 # #1438 C3: its tries spent, said once (the mark, and
                 # `swept_said` first); no `needs-human`, nobody assigned.
@@ -1544,9 +1654,12 @@ jobs:
             echo "$repo#$n: a missed start: it starts (${out#*$'\t'})"
             # #1438 C3: the time and the count of this try, before the label.
             prev_at=$(jq -c '.swept_start // null' <<<"$board"); prev_tries=$(jq -c '.swept_tries // null' <<<"$board")
-            if ! GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "swept_start=\"$at\"" "swept_tries=$((tries + 1))" >/dev/null; then
+            if ! GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "swept_start=\"$at\"" "swept_tries=$((tries + 1))" capacity_wait= >/dev/null; then
               echo "::warning::$repo#$n: its board could not be written; no continue."; continue
             fi
+            # #1439 C1: this start takes a slot.
+            case ${in_use[$repo]:-null} in null|none) ;; *) in_use[$repo]=$((in_use[$repo] + 1)) ;; esac
+            case $org_in_use in ''|null|false) ;; *) org_in_use=$((org_in_use + 1)) ;; esac
             gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
             gh issue edit "$n" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
             gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null && continue

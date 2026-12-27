@@ -149,6 +149,9 @@ def test_the_first_and_second_failure_are_rerun_with_no_needs_human(tmp_path, mo
 
 def test_the_third_failure_stops_with_needs_human_and_the_line(tmp_path, monkeypatch):
     w = World(tmp_path, monkeypatch, 3)
+    # #1439 C3: once its infrastructure retries are spent; before, it waits
+    # for the runner pool (tests/workflows/test_autopilot_capacity.py).
+    w.ap.set_board("o/r", 7, infra_retries=3)
     w.end()
     assert w.labelled("needs-human"), w.calls
     bodies = [a[a.index("--body") + 1] for a in w.said()]

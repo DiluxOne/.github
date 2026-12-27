@@ -125,7 +125,7 @@ def autonomy_widens(base, head, where):
     base, head = base if isinstance(base, dict) else {}, head if isinstance(head, dict) else {}
     out = []
     say = lambda what: out.append(f"{where}: {what}")
-    known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "split", "constitution", "person-only", "person-merges",
+    known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "split", "autopilot-capacity", "constitution", "person-only", "person-merges",
              "autopilot-mode", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
     if head.get("autopilot") is True and base.get("autopilot") is not True:
         say("the autopilot switched on")
@@ -144,6 +144,15 @@ def autonomy_widens(base, head, where):
         if key not in bsp or not isinstance(value, (int, float)) or value > bsp[key]:
             if value != bsp.get(key):
                 say(f"split.{key} raised")
+    # #1439: the runner pool's capacity; raising any value widens.
+    hc, bc = head.get("autopilot-capacity") or {}, base.get("autopilot-capacity") or {}
+    for key, value in (hc.items() if isinstance(hc, dict) else []):
+        if key not in bc or not isinstance(value, int) or value > bc[key]:
+            if value != bc.get(key):
+                say(f"autopilot-capacity.{key} raised")
+    for key in (bc if isinstance(bc, dict) and isinstance(hc, dict) else {}):
+        if key not in hc:
+            say(f"autopilot-capacity.{key} removed")
     for key in ("constitution", "person-only", "person-merges"):
         gone = [p for p in as_list(base.get(key)) if p not in as_list(head.get(key))]
         if gone:
@@ -609,6 +618,9 @@ def self_test():
     ok("#1229 a person-only path removed widens", w(setter(lambda p: p["person-only"].remove("scripts/autonomy.py"))), ["p: person-only: scripts/autonomy.py removed"])
     ok("#1229 the person-only paths in force: the policy's", "policy/**" in person_only_paths(), True)
     ok("a person-merges label removed widens", w(setter(lambda p: p.__setitem__("person-merges", []))), ["p: person-merges: security removed"])
+    ok("#1439 a higher runner cap widens, a lower one does not",
+       (w(setter(lambda p: p["autopilot-capacity"].__setitem__("org", 9))), w(setter(lambda p: p["autopilot-capacity"].__setitem__("org", 4)))),
+       (["p: autopilot-capacity.org raised"], []))
     ok("more budget widens", w(setter(lambda p: p["budgets-usd"].__setitem__("autopilot-work", 50))), ["p: budgets-usd.autopilot-work raised"])
     ok("more rounds widen", w(setter(lambda p: p.__setitem__("autopilot-rounds", 9))), ["p: autopilot-rounds raised"])
     ok("a lane switched off does not", w(setter(lambda p: p["lanes"]["platform"].__setitem__("enabled", False))), [])

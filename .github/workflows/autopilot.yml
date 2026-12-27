@@ -56,10 +56,13 @@ name: Autopilot
 #                   a run an answer to its question started, or whose
 #                   runner was lost, is free and does not count (#479; one
 #                   whose job's log shows the infrastructure failed is
-#                   re-run by the hourly sweep, twice at most, before
-#                   `needs-human`, #1062 C4; one GitHub's network kept from
-#                   starting, its agent never run, is re-run once, free,
-#                   and then stops naming the network, #1329; every fetch
+#                   re-run by the hourly sweep, twice at most, #1062 C4;
+#                   one GitHub's network kept from starting, its agent
+#                   never run, is re-run once, free, #1329; past those, it
+#                   waits for the runner pool to be idle and the sweep
+#                   retries it, three times at most before `needs-human`,
+#                   #1439 C3, as one whose agent's step ran out of time
+#                   while the pool was busy, #1439 C5; every fetch
 #                   from github.com is tried 5 times, 10 to 80 s apart), and
 #                   so is one whose `make pre-pr` failed after the agent's
 #                   step (#673), or whose commits `apply` refused because
@@ -562,6 +565,11 @@ jobs:
       default: ${{ steps.when.outputs.default }}
       budget-spec: ${{ steps.when.outputs.budget-spec }}
       budget-work: ${{ steps.when.outputs.budget-work }}
+      # #1439: `verify`'s time limit (policy/autonomy.yml
+      # autopilot-capacity.verify-timeout-minutes, a repository only
+      # lowering it), and its `make pre-pr` step's, 10 minutes under it.
+      verify-timeout: ${{ steps.when.outputs.verify-timeout }}
+      verify-step-timeout: ${{ steps.when.outputs.verify-step-timeout }}
       # The test repository's fixed change (#563, kinds/engine-test/pack.yml
       # `autopilot: fixed-change`): `true`, and no model is called.
       fixed: ${{ steps.task.outputs.fixed }}
@@ -1561,6 +1569,15 @@ jobs:
             ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set queue_fix= >/dev/null \
               || echo "::warning::#$PR's board: the merge queue's drop could not be cleared."
           fi
+          # #1439 C1: a start while the repository's autopilot runs (this
+          # one left out) fill `autopilot-capacity`'s `per-repo` waits:
+          # `capacity_wait` on the issue's board, and the hourly sweep
+          # starts it once a slot frees (the organisation's cap is read
+          # there). A count that cannot be read starts it, as before.
+          if [ "${AS:-}" = start ] && grep -q '^def capacity_wait' .dx-central/scripts/autopilot.py; then
+            wait=$(OWN_RUN="$GITHUB_RUN_ID" NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py capacity-gate) || wait=""
+            [ -z "$wait" ] || no_round "$wait" "the hourly sweep starts it once a slot frees" ""
+          fi
           echo "go=true" >> "$GITHUB_OUTPUT"
       - name: When it starts
         id: when
@@ -1587,6 +1604,11 @@ jobs:
           pol=$(REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autonomy.py policy)
           work_key=autopilot-work; [ "$MODE" != fix ] || work_key=autopilot-fix
           { echo "budget-spec=$(jq -r '."budgets-usd"."autopilot-spec" // 3' <<<"$pol")"; echo "budget-work=$(jq -r --arg k "$work_key" '."budgets-usd"[$k] // (if $k == "autopilot-fix" then 10 else 20 end)' <<<"$pol")"; } >> "$GITHUB_OUTPUT"
+          # #1439: what `verify` may take, from autopilot-capacity (180
+          # minutes when it names none; never under 20, so its step keeps
+          # 10 under the job's and its deadline 5 under the step's).
+          verify=$(jq -r '."autopilot-capacity"."verify-timeout-minutes" // 180 | if type == "number" then ([., 20] | max | floor) else 180 end' <<<"$pol")
+          { echo "verify-timeout=$verify"; echo "verify-step-timeout=$((verify - 10))"; } >> "$GITHUB_OUTPUT"
           echo "default=$(gh repo view "$GITHUB_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)" >> "$GITHUB_OUTPUT"
           # A fix round's head before it: the end rule tells a round that
           # pushed from one that did not.
@@ -3066,6 +3088,8 @@ jobs:
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
       outcome: ${{ needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || steps.work.outcome }}
+      # #1439 C5: `true` when the agent's step ran into its own limit.
+      timed-out: ${{ steps.timed.outputs.out }}
       # #1400: the model's limit with more tokens loaded: the end writes a
       # wait that has already passed.
       token-short: ${{ steps.work-switch.outputs.short }}
@@ -3314,6 +3338,17 @@ jobs:
             --permission-mode dontAsk
             --disallowedTools "Monitor"
 
+      # #1439 C5: whether "Claude works" ran into its own limit (it failed
+      # at its deadline plus the margin): the end then reads the runner
+      # pool's queue, and a step cut on a busy pool is a free run, retried.
+      - name: Whether the agent ran out of time (#1439)
+        id: timed
+        if: ${{ always() && (steps.work.outcome == 'failure' || steps.work.outcome == 'cancelled') }}
+        env:
+          OUTCOME: ${{ steps.work.outcome }}
+          DEADLINE: ${{ steps.task.outputs.deadline }}
+        run: echo "out=$(python3 .dx-central/scripts/autopilot.py agent-timed-out)" >> "$GITHUB_OUTPUT"
+
       # #1400 C3: the model refused this step for its usage limit and more
       # tokens are loaded: `short`, the run ends as a wait that has already
       # passed, and the next sweep continues it with the next token that has
@@ -3536,7 +3571,9 @@ jobs:
     needs: [where, prep, draft, work]
     if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.work.outputs.verify == 'true' }}
     runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 360
+    # #1439: policy/autonomy.yml autopilot-capacity.verify-timeout-minutes
+    # (180 by default), from prep; it was a fixed 360.
+    timeout-minutes: ${{ fromJSON(needs.prep.outputs.verify-timeout || '180') }}
     permissions:
       contents: read
     outputs:
@@ -3582,7 +3619,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 360
+          TIMEOUT: ${{ fromJSON(needs.prep.outputs.verify-timeout || '180') }}
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -3654,10 +3691,10 @@ jobs:
           DX_IMAGES_PULL=true bash "$images" pull || echo "::warning::The images could not be pulled from the mirror: Docker pulls them from Docker Hub, whose anonymous pulls are rate-limited."
 
       # Once, whole, up to its own deadline (just under the step's limit,
-      # itself just under GitHub's six hours): its result is marked a
+      # itself 10 minutes under the job's, #1439): its result is marked a
       # time-out first, so a step killed on its limit still reads as one.
       - name: make pre-pr
-        timeout-minutes: 350
+        timeout-minutes: ${{ fromJSON(needs.prep.outputs.verify-step-timeout || '80') }}
         env:
           DX_BASE: ${{ needs.work.outputs.base }}
           # #1374: the round's `main`, as in the work job's steps.
@@ -3666,9 +3703,10 @@ jobs:
           NUMBER: ${{ needs.prep.outputs.issue }}
           PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
           BRANCH: ${{ needs.draft.outputs.branch || needs.prep.outputs.branch }}
+          STEP_MINUTES: ${{ needs.prep.outputs.verify-step-timeout || '80' }}
         run: |
           set -euo pipefail
-          DX_DEADLINE=$(( $(date +%s) + (350 - 5) * 60 )); export DX_DEADLINE
+          DX_DEADLINE=$(( $(date +%s) + (STEP_MINUTES - 5) * 60 )); export DX_DEADLINE
           python3 .dx-central/scripts/autopilot.py verify run .dx-verify
 
       # #1370: a part of a family removes no name another member uses in
@@ -4140,11 +4178,31 @@ jobs:
           permission-checks: read
           permission-actions: read # the run's failed jobs and their logs (#1062 C4)
 
+      # #1439 C5: the runner pool's queue, read once by the end across the
+      # organisation's repositories (their runs and jobs, nothing else),
+      # for an agent's step that ran out of time. Not minted, the pool
+      # counts as not busy.
+      - name: App token (the runner pool, read)
+        id: pool
+        if: ${{ always() && needs.work.outputs.timed-out == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }} # the runner pool's read, across the organisation (#1439)
+          permission-actions: read # the workflow runs queued or in progress, and their jobs
+          permission-metadata: read
+
       - name: The end rule
         id: end
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot-end.outputs.token }}
+          # #1439 C5: the agent's step ran out of time, and the token that
+          # reads the runner pool's queue.
+          AGENT_TIMED_OUT: ${{ needs.work.outputs.timed-out }}
+          ORG_TOKEN: ${{ steps.pool.outputs.token }}
           MODE: ${{ needs.prep.outputs.mode }}
           NUMBER: ${{ needs.prep.outputs.issue }}
           PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
@@ -4163,7 +4221,9 @@ jobs:
           # #1062 C4: the Spec's and `make pre-pr`'s jobs, read the same way:
           # one that failed with no verdict has its log read, and an
           # infrastructure failure is re-run by the hourly sweep, twice at
-          # most (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT), before needs-human.
+          # most (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT), then retried once the
+          # runner pool is idle, three times at most, before needs-human
+          # (#1439 C3).
           SPEC_RESULT: ${{ needs.spec.result }}
           SPEC_AGENT: ${{ needs.spec.outputs.outcome }}
           VERIFY_RESULT: ${{ needs.verify.result }}
