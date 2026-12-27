@@ -56,10 +56,13 @@ name: Autopilot
 #                   a run an answer to its question started, or whose
 #                   runner was lost, is free and does not count (#479; one
 #                   whose job's log shows the infrastructure failed is
-#                   re-run by the hourly sweep, twice at most, before
-#                   `needs-human`, #1062 C4; one GitHub's network kept from
-#                   starting, its agent never run, is re-run once, free,
-#                   and then stops naming the network, #1329; every fetch
+#                   re-run by the hourly sweep, twice at most, #1062 C4;
+#                   one GitHub's network kept from starting, its agent
+#                   never run, is re-run once, free, #1329; past those, it
+#                   waits for the runner pool to be idle and the sweep
+#                   retries it, three times at most before `needs-human`,
+#                   #1439 C3, as one whose agent's step ran out of time
+#                   while the pool was busy, #1439 C5; every fetch
 #                   from github.com is tried 5 times, 10 to 80 s apart), and
 #                   so is one whose `make pre-pr` failed after the agent's
 #                   step (#673), or whose commits `apply` refused because
@@ -4218,7 +4221,9 @@ jobs:
           # #1062 C4: the Spec's and `make pre-pr`'s jobs, read the same way:
           # one that failed with no verdict has its log read, and an
           # infrastructure failure is re-run by the hourly sweep, twice at
-          # most (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT), before needs-human.
+          # most (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT), then retried once the
+          # runner pool is idle, three times at most, before needs-human
+          # (#1439 C3).
           SPEC_RESULT: ${{ needs.spec.result }}
           SPEC_AGENT: ${{ needs.spec.outputs.outcome }}
           VERIFY_RESULT: ${{ needs.verify.result }}
