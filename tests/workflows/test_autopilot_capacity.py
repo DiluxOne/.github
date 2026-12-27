@@ -327,6 +327,11 @@ def test_c5_a_step_timed_out_on_a_busy_pool_is_free_and_retried():
     # Free, as a lost runner is.
     assert mod.free_end("continue", False, False, False, False, False, timed_out_busy=True) is True
     assert mod.free_end("continue", False, False, False, False, False) is False
+    # Free only while infrastructure retries are left: after the third it
+    # counts towards the run cap (the second review of 14:37Z on #1776).
+    assert mod.free_end("continue", False, False, False, False, False, timed_out_busy=True, infra_retries=2) is True
+    assert mod.free_end("continue", False, False, False, False, False, timed_out_busy=True, infra_retries=3) is False
+    assert mod.free_end("continue", False, False, True, False, False, timed_out_busy=True, infra_retries=3) is True
     # Retried even at the runs cap, while infrastructure retries are left.
     assert mod.end_verdict("continue", "8", True, False, 1, 3, False, 5, 5, timed_out_busy=True, infra_retries=0) == "retry"
     assert mod.end_verdict("continue", "8", True, False, 1, 3, False, 5, 5) == "silent"
@@ -360,6 +365,17 @@ def test_c5_the_end_retries_it_by_the_sweep_with_no_needs_human(tmp_path, monkey
     # The run is free on the pull request's board.
     pr_board, _ = w.ap.board_state("o/r", 8, "pr")
     assert [r.get("free") for r in pr_board["runs"]][-1] is True
+
+
+def test_c5_its_retries_spent_the_run_counts_towards_the_cap(tmp_path, monkeypatch):
+    w = end_world(tmp_path, monkeypatch, 10)
+    w.ap.set_board("o/r", 7, infra_retries=3)
+    w.end()
+    assert w.verdict() != "retry"
+    pr_board, _ = w.ap.board_state("o/r", 8, "pr")
+    assert [r.get("free") for r in pr_board["runs"]][-1] is not True
+    st, _ = w.ap.board_state("o/r", 7)
+    assert not st.get("infra_retry")
 
 
 def test_c5_on_an_idle_pool_the_end_is_as_before(tmp_path, monkeypatch):

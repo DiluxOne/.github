@@ -1598,7 +1598,7 @@ def agent_timed_out(outcome, deadline, now=None):
     return str(outcome or "") in ("failure", "cancelled") and now >= deadline + AGENT_LIMIT_AFTER_DEADLINE
 
 
-def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False, swept_idle=False, timed_out_busy=False):
+def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False, swept_idle=False, timed_out_busy=False, infra_retries=0):
     """Whether the run that ends is free on the pull request's board: its
     runner was lost (#479), its `make pre-pr` held `ready` back (#673), or
     apply-and-end refused its commits because they do not build on the
@@ -1610,10 +1610,13 @@ def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False
     One the sweep started that changed nothing of the pull request's
     (#1519, `swept_idle`) is free as well, and so is one whose agent's step
     timed out while the runner pool was busy (#1439 C5, `timed_out_busy`),
-    as a lost runner is. Pure."""
+    as a lost runner is, while fewer than INFRA_RETRIES were spent
+    (`infra_retries`, the issue's board); after that it counts towards the
+    run cap. Pure."""
     if model_limited:
         return True
-    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused or swept_idle or timed_out_busy)
+    busy = timed_out_busy and infra_retries < INFRA_RETRIES
+    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused or swept_idle or busy)
 
 
 # #1377: a lost round. apply-and-end refused the round's commits because the
@@ -21078,6 +21081,11 @@ def main(argv):
                 except RuntimeError as err:
                     print(f"::warning::#{number}'s board could not be read ({str(err)[:200]}): no infrastructure retry.")
                     infra_spent = INFRA_RETRIES
+            elif timed_busy:
+                # No issue's board to count on: not free, no retry.
+                infra_spent = INFRA_RETRIES
+            if timed_busy and infra_spent >= INFRA_RETRIES:
+                print(f"Its {INFRA_RETRIES} infrastructure retries are spent: the run counts towards the cap.")
         if pr:
             info = pr_json(repo, pr, "body,isDraft,headRefOid")
             draft_ = info["isDraft"]
@@ -21104,7 +21112,7 @@ def main(argv):
             # #856 C1: apply-and-end refused the agent's commits, which do
             # not build on the branch as GitHub has it: free, and it stops.
             refused = bool(os.environ.get("REFUSED"))
-            free = free_end(mode, stopped, asked, lost, held_back, refused, timed_out_busy=timed_busy)
+            free = free_end(mode, stopped, asked, lost, held_back, refused, timed_out_busy=timed_busy, infra_retries=infra_spent)
             st, intact = board_state(repo, pr, "pr")
             if not intact:
                 # Edited by hand: the most restrictive count, no continue.
@@ -21145,7 +21153,7 @@ def main(argv):
                 # (HEAD_BEFORE is a fix round's); without it, it counts.
                 began = os.environ.get("HEAD_START", "")
                 swept_idle = swept_run(st, runs) and bool(began) and (info["headRefOid"] == began or merged_main_only(repo, began, info["headRefOid"]))
-                free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle, timed_out_busy=timed_busy)
+                free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle, timed_out_busy=timed_busy, infra_retries=infra_spent)
                 freed = freed_runs(st, runs, free)
                 if freed is not None:
                     st = dict(st, runs=freed)
@@ -21300,7 +21308,7 @@ def main(argv):
             line, is_check = silent_log_line(line, tail, last_check_line(check_log) if check_log and not line else None)
         if in_queue:
             pass
-        elif v == "retry" and timed_busy and number:
+        elif v == "retry" and timed_busy and number and infra_spent < INFRA_RETRIES:
             # #1439 C5: the agent's step timed out on a busy runner pool:
             # free, and retried as an infrastructure failure (C3): the
             # hourly sweep starts it again once the pool is idle.
