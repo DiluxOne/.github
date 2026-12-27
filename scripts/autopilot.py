@@ -17028,6 +17028,35 @@ def finish_stop(repo, number, pr, why, prepr=None):
     return 0
 
 
+INHERITED_WHY = "`make pre-pr` failed after the agent's step, at a step that fails on the default branch too."
+
+
+def end_inherited(repo, number, pr, held_back, prepr_verdict, tail, compare=None, stop=None):
+    """#1461 C1, C5: the end of a round whose `make pre-pr` failed after the
+    agent's step (`held_back`, the `verify` job's verdict `fail`) compares
+    its first error line (prepr_error_line of `tail`) with the default
+    branch, as finish_stop does: `red`, it is inherited, and the pull
+    request waits for main (stop_main_red: its issue, no `needs-human`,
+    nobody asked, resumed by the sweep); `green` or `unknown`, it is the
+    pull request's and today's path goes on. True when it stopped on
+    main's failure. `compare` and `stop` stand in for main_head_compare
+    and stop_main_red. Never raises: an unread comparison is today's path."""
+    if not pr or not held_back or prepr_verdict != "fail":
+        return False
+    line = prepr_error_line(tail)
+    if not line:
+        return False
+    try:
+        verdict, got, sha = (compare or main_head_compare)(repo, line)
+        if verdict != "red":
+            print(f"The failed `make pre-pr` step is the pull request's ({verdict}: {inline_text(scrub(str(got)), 200) if verdict != 'green' else 'it passes on main'}).")
+            return False
+        return (stop or stop_main_red)(repo, number, pr, INHERITED_WHY, line, got, sha) == 0
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+        print(f"::warning::The failed `make pre-pr` could not be compared with the default branch ({str(err)[:200]}): it is the pull request's.")
+        return False
+
+
 def model_limited_end(repo, number, pr, mode, reset):
     """The end of a run whose agent the model refused for its usage limit
     (#1330): `model_limited` {reset, job: MODE} and its wait on the pull
@@ -21201,6 +21230,10 @@ def main(argv):
         # failed the same way stops instead of starting another.
         before = previous_signature(comments, started) if held_back and prepr_verdict in ("fail", TIMEOUT) else ""
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
+        # #1461 C1, C5: a failed `make pre-pr` compared with the default
+        # branch: inherited, the pull request waits for main (no round
+        # spent, no `needs-human`); the pull request's own, as before.
+        inherited = end_inherited(repo, number, pr, held_back, prepr_verdict, tail)
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
                         prepr_passed, conflict_left, silent_streak=streak, rounds_left=rounds_ok,
                         lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0, green=green,
@@ -21209,6 +21242,10 @@ def main(argv):
         if merged_lost:
             # #1377: the pull request merged while the round worked: no
             # round follows; the issue says what was left out.
+            v = "stopped"
+        if inherited:
+            # #1461 C1: stopped on main's failure (stop_main_red wrote its
+            # stop, board and wait): no fix round, nobody asked.
             v = "stopped"
         if pr and number and question_verdict(v, True, stopped, asked) != v:
             # #1709: a round that started while the question waited (or one
@@ -21244,7 +21281,7 @@ def main(argv):
             print("The sweep started it and it changed nothing of the pull request's: the run does not count towards the cap (#1519).")
         if pr and free and not lost and not held_back and refused:
             print("Its commits do not build on the branch as GitHub has it: the run does not count towards the cap (#856).")
-        if held_back:
+        if held_back and not inherited:
             print(f"`make pre-pr` after the agent's step: {prepr_verdict}. The run does not count towards the cap (#673).")
             if repeated:
                 print("It failed with the same failure as the round before: the autopilot stops (#682).")
@@ -21363,7 +21400,7 @@ def main(argv):
                         set_board(repo, number, core_started=None)
                 except RuntimeError as err:
                     print(f"::warning::{err}")
-        elif lost_entry and (merged_lost or v in ("continue", "stopped")) and not stopped and not asked:
+        elif lost_entry and (merged_lost or v in ("continue", "stopped")) and not stopped and not asked and not inherited:
             # #1377: said where it happened, with the link to the work: on
             # the issue when the pull request merged meanwhile; else on the
             # pull request, and the second loss in a row goes to a person.
