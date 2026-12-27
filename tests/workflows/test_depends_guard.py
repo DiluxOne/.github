@@ -18,13 +18,13 @@ AUTOPILOT = ROOT / "scripts" / "autopilot.py"
 DEPENDS = ROOT / "scripts" / "depends.py"
 
 
-def env(tmp_path, actor):
+def env(tmp_path, actor, key="blocking_issue"):
     blocker = {"number": 7, "id": 70007, "state": "open", "repository_url": "https://api.github.com/repos/o/r"}
     api = {"repos/o/r": {"private": False}, "repos/o/r/issues/7": blocker,
            "repos/o/r/issues/5/dependencies/blocked_by?per_page=100": [],
            "repos/o/r/issues/5/timeline?per_page=100": [
                {"event": "labeled", "actor": {"login": "boss"}},
-               {"event": "blocked_by_removed", "actor": {"login": actor}, "blocking_issue": blocker}]}
+               {"event": "blocked_by_removed", "actor": {"login": actor}, key: blocker}]}
     (tmp_path / "api.json").write_text(json.dumps(api), encoding="utf-8")
     seal = tmp_path / "receipts" / "issues" / "5" / "prd-2026-12-01T00:00:00Z.json"
     seal.parent.mkdir(parents=True, exist_ok=True)
@@ -65,6 +65,16 @@ def test_the_sweep_puts_it_back(tmp_path):
 
 def test_a_deciders_change_is_sealed(tmp_path):
     ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=env(tmp_path, "boss"), capture_output=True, text=True)
+    assert ran.returncode == 0, ran.stderr
+    assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
+    seals = list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))
+    assert len(seals) == 1 and json.loads(seals[0].read_text())["blocked_by"] == []
+
+
+def test_a_deciders_change_in_the_rest_shape_is_sealed(tmp_path):
+    """#1766: GitHub's REST timeline names the other issue `blocked_by`;
+    read there, a decider's change is sealed, not undone."""
+    ran = subprocess.run([sys.executable, str(DEPENDS), "guard"], env=env(tmp_path, "boss", key="blocked_by"), capture_output=True, text=True)
     assert ran.returncode == 0, ran.stderr
     assert not [c for c in calls(tmp_path) if c[0] in ("POST", "DELETE")]
     seals = list((tmp_path / "receipts" / "issues" / "5").glob("depends-*.json"))

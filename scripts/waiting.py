@@ -203,7 +203,7 @@ FIELDS = """__typename
         comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } }
         commits(last: 1) { nodes { commit { oid statusCheckRollup { state contexts(first: 100) {
           pageInfo { hasNextPage endCursor }
-          nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } }
+          nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on CheckRun { checkSuite { app { slug } } } ... on StatusContext { context state } } } } } } }
         closingIssuesReferences(first: 10) { nodes { number repository { nameWithOwner } labels(first: 30) { nodes { name } } parent { number }
           comments(first: 20) { totalCount nodes { author { login } body createdAt } } lastComments: comments(last: 20) { nodes { author { login } body createdAt } } } }
       }"""
@@ -250,6 +250,58 @@ def failed_checks(rollup):
     return out
 
 
+def _verdict_check():
+    """(check, app) of the engine's own verdict (org.yml `identities.gate`),
+    which keeps its own wait (#1745); ("", "") unread."""
+    try:
+        gate = (org.load().get("identities") or {}).get("gate") or {}
+    except (OSError, ValueError, AttributeError, TypeError):
+        return "", ""
+    return str(gate.get("check") or ""), str(gate.get("app") or "")
+
+
+def uncounted_red(rollup):
+    """(counted, other): the names of the head's failed checks (as
+    failed_checks reads them) the sweep counts (COUNTED_APPS), and those it
+    does not: a check run of another App, or a commit status (#1745). The
+    engine's own verdict is neither. Pure but for org.yml."""
+    counted, other = [], []
+    verdict = _verdict_check()
+    for c in ((rollup or {}).get("contexts") or {}).get("nodes") or []:
+        if not c:
+            continue
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            if (c.get("state") or "").upper() in FAILED_STATUS:
+                other.append(c.get("context") or "")
+            continue
+        if (c.get("conclusion") or "").upper() not in FAILED_RUN:
+            continue
+        app = (((c.get("checkSuite") or {}).get("app") or {}).get("slug")) or "github-actions"
+        name = c.get("name") or ""
+        if verdict[0] and (name, app) == verdict:
+            continue
+        (counted if app in COUNTED_APPS else other).append(name)
+    return counted, other
+
+
+def scan_wait(board, head):
+    """#1745: what the pull request's board says of its code scanning at
+    HEAD (autopilot.py head-checks): the same alerts after its round
+    (`scan_same`), or alerts that could not be read (`scan_unread`); ""
+    for neither. Its text on one line, backticks off. Pure."""
+    clean = lambda t, n: " ".join(str(t or "").replace("`", "'").split())[:n]
+    same = board.get("scan_same")
+    if head and isinstance(same, dict) and same.get("head") == head:
+        alerts = [a for a in same.get("alerts") or [] if isinstance(a, dict)]
+        listed = ", ".join(clean(f"{a.get('rule')} {a.get('path')}" + (f":{a.get('line')}" if a.get("line") is not None else ""), 200)
+                           for a in alerts[:5]) + (", …" if len(alerts) > 5 else "")
+        return f"{SCAN_SAME}: {listed or clean(same.get('check'), 120)}"
+    unread = board.get("scan_unread")
+    if head and isinstance(unread, dict) and unread.get("head") == head:
+        return SCAN_UNREAD.format(check=clean(unread.get("check"), 120) or "code scanning")
+    return ""
+
+
 def checks_state(rollup):
     """The head's checks as one state, FAILURE only for a check that failed
     (failed_checks): when GitHub's rollup says FAILURE or ERROR and no
@@ -285,6 +337,15 @@ FIX_ROUND, ROUNDS_SPENT = "the autopilot's fix round", "its checks fail after it
 # said to run only while one does: otherwise the next sweep's.
 NOT_RERUN = "its own check, for the autopilot's next sweep"
 NEXT_SWEEP = "the autopilot's next sweep"
+# #1745: the Apps whose red checks the sweep counts (autopilot.py
+# head-checks): GitHub Actions' own (re-run, then a fix round) and code
+# scanning's (a fix round from its alerts). A red check of any other App,
+# or a commit status, is no step of the sweep's: a person's. An App the
+# rollup does not name counts as GitHub Actions', as before it.
+COUNTED_APPS = ("github-actions", "github-advanced-security")
+SCAN_SAME = "the same code-scanning alerts after its round"
+SCAN_UNREAD = "the alerts of `{check}` could not be read: nothing starts for it"
+OTHER_APP = "a red check of another App, which the autopilot neither runs again nor fixes"
 # #1392 C8: a red Dependabot pull request of a product is the autopilot's
 # (the `dependabot-red` lane: the sweep re-runs it, then opens its issue);
 # in DiluxOne/.github no lane takes it, so a person's. Never `dependabot`.
@@ -548,6 +609,16 @@ def blocker_of(pr, rounds=None, deciders=None):
             return "the autopilot's work", AUTOPILOT
         repo = (pr.get("repository") or {}).get("nameWithOwner") or None
         if not any(fix_check(n, repo) for n in failed_checks(rollup)):
+            # #1745: a check of code scanning whose alerts stayed after its
+            # round, or could not be read: a maintainer; a red check of an
+            # App the sweep does not count, alone: a person, never a step
+            # promised to the next sweep.
+            scan = scan_wait(board, head)
+            if scan:
+                return scan, MAINTAINER
+            counted, other = uncounted_red(rollup)
+            if other and not counted:
+                return f"{OTHER_APP}: {', '.join('`' + n.replace('`', '') + '`' for n in dict.fromkeys(other))}", MAINTAINER
             # #1318: a check of the repository's own that autopilot.py
             # own-fix found the change's to fix, at this head: its fix
             # round, as a gate's; the same failure after it, a person.
@@ -820,6 +891,12 @@ ACTIONS = {
 
 
 def action(what):
+    if what.startswith(SCAN_SAME):
+        return f"{what}: read the alerts that remain after the autopilot's round and decide (fix them, or take it over)"
+    if what.startswith(SCAN_UNREAD.split("{")[0]) and what.endswith(SCAN_UNREAD.split("}")[-1]):
+        return f"{what}: find why the check's alerts could not be read, then push to analyse it again"
+    if what.startswith(OTHER_APP):
+        return f"{what}: read it and decide (fix it, or take it over)"
     if what.endswith(THREADS_SETTLE):
         return "wait for the review at this head, which resolves what it no longer raises"
     if what.endswith(THREADS_RAISED):
@@ -915,12 +992,26 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        for note in (passed_second_note(item), reran_runs_note(item), too_old_note(item)):
+        for note in (verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item)):
             if note:
                 out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
+
+
+def verdict_refused_note(item):
+    """#1738: what `Merge verdict` refused at the head, by main's rule
+    (`verdict_refused_why` on the pull request's board, at
+    `verdict_refused_head`, autopilot.py verdict-ask), as data on one line;
+    "" when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    why = " ".join(str(board.get("verdict_refused_why") or "").replace("`", "'").split())[:300]
+    if not head or board.get("verdict_refused_head") != head or not why:
+        return ""
+    return f"`Merge verdict` refused it at this head: {why}"
 
 
 def passed_second_note(item):
@@ -1055,7 +1146,7 @@ def gh(*args):
 CHECKS_REST = """query($o: String!, $n: String!, $pr: Int!, $after: String) {
   repository(owner: $o, name: $n) { pullRequest(number: $pr) { commits(last: 1) { nodes { commit { oid statusCheckRollup { contexts(first: 100, after: $after) {
     pageInfo { hasNextPage endCursor }
-    nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on StatusContext { context state } } } } } } } } }
+    nodes { __typename ... on CheckRun { name conclusion status databaseId } ... on CheckRun { checkSuite { app { slug } } } ... on StatusContext { context state } } } } } } } } }
 }"""
 CHECKS_CAP = 1000
 
@@ -1383,7 +1474,7 @@ def self_test():
     check("C1 (#713) a rollup without its contexts, or with more than were read, keeps GitHub's state",
           (checks_state({"state": "FAILURE"}), checks_state({"state": "FAILURE", "contexts": {"pageInfo": {"hasNextPage": True}, "nodes": [roll["contexts"]["nodes"][2]]}})),
           ("FAILURE", "FAILURE"))
-    check("C1 (#713) the query reads the head's check runs and statuses", ("... on CheckRun { name conclusion status databaseId }" in FIELDS, "... on StatusContext { context state }" in FIELDS, FIELDS in ONE), (True, True, True))
+    check("C1 (#713) the query reads the head's check runs and statuses", ("... on CheckRun { name conclusion status databaseId } ... on CheckRun { checkSuite { app { slug } } }" in FIELDS, "... on StatusContext { context state }" in FIELDS, FIELDS in ONE), (True, True, True))
     # #741 C4: the autopilot's own failed check waits on its fix round only
     # when one starts; else on the maintainer. Never "fix the failed check".
     mine = [p for p in fx["prs"] if "autopilot" in names(p.get("labels")) and checks_state(p["commits"]["nodes"][-1]["commit"].get("statusCheckRollup")) == "FAILURE"]
@@ -1690,6 +1781,14 @@ def self_test():
           [bool(elsewhere_wait({"elsewhere_wait": {"head": h, "urls": [u]}, "decision": d}, "h1"))
            for h, u, d in (("h1", url1641, "elsewhere"), ("h0", url1641, "elsewhere"), ("h1", "javascript:x", "elsewhere"), ("h1", url1641, "person"))],
           [True, False, False, False])
+    run = lambda name, app: {"__typename": "CheckRun", "name": name, "conclusion": "FAILURE", **({"checkSuite": {"app": {"slug": app}}} if app else {})}
+    check("#1745 uncounted_red: GitHub Actions' and code scanning's are counted, an App unnamed is Actions', another App or a status is not",
+          uncounted_red({"contexts": {"nodes": [run("a", "github-actions"), run("b", "github-advanced-security"), run("c", None), run("d", "sonar"),
+                                                {"context": "e", "state": "ERROR"}]}}), (["a", "b", "c"], ["d", "e"]))
+    check("#1745 scan_wait: the same alerts or alerts unread at its head; another head is none",
+          [scan_wait({"scan_same": {"head": "h1", "alerts": [{"rule": "py/x", "path": "a.py", "line": 3}]}}, "h1"),
+           scan_wait({"scan_unread": {"head": "h1", "check": "CodeQL"}}, "h1"), scan_wait({"scan_same": {"head": "h0", "alerts": []}}, "h1")],
+          [f"{SCAN_SAME}: py/x a.py:3", SCAN_UNREAD.format(check="CodeQL"), ""])
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 

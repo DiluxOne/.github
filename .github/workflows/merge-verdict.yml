@@ -43,6 +43,19 @@ name: Merge verdict
 # (engine-carry). Every other pull request's verdict is the gates' alone.
 # No second verdict, App or environment: dilux-gate's key is created after
 # the second review, for the publish alone.
+#
+# #1749: what follows the verdict runs in the job `follow`, after it, from
+# main's files, never in the job that holds dilux-gate's key: no
+# environment, and a dilux-bot token of its own. A failure with "accept
+# asked: …" asks the pull request's issue once for `accepted`
+# (autopilot.py verdict-follow); a pass at a head whose `needs-human` only
+# the engine's rule put there, refusing that same head, takes it off and
+# runs the head's merge decision again, whose end decides the verdict
+# again. A person's `accepted` on that issue does the same from issues.yml
+# (its job `verdict-again`), with no push.
+#
+# #1738: a verdict that rule failed for a refusal a fix round fixes asks,
+# in the job `asks` after it (below), never in the key's job.
 
 on:
   workflow_run:
@@ -71,6 +84,21 @@ jobs:
     runs-on: ubuntu-latest # fresh: it holds dilux-gate's key
     environment: engine-merge
     timeout-minutes: 40 # the second review (#1421) runs inside
+    # #1738: what the engine's rule refused, for the job `asks`, which
+    # writes; this job gains no permission and no token for it. Asked by
+    # #1738's Spec (approach): "The `verdict` job gives it `pr`, `head`,
+    # `issue`, `state` and `why` as job outputs, and gains no permission
+    # and no token."
+    # #1749: what follows the verdict (the job `follow`) reads it here too,
+    # with `conclusion` and `summary`, the verdict as published.
+    outputs:
+      pr: ${{ steps.pr.outputs.pr }}
+      head: ${{ steps.pr.outputs.head }}
+      issue: ${{ steps.pr.outputs.issue }}
+      state: ${{ steps.final.outputs.state || steps.first.outputs.state }}
+      why: ${{ steps.final.outputs.why || steps.first.outputs.why }}
+      conclusion: ${{ steps.published.outputs.conclusion }}
+      summary: ${{ steps.published.outputs.summary }}
     permissions:
       contents: read
       checks: read # the head's check runs
@@ -304,3 +332,109 @@ jobs:
             '{name: $name, head_sha: $sha, status: .status, output: {title: .title, summary: .summary}}
              + (if .status == "completed" then {conclusion: .conclusion} else {} end)' \
             "$RUNNER_TEMP/verdict.json" | gh api -X POST "repos/$REPO/check-runs" --input - --jq '"\(.name): \(.status) \(.conclusion // "")"'
+      # #1749: the verdict as published, for the job `follow`.
+      - name: What was published
+        id: published
+        if: steps.head.outputs.sha != ''
+        run: |
+          set -euo pipefail
+          delim="dx_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+          {
+            echo "conclusion=$(jq -r '.conclusion // ""' "$RUNNER_TEMP/verdict.json")"
+            echo "summary<<$delim"
+            jq -r '(.summary // "")[0:4000]' "$RUNNER_TEMP/verdict.json"
+            echo
+            echo "$delim"
+          } >> "$GITHUB_OUTPUT"
+
+  # #1749: what follows the verdict, from main's files, never in the job
+  # that holds dilux-gate's key: no environment, so the `engine-merge`
+  # secrets never reach it, and its own dilux-bot token, the bot's so its
+  # marker and its stops count as the bot's (BOT_LOGINS). An "accept asked:
+  # …" failure asks the issue once (accept_ask_apply); a pass at a head
+  # whose `needs-human` only the engine's rule put there, refusing that same
+  # head (not G7's own rules: an untested criterion, missing evidence),
+  # takes it off and runs the head's merge decision again, or puts it back
+  # when that cannot run (verdict_unstop).
+  follow:
+    name: Merge verdict · follow
+    needs: verdict
+    if: needs.verdict.outputs.pr != '' && needs.verdict.outputs.head != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write # the ask on the issue, the label off
+          permission-pull-requests: write # its board
+          permission-actions: write # the decision of the head, run again
+          permission-checks: read # which job is the decision's
+          permission-contents: read
+      - name: What follows the verdict
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ needs.verdict.outputs.pr }}
+          HEAD: ${{ needs.verdict.outputs.head }}
+          CONCLUSION: ${{ needs.verdict.outputs.conclusion }}
+          SUMMARY: ${{ needs.verdict.outputs.summary }}
+        run: python3 scripts/autopilot.py verdict-follow
+
+  # #1738: a verdict the engine's rule failed for a refusal a round fixes
+  # (autopilot.py fixable_refusal: a widening not asked, evidence missing)
+  # asks, as auto-merge.yml's decision does: the refusal on the pull
+  # request's board, its fix round once per head while rounds are left
+  # (refusal-fix's), and with the rounds spent the stop on its issue, in
+  # words (widening-stop's, evidence-stop's). From main's files, with
+  # dilux-bot's token of its own, never in the job that holds dilux-gate's
+  # key: no environment, so that key is out of its reach. verdict-ask asks
+  # nothing for a pull request that is not the bot's own ready autopilot
+  # one, a head that moved, or a board edited by hand.
+  # Each widening here is asked by #1738: its criteria C1 and C3 (when the
+  # verdict fails for "widening not asked" or "evidence missing", one fix
+  # round is asked for) and C2 (with the rounds spent, its issue asks in
+  # words, and nobody is asked to merge); its Spec (approach): "A second
+  # job in `merge-verdict.yml`, `asks`, runs after `verdict`", "It checks
+  # out main alone (`persist-credentials: false`). Its GITHUB_TOKEN has
+  # `contents: read` and nothing more. It writes with a dilux-bot App
+  # token of its own (`DILUX_BOT_PRIVATE_KEY`, `permission-issues: write`,
+  # `permission-pull-requests: write`)", and its option A: no environment.
+  asks:
+    name: Merge verdict · asks
+    needs: verdict
+    if: needs.verdict.outputs.state == 'failure' && needs.verdict.outputs.pr != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: App token
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write # autopilot:continue, the stop's comment
+          permission-pull-requests: write # the board, needs-human
+      - name: The round, or the stop
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          PR: ${{ needs.verdict.outputs.pr }}
+          HEAD: ${{ needs.verdict.outputs.head }}
+          WHY: ${{ needs.verdict.outputs.why }}
+        run: python3 scripts/autopilot.py verdict-ask

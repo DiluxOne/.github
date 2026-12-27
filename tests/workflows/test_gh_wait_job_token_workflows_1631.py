@@ -47,7 +47,7 @@ SNAPSHOT = {
     # #1508: the `own` job (no `permissions:` of its own, dilux-bot's token
     # with contents: write for the seal) is gone; nothing else changed.
     ".github/workflows/issue-triage.yml": "2310628168120f25",
-    ".github/workflows/issues.yml": "9acac011943d7932",
+    ".github/workflows/issues.yml": "d51e625bd5bfe68c",  # #1749: verdict-again, actions: write
     ".github/workflows/org-pull-request.yml": "f36d8f72aab0583e",
     ".github/workflows/pull-request-comments.yml": "dabaa08febbfc7ff",
     ".github/workflows/pull-request-edited.yml": "1fcaae0f3ba6e1f4",

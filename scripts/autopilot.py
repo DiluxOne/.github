@@ -3324,6 +3324,89 @@ def stale_rereview(repo, n, head, board, digest):
     return True
 
 
+class DecisionUnread(RuntimeError):
+    """The runs of a head could not be read (decision_redo)."""
+
+
+def decision_redo(repo, pr, head, latest_ref=None, whole=False, done=None, ran=None, mark_refused=True, board=True):
+    """The merge decision of pull request PR at HEAD run again (#1274,
+    #1749): the decision job of the head's last run that holds one
+    (decision_job), or the engine's own job it mirrors (mirrored_job), or,
+    with WHOLE, that whole run; then `decision_rerun_head` on its board,
+    with `decision_rerun_ref` = LATEST_REF when one is given (None leaves
+    the board's), DONE, and RAN only when it re-ran. Once that run of the
+    decision ends, `Merge verdict` decides the head again. A re-run GitHub
+    refuses (a run too old) is still marked, so nothing asks again every
+    hour, unless MARK_REFUSED is False. With BOARD False (a token that
+    cannot write it, #1749's verdict-again) the board is left as it is.
+    Returns ("rerun", run id), ("none",
+    "") when no completed run of HEAD holds the decision, or ("refused",
+    why). Raises DecisionUnread when the runs cannot be read, RuntimeError
+    when the board cannot be written."""
+    try:
+        runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
+        found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
+        found = found and mirrored_job(repo, head, *found)
+    except (RuntimeError, ValueError, AttributeError) as err:
+        raise DecisionUnread(str(err)[:200]) from err
+    if not found:
+        return "none", ""
+    run_id, job_id = found
+    marks = dict(done or {})
+    try:
+        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
+        print(f"#{pr}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{pr}: the decision of run {run_id} runs again.")
+        marks.update(ran or {})
+        status, detail = "rerun", str(run_id)
+    except RuntimeError as err:
+        status, detail = "refused", f"run {run_id}: {str(err)[:200]}"
+        if not mark_refused:
+            return status, detail
+        # Refused (a run too old to re-run, say): tried once for this head
+        # and release all the same; the board still says what waits.
+        print(f"::warning::#{pr}: GitHub refused to re-run the decision of {detail}; a person or a new push decides it.")
+    if not board:
+        return status, detail
+    if latest_ref is not None:
+        marks["decision_rerun_ref"] = latest_ref or None
+    set_board(repo, pr, "pr", decision_rerun_head=head, **marks)
+    return status, detail
+
+
+def red_run_names(rollup):
+    """#1745: the names of the head's check runs that ended red, when they
+    are all that is not green (every status green, every run completed,
+    every check read); None otherwise. Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict) or (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return None
+    names = []
+    for c in contexts.get("nodes") or []:
+        if not isinstance(c, dict):
+            return None
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            if str(c.get("state") or "").upper() != "SUCCESS":
+                return None
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            return None
+        elif str(c.get("conclusion") or "").upper() not in GREEN_RUN:
+            names.append(str(c.get("name") or ""))
+    return names or None
+
+
+def scan_only_red(repo, head, names, read=None):
+    """#1745: whether every check of NAMES (the red ones at HEAD) is code
+    scanning's (code_scanning: its newest check run of that name is of
+    SCAN_APP), from one read of the head's check runs. Raises when they
+    cannot be read."""
+    latest = {}
+    for c in all_pages(read or gh, f"repos/{repo}/commits/{head}/check-runs?filter=latest&per_page=100", "check_runs"):
+        name = str((c or {}).get("name") or "")
+        if name and (name not in latest or int(c.get("id") or 0) > int(latest[name].get("id") or 0)):
+            latest[name] = c
+    return bool(names) and all(n in latest and code_scanning((latest[n].get("app") or {}).get("slug")) for n in names)
+
+
 def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
@@ -3357,6 +3440,24 @@ def sweep_decision_rerun(repo, latest_ref):
         if not checks_done_green(rollup, but_decision=True):
             # Named, never passed over in silence (#1282).
             print(f"#{n}: nothing: checks not green: {', '.join(not_green(rollup)) or 'its checks could not be read'}")
+            # #1745 C3: only checks of code scanning red: the review asked
+            # for at its head still runs, once per ask; no decision does.
+            reds = red_run_names(rollup)
+            try:
+                only_scan = bool(reds) and scan_only_red(repo, head, reds, gh)
+            except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                print(f"::warning::#{n}: the apps of its red checks could not be read ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+                continue
+            if not only_scan:
+                continue
+            try:
+                st, intact = board_state(repo, n, "pr")
+                if intact and rereview_run(repo, node, st, latest_ref):
+                    print(f"#{n}: only code scanning is red: the review asked for at its head runs.")
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+                print(f"::warning::#{n}: the review asked for at its head could not be run ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
             continue
         try:
             st, intact = board_state(repo, n, "pr")
@@ -3420,43 +3521,29 @@ def sweep_decision_rerun(repo, latest_ref):
         print(f"#{n}: {what or 'nothing'}: {why}")
         if what != "rerun":
             continue
-        try:
-            runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
-            found = decision_job(runs, lambda rid: json.loads(gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100") or "{}").get("jobs") or [])
-            found = found and mirrored_job(repo, head, *found)
-        except (RuntimeError, ValueError, AttributeError) as err:
-            print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]}); the next sweep tries again.")
-            failed.append(n)
-            continue
-        if found is None:
-            print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
-            continue
-        run_id, job_id = found
         # #1641: the sweep's hour, for the once-per-sweep re-run.
         done = {"elsewhere_rerun_at": elsewhere_rerun_key()} if why == ELSEWHERE_RERUN else {}
         try:
-            gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run_id}/rerun" if whole else f"repos/{repo}/actions/jobs/{job_id}/rerun")
-            print(f"#{n}: run {run_id} runs again, whole, so the release's workflow decides it." if whole else f"#{n}: the decision of run {run_id} runs again.")
-            if stale:
-                done["verdict_rerun_policy"] = digest
-        except RuntimeError as err:
-            if stale:
-                # A stale verdict whose run is too old to re-run: a full
-                # review asks for a new decision instead; marked only when
-                # it was asked for.
-                print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}): a full review is asked for instead.")
-                if not stale_rereview(repo, n, head, st, digest):
-                    failed.append(n)
-                continue
-            # Refused (a run too old to re-run, say): tried once for this
-            # head and release all the same, so the sweep never asks again
-            # every hour; the board still says what waits.
-            print(f"::warning::#{n}: GitHub refused to re-run the decision of run {run_id} ({str(err)[:200]}); a person or a new push decides it.")
-        try:
-            set_board(repo, n, "pr", decision_rerun_head=head, decision_rerun_ref=latest_ref or None, **done)
+            status, detail = decision_redo(repo, n, head, latest_ref, whole=whole, done=done,
+                                           ran={"verdict_rerun_policy": digest} if stale else None, mark_refused=not stale)
+        except DecisionUnread as err:
+            print(f"::warning::#{n}: its runs could not be read ({err}); the next sweep tries again.")
+            failed.append(n)
+            continue
         except RuntimeError as err:
             print(f"::warning::{str(err)[:200]}")
             failed.append(n)
+            continue
+        if status == "none":
+            print(f"#{n}: no completed run of its head holds the decision: left to the next sweep.")
+            continue
+        if status == "refused" and stale:
+            # A stale verdict whose run is too old to re-run: a full
+            # review asks for a new decision instead; marked only when
+            # it was asked for.
+            print(f"::warning::#{n}: GitHub refused to re-run its decision ({detail}): a full review is asked for instead.")
+            if not stale_rereview(repo, n, head, st, digest):
+                failed.append(n)
     return list(dict.fromkeys(failed))
 
 
@@ -3472,7 +3559,13 @@ def sweep_decision_rerun(repo, latest_ref):
 # person with no `needs-human` has its own record (`decision_ref`, #1477).
 ENGINE_STOPS = ("g6", "g7", "cap")
 STOP_KINDS = ENGINE_STOPS + ("test", "agent", "rounds", "other")
-STOP_RECORD = ("stop_kind", "stop_ref", "stop_head", "stop_redecide_ref", "stop_confirmed_ref")
+# `stop_refusal` (#1749): the kind of G7's refusal (fixable_refusal) the
+# stop itself was for, at its `stop_head`, or None when it records none.
+STOP_RECORD = ("stop_kind", "stop_ref", "stop_head", "stop_redecide_ref", "stop_confirmed_ref", "stop_refusal")
+# `stop_lifted_head` (#1749): the head whose stop a passed `Merge verdict`
+# lifted (verdict_unstop), at most once per head. Not in STOP_RECORD: a
+# stop recorded again, or over, keeps it.
+STOP_LIFTED = "stop_lifted_head"
 # The causes with a sweep's pass of their own: a key that holds it, and
 # those that hold it only at the head they name.
 STOP_ELSEWHERE = ("rate_limited", "model_limited", "main_red_stop")
@@ -3485,14 +3578,16 @@ STOP_WAIT_ROLE = "the maintainer"
 STOP_WAIT_WHAT = "a person takes it from here (`needs-human`): read why and decide"
 
 
-def stop_pairs(kind, ref, head, wait=False):
-    """The board's record of a stop (#1546), its answers cleared. With WAIT
+def stop_pairs(kind, ref, head, wait=False, refusal=None):
+    """The board's record of a stop (#1546), its answers cleared, with the
+    kind of G7's refusal it was for at HEAD (REFUSAL, #1749). With WAIT
     (#1641 C4, the stop itself, record_stop), its `waits` replaced by the
     needs-human wait, so a fix round written before it is never shown on
     a stopped pull request; with no `step` and no `who`, the next update
     still mentions the maintainer once. The sweep's record of a stop it
     looks at again passes none: its waits stay the update's. Pure."""
-    pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None}
+    pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None,
+             "stop_refusal": refusal or None}
     if wait:
         pairs["waits"] = {"role": STOP_WAIT_ROLE, "what": STOP_WAIT_WHAT}
     return pairs
@@ -3504,11 +3599,15 @@ def stop_over():
     return {k: None for k in STOP_RECORD}
 
 
+# What G7 refuses by its own rules, which `Merge verdict` does not read.
+G7_OWN_REFUSALS = ("untested", "evidence")
+
+
 def g7_refused(board, head):
     """Whether G7 refused the pull request at HEAD for what its own rules
     ask (a test no required check runs, evidence): an agent's stop there is
     G7's. A finding of the review is not. Pure."""
-    return (refusal_of(board, head) or {}).get("kind") in ("untested", "evidence")
+    return (refusal_of(board, head) or {}).get("kind") in G7_OWN_REFUSALS
 
 
 def stop_kind_of(comments, board, head):
@@ -3527,16 +3626,23 @@ def stop_kind_of(comments, board, head):
     return "agent" if cause == "the agent's stop" else "other"
 
 
-def record_stop(repo, pr, kind, head=""):
+def record_stop(repo, pr, kind, head="", refusal=""):
     """`stop_pairs` on pull request PR's board (#1546), under this engine's
-    commit; an `agent` stop where G7 refused the head is `g7`. Best effort:
-    the stop stands when it cannot be written."""
+    commit; an `agent` stop where G7 refused the head is `g7`. A `g7` stop
+    records the kind of its own refusal (#1749): REFUSAL, given by the stop
+    that knows it, or else the refusal the board holds of that same head
+    (refusal_of), never one of an older head; none when neither. Best
+    effort: the stop stands when it cannot be written."""
     try:
         head = head or pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
-        if kind == "agent" and g7_refused(board_state(repo, pr, "pr")[0], head):
-            kind = "g7"
+        if kind == "agent" or (kind == "g7" and not refusal):
+            at_head = (refusal_of(board_state(repo, pr, "pr")[0], head) or {}).get("kind") or ""
+            if kind == "agent" and at_head in G7_OWN_REFUSALS:
+                kind = "g7"
+            refusal = refusal or (at_head if kind == "g7" else "")
         with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True))
+            set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True,
+                                                    refusal=refusal if kind == "g7" else None))
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
         print(f"::warning::#{pr}'s board could not record its stop ({kind}): {str(err)[:200]}", file=sys.stderr)
 
@@ -3564,6 +3670,89 @@ def stop_clear(repo, pr, kind):
     set_board(repo, pr, "pr", **stop_over())
     print(f"#{pr}: its stop ({kind}) no longer holds under the latest release: needs-human came off.")
     return True
+
+
+def engine_unstop_ok(labels, board, intact, head, by_bot):
+    """#1749 C4, C5: whether a `Merge verdict` that passed at HEAD lifts
+    the pull request's stop: it carries `needs-human` (LABELS), and no
+    `security`; its BOARD, INTACT, records the engine's rule refusing that
+    same head (`stop_kind` g7 at `stop_head` HEAD, recorded by the stop
+    itself as a `widening`, `stop_refusal`: never G7's own rules,
+    G7_OWN_REFUSALS, nor a stop that records no kind for this head), and
+    no cause with a pass of its own; no stop of that head lifted already
+    (STOP_LIFTED); and the bot added the label last (BY_BOT). A person's own
+    `needs-human`, a question, spent rounds or any other stop is left. Pure."""
+    labels = [str(l) for l in labels or []]
+    board = board if isinstance(board, dict) else {}
+    if not intact or not head or "needs-human" not in labels or "security" in labels:
+        return False
+    if board.get("stop_kind") != "g7" or board.get("stop_head") != head:
+        return False
+    if any(board.get(k) for k in STOP_ELSEWHERE) or any(board.get(k) == head for k in STOP_ELSEWHERE_AT):
+        return False
+    # A g7 stop is also G7's own rules refusing the head (a test no required
+    # check runs, evidence: evidence_stop_apply, record_stop's g7_refused),
+    # which `Merge verdict` does not read: it stays. What the stop at this
+    # head records decides it, never `refusal_fix_kind`, which a stop whose
+    # rounds ran out leaves as an older head's.
+    if board.get("stop_refusal") != "widening":
+        return False
+    # At most once per head: the decision run again judges the widenings
+    # from the pull request's own second review, the verdict from its own,
+    # so they can disagree at one head; a second stop there is the person's.
+    if board.get(STOP_LIFTED) == head:
+        return False
+    return by_bot is True
+
+
+def verdict_unstop(repo, pr, head):
+    """#1749 C4: once `Merge verdict` passed at HEAD, pull request PR's
+    `needs-human` comes off, its stop off the board (stop_over) and the
+    merge decision of that head runs again (decision_redo), only for the
+    engine's own stop of that head (engine_unstop_ok), and at most once
+    per head: the head is marked on the board (STOP_LIFTED) before the
+    label comes off. True when it did. When the label, the board or the
+    decision fails after that, the label, the stop and the mark go back
+    as they were and it raises, so a re-run of `follow` tries again.
+    Raises when GitHub cannot be read or written."""
+    labels = [l.get("name") for l in pr_json(repo, pr, "labels").get("labels") or [] if isinstance(l, dict)]
+    board, intact = board_state(repo, pr, "pr")
+    # Who added the label last is read only once the rest holds.
+    if not engine_unstop_ok(labels, board, intact, head, True) or not stopped_by_bot(repo, pr):
+        print(f"#{pr}: its verdict passed at {head[:12]}; no stop of the engine's rule at this head to lift.")
+        return False
+    before = {**{k: board.get(k) for k in STOP_RECORD}, STOP_LIFTED: board.get(STOP_LIFTED)}
+    set_board(repo, pr, "pr", **{STOP_LIFTED: head})
+    err = remove_needs_human(repo, pr)
+    if err:
+        set_board(repo, pr, "pr", **before)
+        raise RuntimeError(f"needs-human could not come off #{pr}: {err}")
+    try:
+        set_board(repo, pr, "pr", **stop_over())
+    except RuntimeError as err:
+        # #1062 C5: the stop already posted, its label put back first.
+        gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+        try:
+            set_board(repo, pr, "pr", **before)
+        except RuntimeError:
+            pass
+        raise RuntimeError(f"#{pr}'s stop could not come off its board ({str(err)[:200]}); its label is back") from err
+    print(f"#{pr}: its verdict passed at {head[:12]}, which the engine's rule had stopped: needs-human came off.")
+    try:
+        # A refused re-run writes nothing: the board goes back as it was.
+        status, detail = decision_redo(repo, pr, head, mark_refused=False)
+    except DecisionUnread as err:
+        status, detail = "unread", str(err)
+    if status == "rerun":
+        print(f"#{pr}: its merge decision runs again.")
+        return True
+    # Nothing decides it again: the stop and the mark go back as they were,
+    # so the next passed verdict at this head (a re-run of `follow`) tries
+    # once more.
+    set_board(repo, pr, "pr", **before)
+    # #1062 C5: the stop already posted, its label put back.
+    gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
+    raise RuntimeError(f"its merge decision did not run again ({status} {detail}".strip() + "); its stop is back")
 
 
 def engine_stop_left(pr, board, intact, latest_ref):
@@ -3600,7 +3789,9 @@ def engine_stop_step(pr, board, issue, latest_ref, policy_cap, kind):
     PR: labels, head, body, merge, green (no check red), by_bot; ISSUE:
     accepted, labels, busy. Pure."""
     head = pr.get("head") or ""
-    done = {**stop_pairs(kind, latest_ref, head), "stop_swept_ref": latest_ref, "stop_swept_head": head}
+    # #1749: the stop's refusal holds only at the head it was recorded at.
+    refusal = board.get("stop_refusal") if isinstance(board, dict) and board.get("stop_head") == head else None
+    done = {**stop_pairs(kind, latest_ref, head, refusal=refusal), "stop_swept_ref": latest_ref, "stop_swept_head": head}
     if kind not in ENGINE_STOPS:
         return "record", f"its stop ({kind}) is no rule of the engine's: nothing runs again", done
     if not pr.get("by_bot"):
@@ -5552,6 +5743,11 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
         if pr.get("isInMergeQueue"):
             return "", "a check is red at its head, and the merge queue retries it on its own"
         return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
+    # #1745 C2: the same alerts of code scanning after its round: no
+    # second round; its board names them, and it waits on a maintainer.
+    same = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "scan-same"]
+    if same:
+        return "", "; ".join(str(s.get("why") or s.get("check")) for s in same)
     return "", ""
 
 
@@ -7598,7 +7794,101 @@ def accept_ask_text(why, repo, issue, pr):
 
 
 ACCEPT_ASK_MARK = "<!-- dx-accept-asked -->"
+
+
+def accept_ask_apply(repo, pr, why):
+    """#1421 C9, #1749 C1: WHY, G7's "accept asked: …" on the engine's
+    change PR of an issue accepted by policy: accept_ask_text on the issue
+    PR closes, once (a comment of the bot's that starts with its marker),
+    only on an autopilot pull request of the bot's. (True, what it did)
+    when it asked or had asked already; (False, why not) when it is not
+    such a refusal. Raises when GitHub cannot be read or written."""
+    if not str(why or "").startswith(ACCEPT_ASKED):
+        return False, f"not a refusal that asks for accepted: {why}"
+    info = pr_json(repo, pr, "author,labels,closingIssuesReferences")
+    labels = [l.get("name") for l in info.get("labels") or []]
+    if "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+        return False, "not an autopilot pull request of the bot's"
+    issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    if not issues:
+        return False, "no issue to ask it on"
+    number = issues[0]["number"]
+    if any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
+           for c in issue_comments(repo, number)):
+        return True, f"#{pr}: its issue #{number} was asked for `accepted` already."
+    gh("issue", "comment", str(number), "--repo", repo, "--body", accept_ask_text(why, repo, number, pr))
+    return True, f"#{pr}: its issue #{number} is asked for `accepted`; nobody is asked to merge it."
+
+
+def accept_asked_verdict(checks, gate_id):
+    """#1749 C2: of a head's CHECKS (the REST check runs), the latest
+    `Merge verdict` of dilux-gate's App (GATE_ID) when it failed with
+    "accept asked: …", else None: a later verdict, or another App's check
+    of the same name, never counts. Pure."""
+    mine = [c for c in checks or [] if isinstance(c, dict) and c.get("name") == ENGINE_MERGE_CHECK
+            and str((c.get("app") or {}).get("id") or "") == str(gate_id or "") and gate_id]
+    if not mine:
+        return None
+    last = max(mine, key=lambda c: (str(c.get("completed_at") or c.get("started_at") or ""), int(c.get("id") or 0)))
+    summary = str((last.get("output") or {}).get("summary") or "")
+    return last if last.get("conclusion") == "failure" and summary.startswith(ACCEPT_ASKED) else None
+
+
+VERDICT_AGAIN_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    issue(number: $number) {
+      closedByPullRequestsReferences(first: 20, includeClosedPrs: false) { nodes { number state headRefOid } }
+    }
+  }
+}"""
+
+
+def verdict_again(repo, number):
+    """#1749 C2: once a person added `accepted` to issue NUMBER, each open
+    pull request that closes it whose head's latest verdict of dilux-gate's
+    asked for it (accept_asked_verdict) has its merge decision of that head
+    run again (decision_redo, the board left: the run's token reads it
+    only), with no push: once that run ends the
+    verdict, its second review included, is decided again there, by
+    person_accepted. Returns the pull requests it re-decided. Raises when
+    GitHub cannot be read."""
+    owner, _, name = repo.partition("/")
+    data = json.loads(gh("api", "graphql", "-f", f"query={VERDICT_AGAIN_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
+                         "-F", f"number={number}") or "{}")
+    nodes = ((((data.get("data") or {}).get("repository") or {}).get("issue") or {}).get("closedByPullRequestsReferences") or {}).get("nodes") or []
+    gate, redone = gate_app_id(), []
+    for node in nodes:
+        n, head = (node or {}).get("number"), str((node or {}).get("headRefOid") or "")
+        if not n or not head or (node or {}).get("state") != "OPEN":
+            continue
+        pages = json.loads(gh("api", f"repos/{repo}/commits/{head}/check-runs?check_name={urllib.parse.quote(ENGINE_MERGE_CHECK)}&per_page=100",
+                              "--paginate", "--slurp") or "[]")
+        if accept_asked_verdict([r for page in pages for r in (page or {}).get("check_runs") or []], gate) is None:
+            print(f"#{n}: its verdict at {head[:12]} asks nothing of `accepted`.")
+            continue
+        # The run's token reads the board but cannot write it: the re-run
+        # alone, which only decides again.
+        status, detail = decision_redo(repo, n, head, board=False)
+        print(f"#{n}: its verdict at {head[:12]} asked for `accepted`: " + ("its decision runs again." if status == "rerun" else f"nothing re-ran ({status} {detail}).".strip()))
+        if status == "rerun":
+            redone.append(n)
+    return redone
+
+
 WIDENING_NOT_ASKED = "widening not asked: "
+
+
+# #1742: the characters ask_key takes as one: quotes of any kind and the
+# backtick (one_line turns a backtick into a single quote).
+ASK_QUOTES = re.compile("[\"'`\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u00ab\u00bb\u2039\u203a]")
+
+
+def ask_key(text):
+    """The text G7 compares a widening and an answer by (#1742): stripped
+    and cut at 300 characters, as second_record cuts each ask, then every
+    quote and backtick as one character, every run of spaces as one, and
+    case ignored. Nothing else is taken as equal. Pure."""
+    return " ".join(ASK_QUOTES.sub("'", str(text or "").strip()[:300]).split()).casefold()
 
 
 def engine_refusal(asks, record, head=""):
@@ -7622,18 +7912,27 @@ def engine_refusal(asks, record, head=""):
         said = one_line(str(record.get("summary") or ""), 300)
         return f"{EVIDENCE_MISSING}the second review blocks{': ' + said if said else ''}"
     asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
-    named = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
+    named, keys = [], set()
     own = record.get("widens") if isinstance(record.get("widens"), list) else []
+    lines = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
     for w in own:
         w = str(w).strip()
-        line = w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w
-        if w and line not in named:
+        if w:
+            lines.append(w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w)
+    # #1742: the same widening written two ways (second_record writes
+    # `widens` with single quotes, the asks as the model wrote them) is
+    # one line, named once, as first written.
+    for line in lines:
+        if ask_key(line) not in keys:
+            keys.add(ask_key(line))
             named.append(line)
-    # second_record keeps each ask cut at 300 characters: both sides are
-    # cut the same way, so a longer ask can still be answered `yes`.
-    cut = lambda a: str(a).strip()[:300]
-    asked = {cut(k): v for k, v in asked.items()}
-    unasked = [a for a in named if asked.get(cut(a)) != "yes"]
+    # Both sides are read through ask_key (#1742); a line is answered only
+    # when every answer under its key is `yes`: two answers that become
+    # the same text and disagree leave it unanswered.
+    answers = {}
+    for k, v in asked.items():
+        answers.setdefault(ask_key(k), set()).add(v)
+    unasked = [a for a in named if answers.get(ask_key(a)) != {"yes"}]
     if unasked:
         return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
     return ""
@@ -9378,6 +9677,48 @@ GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
 CANCELLED_CONCLUSIONS = ("cancelled", "timed_out")
 FAILED_CONCLUSIONS = ("failure", "startup_failure")
 ACTIONS_APP = "github-actions"
+# #1745: the App that publishes a check of code scanning (`CodeQL`): its
+# red check is counted from its alerts (the check run's annotations), never
+# re-run (an analysis gives the same answer at the same head).
+SCAN_APP = "github-advanced-security"
+SCAN_ALERTS_MAX = 50
+
+
+def code_scanning(app):
+    """Whether APP, a check run's App slug, is code scanning's (#1745):
+    exactly SCAN_APP, never a check of another App that bears its name. Pure."""
+    return str(app or "") == SCAN_APP
+
+
+def scan_alerts(annotations):
+    """The alerts of a red check of code scanning (#1745), from its check
+    run's annotations: {rule, path, line, message} each, on one line and cut
+    short (one_line: untrusted text of the change), at most SCAN_ALERTS_MAX;
+    None when there is none (nothing a round could fix from). Pure."""
+    out = []
+    for a in annotations or []:
+        if not isinstance(a, dict):
+            continue
+        line = a.get("start_line")
+        out.append({"rule": one_line(a.get("title") or "?", 120), "path": one_line(a.get("path") or "?", 200),
+                    "line": line if isinstance(line, int) else None, "message": one_line(a.get("message") or "", 300)})
+        if len(out) >= SCAN_ALERTS_MAX:
+            break
+    return out or None
+
+
+def scan_sig(alerts):
+    """The signature of a check's alerts (#1745): SHA-256 of their sorted
+    `rule|path|message`, the line left out, so an alert an unrelated edit
+    moved is still the same one. Pure."""
+    keys = sorted(f"{a.get('rule')}|{a.get('path')}|{a.get('message')}" for a in alerts or [] if isinstance(a, dict))
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()
+
+
+def scan_line(a):
+    """One alert on one line: `rule path:line message`. Pure."""
+    where = f"{a.get('path')}:{a.get('line')}" if a.get("line") is not None else str(a.get("path"))
+    return f"{a.get('rule')} {where} {a.get('message')}".strip()
 
 
 def verdict_identity(conf=None):
@@ -9402,7 +9743,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy, notes=None):
+def head_check_steps(required, runs, busy, notes=None, board=None):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -9432,7 +9773,10 @@ def head_check_steps(required, runs, busy, notes=None):
     left out, red or absent (#1651): no re-run and no round of the pull
     request brings it, and the branch may require it. `notes`:
     read_head_checks' lines on a read it could not finish (#1440), which
-    the `unreadable` why carries. Pure but for org.yml."""
+    the `unreadable` why carries. A red check of code scanning (#1745,
+    code_scanning: its App is SCAN_APP) is never re-run: it gives one step
+    marked `scan` (scan_check_step), read against BOARD, the pull request's
+    (`scan_fix`; None when unread). Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
@@ -9448,6 +9792,11 @@ def head_check_steps(required, runs, busy, notes=None):
         by.setdefault(str(r["name"]), []).append(r)
     steps = []
     for name, tries in by.items():
+        if all(code_scanning(t.get("app")) for t in tries):
+            step = scan_check_step(name, tries, board)
+            if step:
+                steps.append(step)
+            continue
         if any(str(t.get("app") or "") != ACTIONS_APP for t in tries):
             if name in required:
                 return [{"step": "unreadable", "check": name,
@@ -9539,6 +9888,36 @@ def head_check_steps(required, runs, busy, notes=None):
         if s["step"] == "rerun" and s.get("target") == "job" and s.get("run_id") in left:
             s["alone"] = True
     return steps
+
+
+def scan_check_step(name, tries, board=None):
+    """The step of a check of code scanning (#1745), from its newest attempt
+    at the head (TRIES: dicts with id, status, conclusion, url, head and
+    `alerts`, scan_alerts' list or None when unread); None when it is not
+    red, or when its round was already asked for at this head (BOARD's
+    `scan_fix` {sig, head}: the round is never started twice). `unreadable`
+    when its alerts could not be read; `scan-same` when its round ran and
+    the same alerts (scan_sig) are still there at a new head; else `fix`,
+    with `alerts`, `sig` and as `output` one line per alert. Pure."""
+    last = max(tries, key=lambda t: int(t.get("id") or 0))
+    concl = str(last.get("conclusion") or "")
+    if str(last.get("status") or "") != "completed" or concl in GREEN_CONCLUSIONS:
+        return None
+    base = {"check": name, "url": last.get("url") or "", "conclusion": concl, "attempts": len(tries), "scan": True}
+    alerts = last.get("alerts")
+    if not isinstance(alerts, list) or not alerts:
+        return dict(base, step="unreadable", why=f"`{name}`'s alerts could not be read: nothing starts for it")
+    sig, head = scan_sig(alerts), str(last.get("head") or "")
+    done = board.get("scan_fix") if isinstance(board, dict) else None
+    if isinstance(done, dict) and done.get("sig") == sig:
+        if head and done.get("head") == head:
+            return None
+        listed = "; ".join(scan_line(a) for a in alerts[:5]) + ("; …" if len(alerts) > 5 else "")
+        return dict(base, step="scan-same", alerts=alerts, sig=sig,
+                    why=f"the same alerts of `{name}` after its round: {listed}; it waits on a maintainer")
+    return dict(base, step="fix", alerts=alerts, sig=sig, limit=None, minutes=None,
+                output="\n".join(([str(last["summary"])] if last.get("summary") else []) + [scan_line(a) for a in alerts]),
+                why=f"`{name}` (code scanning) found {len(alerts)} alert{'s' if len(alerts) != 1 else ''} at the head: a fix round with each alert")
 
 
 EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
@@ -9789,7 +10168,7 @@ def evidence_stop_apply(repo, pr, issue, why):
         return False
     gh("issue", "comment", str(issue), "--repo", repo, "--body", evidence_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
-    record_stop(repo, pr, "g7")
+    record_stop(repo, pr, "g7", refusal="evidence")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     return True
 
@@ -9841,9 +10220,74 @@ def widening_stop_apply(repo, pr, issue, why):
     # log line it quotes and its one action.
     gh("issue", "comment", str(issue), "--repo", repo, "--body", widening_stop_text(why, pr))
     gh("label", "create", "needs-human", "--repo", repo, "--color", "D93F0B", "--description", "The autopilot handed this over to a person", "--force")
-    record_stop(repo, pr, "g7")
+    record_stop(repo, pr, "g7", refusal="widening")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     return True
+
+
+# #1738: the refusals of main's rule `Merge verdict` asks about, the two the
+# issue names (its C1 "widening not asked", its C3 "evidence missing"); the
+# other kinds fixable_refusal reads are G7's own, which auto-merge.yml asks.
+VERDICT_ASK_KINDS = ("widening", "evidence")
+
+
+def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None):
+    """#1738: what merge-verdict.yml's `asks` job writes once main's rule
+    failed `Merge verdict` of the bot's own autopilot pull request PR at
+    HEAD for WHY, a refusal a round fixes (fixable_refusal): the refusal
+    on the board (`verdict_refused_head`, `_why`), then the fix round as
+    refusal-fix asks it (refusal_fix_apply: once per head, while rounds
+    are left), and with the rounds spent the stop auto-merge.yml asks
+    (widening_stop_apply, evidence_stop_apply), once per head. Returns
+    `asked`, `stopped` or "" (nothing more: the round already ran at this
+    head, or a stop is already written there). Raises when a write fails."""
+    board = board if isinstance(board, dict) else {}
+    kind = fixable_refusal(why)
+    if kind not in VERDICT_ASK_KINDS or not head:
+        return ""
+    said = one_line(why, 500)
+    if board.get("verdict_refused_head") != head or board.get("verdict_refused_why") != said:
+        set_board(repo, pr, "pr", verdict_refused_head=head, verdict_refused_why=said)
+    got = refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap)
+    if got:
+        return got
+    if rounds_left(board, cap) or (board.get("stop_head") == head and board.get("stop_kind")):
+        return ""
+    if kind == "widening" and widening_stop_apply(repo, pr, issue, why):
+        return "stopped"
+    if kind == "evidence" and evidence_stop_apply(repo, pr, issue, why):
+        return "stopped"
+    return ""
+
+
+def verdict_ask(repo, pr, head, why):
+    """#1738, `verdict-ask`: (what verdict_ask_apply did, the line to log).
+    Nothing when WHY is not a refusal a round fixes, PR is not the bot's
+    own ready `autopilot` pull request, its head is no longer HEAD, or its
+    board was edited by hand. Raises when a read or a write fails."""
+    if fixable_refusal(why) not in VERDICT_ASK_KINDS:
+        return "", f"not a refusal of main's rule a round fixes: {one_line(why, 200)}"
+    if not pr or not head:
+        return "", "no pull request or head"
+    info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences")
+    labels = [l.get("name") for l in info.get("labels") or []]
+    if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+        return "", f"#{pr} is not a ready autopilot pull request of the bot's: nothing asked"
+    if info.get("headRefOid") != head:
+        return "", f"#{pr}'s head moved past {head[:12]}: the new head is decided again"
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        return "", f"#{pr}'s board was edited by hand: nothing asked"
+    issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    issue = issues[0]["number"] if issues else None
+    issue_labels = json.loads(gh("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")) if issue else []
+    with contextlib.redirect_stdout(sys.stderr):
+        got = verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, board_rounds_cap())
+    if got == "asked":
+        return got, f"#{pr}: a fix round for the verdict's refusal is asked for: {one_line(why, 300)}"
+    if got == "stopped":
+        return got, f"#{pr}: its rounds are spent and the verdict still refuses it: its issue asks, in words."
+    return "", f"#{pr}: nothing more asked at this head (its round ran, or its stop is written)"
 
 
 def respec_apply(repo, pr, head, board, issue, issue_labels):
@@ -13468,6 +13912,14 @@ Clamp the value in Sum::add.
            engine_refusal([], None, "h")],
           ["second review missing", "second review missing", "evidence missing", "widening not asked",
            "widening not asked: Widens: a secret", "", ""])
+    q_ask = "Widens: a token for `.families` in a job"
+    q_rec = dict(eng_rec, widens=[one_line(q_ask[len("Widens: "):])], asked={eng_asks[0]: "yes", eng_asks[1]: "yes", q_ask: "yes"})
+    check("#1742 ask_key and engine_refusal: quotes, backticks, spaces and case alike; a word or a disagreeing answer refuses",
+          [ask_key(" A  \u2018b\u2019 `c` \"d\" "), ask_key("a b c") == ask_key("a 'b' c"), engine_refusal(eng_asks, q_rec, "h"),
+           engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask.replace("`", "'"): "no"})), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask: "unsure"})), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(q_rec, widens=["a token for '.families' in two jobs"]), "h").split(":")[0]],
+          ["a 'b' 'c' 'd'", False, "", "widening not asked", "widening not asked", "widening not asked"])
     check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
           [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
            engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
@@ -13587,6 +14039,25 @@ Clamp the value in Sum::add.
           [evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", no_answer)[0][:40],
            evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", dict(no_answer, summary="a hole"))],
           ["a second review, by another model, has n", ["the second review blocks it"]])
+    ann = [{"title": "py/x", "path": "a.py", "start_line": 3, "message": "bad `sink`"}]
+    run1745 = lambda alerts, head="h1": [{"id": 1, "name": "CodeQL", "status": "completed", "conclusion": "failure", "app": SCAN_APP,
+                                          "head": head, "alerts": alerts}]
+    sig1745 = scan_sig(scan_alerts(ann))
+    check("#1745 code scanning: only its App; alerts on one line, backticks off; the line left out of the signature",
+          [code_scanning(SCAN_APP), code_scanning("github-actions"), code_scanning(""), scan_alerts(ann)[0]["message"], scan_alerts([]),
+           sig1745 == scan_sig(scan_alerts([dict(ann[0], start_line=9)]))],
+          [True, False, False, "bad 'sink'", None, True])
+    check("#1745 a red check of code scanning: a fix round with its alerts, nothing again at its head, the same after it waits, unread starts nothing",
+          [[s["step"] for s in head_check_steps([], run1745(scan_alerts(ann)), [])],
+           head_check_steps([], run1745(scan_alerts(ann)), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}}),
+           [s["step"] for s in head_check_steps([], run1745(scan_alerts(ann), "h2"), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}})],
+           [(s["step"], s.get("scan")) for s in head_check_steps([], run1745(None), [])]],
+          [["fix"], [], ["scan-same"], [("unreadable", True)]])
+    check("#1745 red_run_names: the red runs when they are all that is not green",
+          [red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}]}}),
+           red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"}]}}),
+           red_run_names({"contexts": {"nodes": [{"name": "b", "status": "COMPLETED", "conclusion": "SUCCESS"}]}})],
+          [["CodeQL"], None, None])
     if not failed:
         print("all tests passed")
     return failed
@@ -16612,7 +17083,10 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
             m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
             runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
                          "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
-                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at"),
+                         "head": c.get("head_sha") or sha,
+                         **({"summary": one_line(" ".join(str((c.get("output") or {}).get(k) or "") for k in ("title", "summary")), 300)}
+                            if code_scanning((c.get("app") or {}).get("slug")) else {})})
     except Incomplete as err:
         # #1440 C3: said, never judged on part of them.
         runs = None
@@ -16664,6 +17138,20 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
                     r["limit"] = job_limit(text, r["name"])
                 except RuntimeError:
                     r["limit"] = None
+        # #1745: a red check of code scanning, its alerts from its own
+        # annotations (every page), with the `checks: read` it already has.
+        scans = {}
+        for r in runs:
+            if code_scanning(r.get("app")) and (r["name"] not in scans or int(r.get("id") or 0) > int(scans[r["name"]].get("id") or 0)):
+                scans[r["name"]] = r
+        for r in scans.values():
+            if r.get("status") != "completed" or r.get("conclusion") in GREEN_CONCLUSIONS:
+                continue
+            try:
+                r["alerts"] = scan_alerts(all_pages(read, f"repos/{repo}/check-runs/{r['id']}/annotations?per_page=100"))
+            except (Incomplete, RuntimeError, ValueError, TypeError, AttributeError) as err:
+                r["alerts"] = None
+                print(f"`{one_line(r.get('name'), 120)}`'s alerts could not be read ({str(err)[:200]})")
     return required, runs, busy
 
 
@@ -16887,6 +17375,18 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             print(f"::warning::{repo}#{issue}: its red checks could not be written on its board ({str(err)[:200]}).")
             failed.append("red_checks")
+        else:
+            # #1745: the alerts a round of code scanning was asked for, by
+            # their signature at this head: the round is asked once, and the
+            # same alerts at a later head wait on a person (scan-same).
+            scan = next((s for s in steps if isinstance(s, dict) and s.get("step") == "fix" and s.get("scan")), None)
+            if scan and pr:
+                try:
+                    board(repo, pr, "pr", scan_fix={"sig": scan.get("sig"), "head": head}, scan_same=None, scan_unread=None)
+                except RuntimeError as err:
+                    print(f"::warning::{repo}#{pr}: the alerts of `{scan.get('check')}` could not be marked on its board ({str(err)[:200]}).")
+                    failed.append("scan_fix")
+    failed += _scan_board_apply(repo, pr, head, steps, board)
     second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
               if isinstance(s, dict) and s.get("step") == "passed-second"]
     if second and pr:
@@ -16900,6 +17400,35 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
+
+
+def _scan_board_apply(repo, pr, head, steps, board):
+    """#1745: what the pull request's board says of a check of code
+    scanning at HEAD: `scan_same` {head, check, alerts} for the same alerts
+    after its round, `scan_unread` {head, check, why} for alerts that could
+    not be read, each taking the other off (a round asked for takes both
+    off). Written only when a step says so. Returns the marks that could
+    not be written."""
+    if not pr:
+        return []
+    marks = {}
+    same = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "scan-same"), None)
+    if same:
+        marks["scan_unread"] = None
+        marks["scan_same"] = {"head": head, "check": one_line(same.get("check"), 120),
+                              "alerts": [{k: a.get(k) for k in ("rule", "path", "line")} for a in (same.get("alerts") or [])[:SCAN_ALERTS_MAX]]}
+    unread = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "unreadable" and s.get("scan")), None)
+    if unread:
+        marks.setdefault("scan_same", None)
+        marks["scan_unread"] = {"head": head, "check": one_line(unread.get("check"), 120), "why": one_line(unread.get("why"), 300)}
+    if not marks:
+        return []
+    try:
+        board(repo, pr, "pr", **marks)
+    except RuntimeError as err:
+        print(f"::warning::{repo}#{pr}: its board could not say what its code scanning waits on ({str(err)[:200]}).")
+        return list(marks)
+    return []
 
 
 def _too_old_apply(repo, pr, head, old, state, call, board, renew):
@@ -19046,7 +19575,16 @@ def main(argv):
         notes = []
         with contextlib.redirect_stdout(sys.stderr):
             required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main", notes=notes)
-        steps = head_check_steps(required, runs, busy, notes)
+            # #1745: the pull request's board, for a round of code scanning
+            # already asked for (`scan_fix`); unread or edited, none.
+            pr_board = None
+            if pr and any(code_scanning((r or {}).get("app")) for r in runs or []):
+                try:
+                    pr_board, intact = board_state(repo, pr, "pr")
+                    pr_board = pr_board if intact else None
+                except RuntimeError as err:
+                    print(f"{repo}#{pr}: its board could not be read ({str(err)[:200]})")
+        steps = head_check_steps(required, runs, busy, notes, board=pr_board)
         for s in steps:
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
@@ -19215,28 +19753,57 @@ def main(argv):
         # engine's change of an issue accepted by policy: accept_ask_text on
         # the issue PR closes, once (its marker). Exit 0 when asked or asked
         # already, 1 when it is not such a refusal.
-        why = os.environ.get("WHY", "")
         try:
-            if not why.startswith(ACCEPT_ASKED):
-                print(f"not a refusal that asks for accepted: {why}")
-                return 1
-            info = pr_json(repo, pr, "author,labels,closingIssuesReferences")
-            labels = [l.get("name") for l in info.get("labels") or []]
-            if "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
-                print("not an autopilot pull request of the bot's")
-                return 1
-            issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
-            if not issues:
-                print("no issue to ask it on")
-                return 1
-            number_ = issues[0]["number"]
-            if not any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
-                       for c in issue_comments(repo, number_)):
-                gh("issue", "comment", str(number_), "--repo", repo, "--body", accept_ask_text(why, repo, number_, pr))
+            asked, said = accept_ask_apply(repo, pr, os.environ.get("WHY", ""))
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"the ask could not be written ({str(err)[:300]})")
             return 1
-        print(f"#{pr}: its issue is asked for `accepted`; nobody is asked to merge it.")
+        print(said)
+        return 0 if asked else 1
+    if argv[:1] == ["verdict-again"]:
+        # #1749 C2, for issues.yml's job `verdict-again`, when a person
+        # added `accepted` to issue NUMBER (verdict_again). Exit 1 when
+        # GitHub could not be read or written.
+        if not number.isdigit():
+            print("verdict-again needs NUMBER", file=sys.stderr)
+            return 64
+        try:
+            verdict_again(repo, int(number))
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{number}: its pull requests' verdict could not be decided again ({str(err)[:300]}).")
+            return 1
+        return 0
+    if argv[:1] == ["verdict-follow"]:
+        # #1749, for merge-verdict.yml's job `follow`, after the verdict on
+        # PR's HEAD was published (CONCLUSION, SUMMARY): an "accept asked:
+        # …" failure asks its issue once (accept_ask_apply, C1); a pass
+        # lifts the engine's own stop of that head (verdict_unstop, C4).
+        # Exit 0 when done or nothing to do, 1 when GitHub failed it.
+        conclusion, summary, head = (os.environ.get(k, "") for k in ("CONCLUSION", "SUMMARY", "HEAD"))
+        if not pr or not head:
+            print("verdict-follow: no pull request at this head: nothing follows.")
+            return 0
+        try:
+            if conclusion == "failure" and summary.startswith(ACCEPT_ASKED):
+                print(accept_ask_apply(repo, pr, summary)[1])
+            elif conclusion == "success":
+                verdict_unstop(repo, pr, head)
+            else:
+                print(f"#{pr}: its verdict ({conclusion or 'none'}) asks nothing of what follows it.")
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"::warning::#{pr}: what follows its verdict could not be done ({str(err)[:300]}).")
+            return 1
+        return 0
+    if argv[:1] == ["verdict-ask"]:
+        # #1738, for merge-verdict.yml's `asks` job: main's rule failed
+        # `Merge verdict` of PR at HEAD for WHY. verdict_ask; exit 0 when it
+        # asked, stopped or had nothing to ask, 1 when a write failed.
+        try:
+            _, said = verdict_ask(repo, pr, os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the verdict's refusal could not be asked about ({str(err)[:300]})")
+            return 1
+        print(said)
         return 0
     if argv[:1] == ["widening-stop"]:
         # #1421 C5, for auto-merge.yml once refusal-fix asked no round (the
