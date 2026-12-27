@@ -422,3 +422,65 @@ def test_c5_the_work_says_its_agent_ran_out_of_time_to_the_end():
     end = next(s for s in jobs["apply"]["steps"] if s.get("id") == "end")
     assert end["env"]["AGENT_TIMED_OUT"] == "${{ needs.work.outputs.timed-out }}"
     assert end["env"]["ORG_TOKEN"] == "${{ steps.pool.outputs.token }}"
+
+
+# #1788 C1: the release lane plays its scenarios in the test repository
+# (org.yml `test-repo`) eight at a time, where the autopilot writes the
+# pack's fixed change and calls no model: the per-repository cap of #1439
+# does not apply there, or from the third scenario on a start waits for the
+# hourly sweep and `accepted-spec` never sees its pull request. Every other
+# repository keeps its cap.
+def gate_cli(tmp_path, repo):
+    """`autopilot.py capacity-gate` as autopilot.yml's prep runs it, with a
+    `gh` that says three autopilot runs are in progress in REPO and logs
+    every call."""
+    stub, log = tmp_path / "bin", tmp_path / "gh.log"
+    stub.mkdir(exist_ok=True)
+    runs = {"workflow_runs": [{"id": i, "status": "in_progress"} for i in (11, 12, 13)]}
+    jobs = {"jobs": [{"name": "autopilot-start / Autopilot (start) · may it run · #5", "status": "completed", "labels": []}]}
+    (stub / "gh").write_text(
+        "#!/usr/bin/env python3\nimport json, sys\n"
+        f"open({str(log)!r}, 'a').write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "args = ' '.join(sys.argv[1:])\n"
+        f"if 'actions/runs?' in args:\n    print(json.dumps({runs!r} if 'in_progress' in args else {{'workflow_runs': []}}))\n"
+        f"elif '/jobs' in args:\n    print(json.dumps({jobs!r}))\n"
+        "else:\n    print('{}')\n", encoding="utf-8")
+    (stub / "gh").chmod(0o755)
+    env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER="9", OWN_RUN="99", GH_TOKEN="x",
+               PATH=f"{stub}{os.pathsep}{os.environ.get('PATH', '')}")
+    env.pop("ORG_AUTONOMY", None)
+    env.pop("REPO_AUTONOMY", None)
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "autopilot.py"), "capacity-gate"],
+                       capture_output=True, text=True, env=env, timeout=120, cwd=tmp_path)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip(), log.read_text(encoding="utf-8") if log.exists() else ""
+
+
+def test_1788_c1_the_test_repository_has_no_capacity_gate(tmp_path):
+    mod = load()
+    need(mod, "capacity_applies")
+    conf = mod.org.load()
+    test_repo = mod.org.test_repo(conf)
+    owner = conf.get("org") or "o"
+    assert mod.capacity_applies(conf, f"{owner}/{test_repo}") is False
+    assert mod.capacity_applies(conf, f"{owner}/.github") is True
+    assert mod.capacity_applies(conf, f"{owner}/{test_repo}-other") is True
+    assert mod.capacity_applies(conf, "") is True
+    # The start in the test repository: three runs in use, it starts, and
+    # the gate reads nothing (no count, no board).
+    (tmp_path / "t").mkdir()
+    out, calls = gate_cli(tmp_path / "t", f"{owner}/{test_repo}")
+    assert out == "" and calls == "", (out, calls)
+    # Anywhere else the third run still waits, as #1439 wants.
+    (tmp_path / "o").mkdir()
+    out, calls = gate_cli(tmp_path / "o", f"{owner}/site")
+    assert out == "Waits for capacity: 3 of 2 autopilot runs in use", (out, calls)
+    # The sweep's start: no wait in the test repository, the cap elsewhere.
+    got = {"step": start_step(), "board": {}, "labels": ["accepted"], "busy": "", "prs": [], "number": 9,
+           "in_use": {"repo": 3, "org": 3}}
+    for repo, want in ((f"{owner}/{test_repo}", ["start"]), (f"{owner}/site", ["wait"])):
+        r = subprocess.run([sys.executable, str(ROOT / "scripts" / "autopilot.py"), "sweep", "start"],
+                           input=json.dumps(dict(got, repo=repo)), capture_output=True, text=True,
+                           env=dict(os.environ, GITHUB_REPOSITORY=f"{owner}/.github"), timeout=120)
+        assert r.returncode == 0, r.stderr
+        assert r.stdout.strip().split("\t", 1)[:1] == want, (repo, r.stdout)
