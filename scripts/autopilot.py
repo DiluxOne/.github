@@ -9502,6 +9502,48 @@ GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
 CANCELLED_CONCLUSIONS = ("cancelled", "timed_out")
 FAILED_CONCLUSIONS = ("failure", "startup_failure")
 ACTIONS_APP = "github-actions"
+# #1745: the App that publishes a check of code scanning (`CodeQL`): its
+# red check is counted from its alerts (the check run's annotations), never
+# re-run (an analysis gives the same answer at the same head).
+SCAN_APP = "github-advanced-security"
+SCAN_ALERTS_MAX = 50
+
+
+def code_scanning(app):
+    """Whether APP, a check run's App slug, is code scanning's (#1745):
+    exactly SCAN_APP, never a check of another App that bears its name. Pure."""
+    return str(app or "") == SCAN_APP
+
+
+def scan_alerts(annotations):
+    """The alerts of a red check of code scanning (#1745), from its check
+    run's annotations: {rule, path, line, message} each, on one line and cut
+    short (one_line: untrusted text of the change), at most SCAN_ALERTS_MAX;
+    None when there is none (nothing a round could fix from). Pure."""
+    out = []
+    for a in annotations or []:
+        if not isinstance(a, dict):
+            continue
+        line = a.get("start_line")
+        out.append({"rule": one_line(a.get("title") or "?", 120), "path": one_line(a.get("path") or "?", 200),
+                    "line": line if isinstance(line, int) else None, "message": one_line(a.get("message") or "", 300)})
+        if len(out) >= SCAN_ALERTS_MAX:
+            break
+    return out or None
+
+
+def scan_sig(alerts):
+    """The signature of a check's alerts (#1745): SHA-256 of their sorted
+    `rule|path|message`, the line left out, so an alert an unrelated edit
+    moved is still the same one. Pure."""
+    keys = sorted(f"{a.get('rule')}|{a.get('path')}|{a.get('message')}" for a in alerts or [] if isinstance(a, dict))
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()
+
+
+def scan_line(a):
+    """One alert on one line: `rule path:line message`. Pure."""
+    where = f"{a.get('path')}:{a.get('line')}" if a.get("line") is not None else str(a.get("path"))
+    return f"{a.get('rule')} {where} {a.get('message')}".strip()
 
 
 def verdict_identity(conf=None):
@@ -9526,7 +9568,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy, notes=None):
+def head_check_steps(required, runs, busy, notes=None, board=None):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -9556,7 +9598,10 @@ def head_check_steps(required, runs, busy, notes=None):
     left out, red or absent (#1651): no re-run and no round of the pull
     request brings it, and the branch may require it. `notes`:
     read_head_checks' lines on a read it could not finish (#1440), which
-    the `unreadable` why carries. Pure but for org.yml."""
+    the `unreadable` why carries. A red check of code scanning (#1745,
+    code_scanning: its App is SCAN_APP) is never re-run: it gives one step
+    marked `scan` (scan_check_step), read against BOARD, the pull request's
+    (`scan_fix`; None when unread). Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
@@ -9572,6 +9617,11 @@ def head_check_steps(required, runs, busy, notes=None):
         by.setdefault(str(r["name"]), []).append(r)
     steps = []
     for name, tries in by.items():
+        if all(code_scanning(t.get("app")) for t in tries):
+            step = scan_check_step(name, tries, board)
+            if step:
+                steps.append(step)
+            continue
         if any(str(t.get("app") or "") != ACTIONS_APP for t in tries):
             if name in required:
                 return [{"step": "unreadable", "check": name,
@@ -9663,6 +9713,36 @@ def head_check_steps(required, runs, busy, notes=None):
         if s["step"] == "rerun" and s.get("target") == "job" and s.get("run_id") in left:
             s["alone"] = True
     return steps
+
+
+def scan_check_step(name, tries, board=None):
+    """The step of a check of code scanning (#1745), from its newest attempt
+    at the head (TRIES: dicts with id, status, conclusion, url, head and
+    `alerts`, scan_alerts' list or None when unread); None when it is not
+    red, or when its round was already asked for at this head (BOARD's
+    `scan_fix` {sig, head}: the round is never started twice). `unreadable`
+    when its alerts could not be read; `scan-same` when its round ran and
+    the same alerts (scan_sig) are still there at a new head; else `fix`,
+    with `alerts`, `sig` and as `output` one line per alert. Pure."""
+    last = max(tries, key=lambda t: int(t.get("id") or 0))
+    concl = str(last.get("conclusion") or "")
+    if str(last.get("status") or "") != "completed" or concl in GREEN_CONCLUSIONS:
+        return None
+    base = {"check": name, "url": last.get("url") or "", "conclusion": concl, "attempts": len(tries), "scan": True}
+    alerts = last.get("alerts")
+    if not isinstance(alerts, list) or not alerts:
+        return dict(base, step="unreadable", why=f"`{name}`'s alerts could not be read: nothing starts for it")
+    sig, head = scan_sig(alerts), str(last.get("head") or "")
+    done = board.get("scan_fix") if isinstance(board, dict) else None
+    if isinstance(done, dict) and done.get("sig") == sig:
+        if head and done.get("head") == head:
+            return None
+        listed = "; ".join(scan_line(a) for a in alerts[:5]) + ("; …" if len(alerts) > 5 else "")
+        return dict(base, step="scan-same", alerts=alerts, sig=sig,
+                    why=f"the same alerts of `{name}` after its round: {listed}; it waits on a maintainer")
+    return dict(base, step="fix", alerts=alerts, sig=sig, limit=None, minutes=None,
+                output="\n".join(scan_line(a) for a in alerts),
+                why=f"`{name}` (code scanning) found {len(alerts)} alert{'s' if len(alerts) != 1 else ''} at the head: a fix round with each alert")
 
 
 EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
@@ -16809,7 +16889,8 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
             m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
             runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
                          "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
-                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at"),
+                         "head": c.get("head_sha") or sha})
     except Incomplete as err:
         # #1440 C3: said, never judged on part of them.
         runs = None
@@ -16861,6 +16942,20 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
                     r["limit"] = job_limit(text, r["name"])
                 except RuntimeError:
                     r["limit"] = None
+        # #1745: a red check of code scanning, its alerts from its own
+        # annotations (every page), with the `checks: read` it already has.
+        scans = {}
+        for r in runs:
+            if code_scanning(r.get("app")) and (r["name"] not in scans or int(r.get("id") or 0) > int(scans[r["name"]].get("id") or 0)):
+                scans[r["name"]] = r
+        for r in scans.values():
+            if r.get("status") != "completed" or r.get("conclusion") in GREEN_CONCLUSIONS:
+                continue
+            try:
+                r["alerts"] = scan_alerts(all_pages(read, f"repos/{repo}/check-runs/{r['id']}/annotations?per_page=100"))
+            except (Incomplete, RuntimeError, ValueError, TypeError, AttributeError) as err:
+                r["alerts"] = None
+                print(f"`{one_line(r.get('name'), 120)}`'s alerts could not be read ({str(err)[:200]})")
     return required, runs, busy
 
 
@@ -17084,6 +17179,17 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             print(f"::warning::{repo}#{issue}: its red checks could not be written on its board ({str(err)[:200]}).")
             failed.append("red_checks")
+        else:
+            # #1745: the alerts a round of code scanning was asked for, by
+            # their signature at this head: the round is asked once, and the
+            # same alerts at a later head wait on a person (scan-same).
+            scan = next((s for s in steps if isinstance(s, dict) and s.get("step") == "fix" and s.get("scan")), None)
+            if scan and pr:
+                try:
+                    board(repo, pr, "pr", scan_fix={"sig": scan.get("sig"), "head": head})
+                except RuntimeError as err:
+                    print(f"::warning::{repo}#{pr}: the alerts of `{scan.get('check')}` could not be marked on its board ({str(err)[:200]}).")
+                    failed.append("scan_fix")
     second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
               if isinstance(s, dict) and s.get("step") == "passed-second"]
     if second and pr:
@@ -19246,7 +19352,16 @@ def main(argv):
         notes = []
         with contextlib.redirect_stdout(sys.stderr):
             required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main", notes=notes)
-        steps = head_check_steps(required, runs, busy, notes)
+            # #1745: the pull request's board, for a round of code scanning
+            # already asked for (`scan_fix`); unread or edited, none.
+            pr_board = None
+            if pr and any(code_scanning((r or {}).get("app")) for r in runs or []):
+                try:
+                    pr_board, intact = board_state(repo, pr, "pr")
+                    pr_board = pr_board if intact else None
+                except RuntimeError as err:
+                    print(f"{repo}#{pr}: its board could not be read ({str(err)[:200]})")
+        steps = head_check_steps(required, runs, busy, notes, board=pr_board)
         for s in steps:
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
