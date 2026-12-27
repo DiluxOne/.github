@@ -98,11 +98,14 @@ def test_c1_third_start_waits_with_its_board_line():
     assert mod.autopilot_runs_in_use("o/a", read=read) == 2
     assert mod.autopilot_runs_in_use("o/a", read=read, exclude="1") == 1
     assert mod.autopilot_runs_in_use("o", read=read, org=True) == 3
+    assert mod.pool_snapshot("o", read=read)[1] == 3
 
 
 def test_c1_sweep_and_start_read_the_cap():
     sweep = SWEEP.read_text(encoding="utf-8")
     assert "autopilot.py runs-in-use" in sweep and "capacity_wait=" in sweep
+    start = next(s for s in yaml.safe_load(sweep)["jobs"]["sweep"]["steps"] if s.get("name") == "Start a missed one")
+    assert start["env"]["ORG_IN_USE"] == "${{ needs.pool.outputs.in-use }}"
     flow = AUTOPILOT.read_text(encoding="utf-8")
     assert "autopilot.py capacity-gate" in flow
 
@@ -127,6 +130,7 @@ def test_c2_a_check_cut_by_time_while_the_pool_is_busy_waits():
                                                                              {"name": "x", "status": "in_progress", "labels": ["diluxone"]}]}],
                          "o/b": [{"id": 3, "status": "queued", "jobs": [queued_job(f"m{i}") for i in range(3)]}]})
     assert mod.queued_jobs("o", read=read) == 10
+    assert mod.pool_snapshot("o", read=read) == (10, 0)
     assert mod.pool_busy(10, 5) == (True, "")
     assert mod.pool_busy(5, 5) == (False, "")
     assert mod.pool_busy(None, 5) == (False, "the runner pool's queue could not be read")
@@ -155,7 +159,11 @@ def test_c2_a_check_cut_by_time_while_the_pool_is_busy_waits():
 
 def test_c2_the_sweep_reads_the_queue_and_keeps_the_wait():
     sweep = SWEEP.read_text(encoding="utf-8")
-    assert "autopilot.py queued-jobs" in sweep and "POOL_QUEUED" in sweep
+    jobs = yaml.safe_load(sweep)["jobs"]
+    # Read once per sweep, by the `pool` job, for every repository it sweeps.
+    assert "autopilot.py pool" in sweep and jobs["pool"]["outputs"]["queued"] == "${{ steps.read.outputs.queued }}"
+    step = next(s for s in jobs["sweep"]["steps"] if s.get("name") == "Bring each one in step")
+    assert step["env"]["POOL_QUEUED"] == "${{ needs.pool.outputs.queued }}"
     assert '.step == "wait"' in sweep
 
 

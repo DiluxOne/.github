@@ -73,10 +73,13 @@ def test_c1_called_it_dispatches_and_sweeps_nothing_in_the_callers_run():
     assert holds(jobs["dispatch"]["if"], called) is True
     assert holds(jobs["repos"]["if"], called) is False
     # The sweep needs the list only the dispatched or hourly run makes.
-    assert jobs["sweep"]["needs"] == "repos"
+    # #1439: and the runner pool's counts, read once by the `pool` job.
+    assert jobs["sweep"]["needs"] == ["repos", "pool"]
+    assert holds(jobs["pool"]["if"], called) is False
     for event in ("schedule", "workflow_dispatch"):
         assert holds(jobs["dispatch"]["if"], {"github.event_name": event}) is False, event
         assert holds(jobs["repos"]["if"], {"github.event_name": event}) is True, event
+        assert holds(jobs["pool"]["if"], {"github.event_name": event}) is True, event
     # The dispatch job runs the engine's scripts alone, never the caller's code.
     run = "\n".join(s.get("run", "") for s in jobs["dispatch"]["steps"])
     assert not any(str(s.get("uses", "")).startswith("actions/checkout@") for s in jobs["dispatch"]["steps"])

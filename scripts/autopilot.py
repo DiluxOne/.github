@@ -5415,6 +5415,20 @@ def queued_jobs(owner, read=None, label=POOL_LABEL):
     return n
 
 
+def pool_snapshot(owner, read=None, label=POOL_LABEL):
+    """The runner pool in one read of OWNER's repositories (#1439, the
+    sweep's `pool` job): (jobs queued for LABEL, autopilot runs queued or
+    in progress), as queued_jobs and autopilot_runs_in_use count them. A
+    read that fails raises."""
+    read = read or _api_read
+    queued = in_use = 0
+    for repo in _org_repos(owner, read):
+        for r in _active_runs(repo, read):
+            queued += sum(1 for j in r["jobs"] if j.get("status") == "queued" and label in (j.get("labels") or []))
+            in_use += any(AUTOPILOT_PREP.match(str(j.get("name") or "")) for j in r["jobs"])
+    return queued, in_use
+
+
 POOL_UNREAD = "the runner pool's queue could not be read"
 
 
@@ -19625,7 +19639,11 @@ def main(argv):
             print(f"::warning::{repo}'s autopilot runs could not be counted ({str(err)[:200]}): a start waits.", file=sys.stderr)
             out["repo"] = None
         token = os.environ.get("ORG_TOKEN", "")
-        if not token:
+        if "ORG_IN_USE" in os.environ:
+            # The sweep's `pool` job's count: empty when it could not read it.
+            raw = os.environ["ORG_IN_USE"].strip()
+            out["org"] = int(raw) if raw.isdigit() else None
+        elif not token:
             out["org"] = False
         else:
             try:
@@ -19639,6 +19657,21 @@ def main(argv):
         # #1439 C5, for autopilot.yml's work job: `true` when the agent's
         # step (OUTCOME) timed out at its DEADLINE's limit, else `false`.
         print("true" if agent_timed_out(os.environ.get("OUTCOME", ""), os.environ.get("DEADLINE", "")) else "false")
+        return 0
+    if argv[:1] == ["pool"]:
+        # #1439, for autopilot-sweep.yml's `pool` job: the runner pool read
+        # once with ORG_TOKEN (pool_snapshot), as `queued=<n>` and
+        # `in-use=<n>` lines for GITHUB_OUTPUT; both empty, with a warning,
+        # when it could not be read.
+        token = os.environ.get("ORG_TOKEN", "")
+        try:
+            if not token:
+                raise RuntimeError("no token reads the organisation's runs")
+            queued, in_use = pool_snapshot(repo.split("/")[0], read=_token_read(token))
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::warning::The runner pool could not be read ({str(err)[:200]}): it counts as not busy, and a start waits.", file=sys.stderr)
+            queued = in_use = ""
+        print(f"queued={queued}\nin-use={in_use}")
         return 0
     if argv[:1] == ["queued-jobs"]:
         # #1439 C2, for autopilot-sweep.yml: the jobs queued for the
@@ -19676,6 +19709,13 @@ def main(argv):
             print(f"::warning::{repo}'s autopilot runs could not be counted ({str(err)[:200]}): it starts, as before.", file=sys.stderr)
             return 0
         line = capacity_wait(n, False, values)
+        if not line:
+            # It starts: a wait of an earlier start comes off its board.
+            try:
+                if board_state(repo, number)[0].get("capacity_wait"):
+                    set_board(repo, number, capacity_wait=None)
+            except RuntimeError as err:
+                print(f"::warning::#{number}'s board: its earlier wait could not be cleared ({str(err)[:200]}).", file=sys.stderr)
         if line:
             note = capacity_note(values, raised)
             try:
