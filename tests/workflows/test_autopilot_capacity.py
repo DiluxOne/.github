@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SWEEP = ROOT / ".github" / "workflows" / "autopilot-sweep.yml"
 AUTOPILOT = ROOT / ".github" / "workflows" / "autopilot.yml"
 POLICY = ROOT / "policy" / "autonomy.yml"
-CAP = {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 90}
+CAP = {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 180}
 NOW = datetime.datetime(2026, 12, 21, 12, 0, tzinfo=datetime.timezone.utc)
 
 
@@ -278,7 +278,7 @@ def test_c4_the_cap_in_the_settings_holds(tmp_path):
     mod = load()
     need(mod, "capacity_of")
     policy = yaml.safe_load(POLICY.read_text(encoding="utf-8"))
-    assert policy.get("autopilot-capacity") == {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 90}
+    assert policy.get("autopilot-capacity") == {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 180}
     assert mod.capacity_of(policy["autopilot-capacity"]) == (CAP, [])
     # The organisation raises its per-repo cap to 3: a third run starts.
     org3 = dict(policy, **{"autopilot-capacity": dict(CAP, **{"per-repo": 3})})
@@ -292,7 +292,7 @@ def test_c4_the_cap_in_the_settings_holds(tmp_path):
     what, line = sweep_start_cli(tmp_path, policy, {"autopilot-capacity": {"per-repo": 5}}, {"repo": 2, "org": 2})
     assert what == "wait" and line.startswith("Waits for capacity: 2 of 2 autopilot runs in use") and "kept `per-repo` 2" in line
     values, raised = mod.capacity_of(policy["autopilot-capacity"], {"per-repo": 5, "org": 1, "verify-timeout-minutes": 600})
-    assert (values["per-repo"], values["org"], values["verify-timeout-minutes"], sorted(raised)) == (2, 1, 90, ["per-repo", "verify-timeout-minutes"])
+    assert (values["per-repo"], values["org"], values["verify-timeout-minutes"], sorted(raised)) == (2, 1, 180, ["per-repo", "verify-timeout-minutes"])
     # The merged policy (autonomy.py) lowers, never raises, and says so.
     autonomy = load_script("autonomy")
     merged = autonomy.merge(policy, {"autopilot-capacity": {"per-repo": 1, "org": 9}})
@@ -307,7 +307,7 @@ def test_c4_the_cap_in_the_settings_holds(tmp_path):
 
 def test_c4_verify_takes_its_time_limit_from_the_settings():
     jobs = yaml.safe_load(AUTOPILOT.read_text(encoding="utf-8"))["jobs"]
-    assert jobs["verify"]["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-timeout || '90') }}"
+    assert jobs["verify"]["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-timeout || '180') }}"
     assert "verify-timeout" in jobs["prep"]["outputs"]
 
 

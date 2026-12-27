@@ -89,8 +89,8 @@ def test_verify_runs_make_pre_pr_whole_within_its_setting_with_no_key():
     assert job["runs-on"] == wf["jobs"]["work"]["runs-on"]
     run = step("verify", name="make pre-pr")
     # #1439: the job's limit is autopilot-capacity.verify-timeout-minutes
-    # (90 by default), the step's 10 under it, its deadline 5 under that.
-    assert job["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-timeout || '90') }}"
+    # (180 by default), the step's 10 under it, its deadline 5 under that.
+    assert job["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-timeout || '180') }}"
     assert run["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-step-timeout || '80') }}"
     assert run["env"]["STEP_MINUTES"] == "${{ needs.prep.outputs.verify-step-timeout || '80' }}"
     assert re.search(r"\(STEP_MINUTES - 5\) \* 60", run["run"])

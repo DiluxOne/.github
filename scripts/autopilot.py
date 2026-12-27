@@ -5279,7 +5279,7 @@ def runs_busy(repo, number, run=None):
 # queued for a self-hosted runner make the pool busy (`busy-queue`), and
 # `verify`'s time limit (`verify-timeout-minutes`). These are the defaults
 # when the policy names none.
-CAPACITY_DEFAULTS = {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 90}
+CAPACITY_DEFAULTS = {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 180}
 # The organisation's self-hosted runners' label, whose queued jobs are the
 # pool's queue (#1439).
 POOL_LABEL = "diluxone"
