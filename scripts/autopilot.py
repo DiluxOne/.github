@@ -16949,6 +16949,93 @@ def main_red_retry_apply(repo, pr, issue, read=None):
     return what, why
 
 
+def main_red_green(board_checks, main_jobs, tried_sha, main_sha):
+    """#1461 C3: whether the sweep resumes a pull request waiting on main's
+    failure (`main_red` on its board, not a stop): `update` when every
+    check its board names (`main_red_checks`, main_red_names) has its
+    latest completed job on the default branch (`main_jobs`, main's last
+    completed runs, main_jobs_with_fallback) green, and no try was made at
+    this main (`tried_sha`, main_red_green_sha on its board). A check with
+    no completed job there, or one still red, waits. Returns (what, why).
+    Pure."""
+    names = [n for n in board_checks or [] if isinstance(n, str) and n]
+    if not names:
+        return "", "its board names no inherited check"
+    if not main_sha:
+        return "", "the head of the default branch could not be read"
+    if tried_sha and (str(main_sha).startswith(str(tried_sha)) or str(tried_sha).startswith(str(main_sha))):
+        return "", f"main was merged in at this main already ({str(main_sha)[:7]})"
+    latest = {}
+    for j in main_jobs or []:
+        if j.get("status") != "completed" or j.get("conclusion") in ("cancelled", None):
+            continue
+        got = main_red_names([j])
+        if got and int(j.get("id") or 0) >= int((latest.get(got[0]) or {}).get("id") or 0):
+            latest[got[0]] = j
+    for n in names:
+        there = latest.get(n)
+        if not there:
+            return "", f"`{n}` has no completed run on the default branch yet"
+        if str(there.get("conclusion")).lower() not in GREEN_ON_MAIN:
+            return "", f"`{n}` still fails on the default branch ({there.get('conclusion')})"
+    return "update", f"{', '.join(f'`{n}`' for n in names)} green on the default branch ({str(main_sha)[:7]}): main is merged in and its checks run again"
+
+
+def main_red_bring(repo, n, head, because):
+    """The default branch merged into pull request N (update-branch at
+    `head`, so every check runs on the fix), or, when GitHub refuses that
+    (already up to date, a conflict), its failed runs at `head` run again
+    (#1068 C5, #1461 C3); said with `because`. Never raises."""
+    try:
+        gh("api", "-X", "PUT", f"repos/{repo}/pulls/{n}/update-branch", "-f", f"expected_head_sha={head}")
+        print(f"#{n}: the default branch merged into it, {because}; its checks run on the new head.")
+        return
+    except RuntimeError as err:
+        print(f"#{n}: the branch was not updated ({str(err)[:200]}); its failed runs run again.")
+    try:
+        runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
+    except (RuntimeError, ValueError, KeyError) as err:
+        print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]})")
+        return
+    for r in runs:
+        if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
+            try:
+                # The API, not `gh run rerun`: a 404 on a required workflow's run (#1689).
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
+                print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, {because}.")
+            except RuntimeError as err:
+                print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
+
+
+def main_red_green_apply(repo, pr):
+    """#1461 C3: the sweep's resume of an open autopilot pull request of
+    the bot's that waits on main's failure (`main_red`, not `main_red_stop`,
+    which main-red-retry keeps): its board read first (one edited by hand
+    is never acted on), main's last completed jobs (default_head_jobs), and
+    on `update` main_red_green_sha written on its board before the default
+    branch is merged in (main_red_bring). No label, no mention. Returns
+    (what, why); raises when it could not be read."""
+    info = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "headRefOid,author,state") or "{}")
+    if (info.get("author") or {}).get("login") not in BOT_LOGINS or info.get("state", "OPEN") != "OPEN":
+        return "", "not an open pull request of the autopilot's"
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        return "", "its board was edited by hand"
+    if not str(board.get("main_red") or "").startswith("https://github.com/") or board.get("main_red_stop") is True:
+        return "", "it does not wait on main's failure, or it is a stop main-red-retry takes"
+    names = board.get("main_red_checks") if isinstance(board.get("main_red_checks"), list) else []
+    if not names:
+        return "", "its board names no inherited check"
+    _, sha, jobs = default_head_jobs(repo)
+    what, why = main_red_green(names, jobs, board.get("main_red_green_sha"), sha)
+    if what != "update":
+        return what, why
+    with contextlib.redirect_stdout(sys.stderr):
+        set_board(repo, pr, "pr", main_red_green_sha=sha)
+    main_red_bring(repo, pr, info.get("headRefOid") or "", "the inherited checks being green on the default branch")
+    return what, why
+
+
 def question_open(repo, number, pr=None, labels=None):
     """Whether the autopilot's question on issue NUMBER still waits for an
     answer (#1709): its board's `asked` (or the label of one not migrated
@@ -19393,26 +19480,20 @@ def main(argv):
             # makes a new head whose checks all run on it. A re-run would
             # test the old merge commit again, so it is only the way when
             # the branch cannot be updated (already up to date, a conflict).
-            try:
-                gh("api", "-X", "PUT", f"repos/{repo}/pulls/{n}/update-branch", "-f", f"expected_head_sha={head}")
-                print(f"#{n}: the default branch merged into it, #{closed} being closed; its checks run on the new head.")
-                continue
-            except RuntimeError as err:
-                print(f"#{n}: the branch was not updated ({str(err)[:200]}); its failed runs run again.")
-            try:
-                runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
-            except (RuntimeError, ValueError, KeyError) as err:
-                print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]})")
-                continue
-            for r in runs:
-                if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
-                    try:
-                        # The API, not `gh run rerun`: a 404 on a required workflow's run (#1689).
-                        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
-                        print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, #{closed} being closed.")
-                    except RuntimeError as err:
-                        print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
+            main_red_bring(repo, n, head, f"#{closed} being closed")
         return 0
+    if argv[:1] == ["main-red-green"]:
+        # #1461 C3: exit 0 when pull request PR waited on main's failure and
+        # its inherited checks are green on the default branch: main merged
+        # in (or its failed runs run again), with no person's step; 1 when
+        # it still waits or is not one; 2 when it could not be read.
+        try:
+            what, why = main_red_green_apply(repo, pr)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}: whether its inherited checks are green on main could not be read ({str(err)[:200]})")
+            return 2
+        print(f"#{pr}: {why}")
+        return 0 if what == "update" else 1
     if argv[:1] == ["checks-stop"]:
         # #1047, #1056: exit 0, printing the stop comment, when the failed
         # checks at the head leave nothing in the change to fix (a test that

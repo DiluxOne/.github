@@ -76,7 +76,12 @@ name: Autopilot in step with main
 # autopilot stopped on a failure main had too, or on a tool the runner
 # lacked, is tried once more when main moved past the commit the stop was
 # compared with and passes that check (#1392 C12: autopilot.py
-# main-red-retry, `main_red_retry_sha`), never twice at one main. A red
+# main-red-retry, `main_red_retry_sha`), never twice at one main. One
+# that waits on main's failure (#1461 C3: `main_red` and the inherited
+# checks it names, `main_red_checks`, on its board) has main merged in
+# (autopilot.py main-red-green, `main_red_green_sha`) once those checks are
+# green on the default branch's last completed runs, once per main, with
+# no person's step. A red
 # Dependabot pull request of a product (#1392 C8, the `dependabot-red`
 # lane) has its red checks run again the same way; once one is still red
 # after them, one Task issue that names it is opened for the autopilot
@@ -701,6 +706,20 @@ jobs:
               busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if [ -z "$busy" ]; then
                 rc=0; GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py main-red-retry || rc=$?
+                [ "$rc" -ne 0 ] || continue
+              fi
+            fi
+            # #1461 C3: waiting on main's failure (`main_red` on its board,
+            # with the inherited checks it names, not a stop): once those
+            # checks are green on the default branch, main is merged in, or
+            # its failed runs run again, once per main (main_red_green_sha),
+            # with no person's step, never under its issue's run.
+            if jq -e '.main_red_stop != true and ((.main_red // "") | startswith("https://github.com/")) and ((.main_red_checks // []) | length > 0)' >/dev/null <<<"$pr_board" \
+                && grep -q '"main-red-green"' .dx-central/scripts/autopilot.py; then
+              busy=""
+              [ -z "$issue" ] || busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+              if [ -z "$busy" ]; then
+                rc=0; GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py main-red-green || rc=$?
                 [ "$rc" -ne 0 ] || continue
               fi
             fi

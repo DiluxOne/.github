@@ -148,3 +148,79 @@ def test_c2_the_board_names_the_checks_and_the_issue(monkeypatch):
     # A board written before #1461 keeps today's words.
     monkeypatch.setattr(w, "board_of", lambda item, read_all=None: ({"main_red": ISSUE, "main_red_head": "h"}, True))
     assert w.waits_of(pr, ["boss"])["what"] == w.action(w.MAIN_RED)
+
+
+def green_fn(ap):
+    f = getattr(ap, "main_red_green", None)
+    apply = getattr(ap, "main_red_green_apply", None)
+    assert callable(f) and callable(apply), "the sweep does not resume a pull request once main's checks are green (main_red_green)"
+    return f, apply
+
+
+def test_c3_the_inherited_check_green_on_main_resumes_it_once_per_main():
+    ap = autopilot()
+    f, _ = green_fn(ap)
+    red, green = JOB, dict(JOB, id=30, conclusion="success")
+    assert f(["CI / unit"], [red, green], None, MAIN)[0] == "update"
+    # Still red at main's latest completed job: it waits.
+    assert f(["CI / unit"], [green, dict(red, id=31)], None, MAIN)[0] == ""
+    # Not finished on main, or not there at all: it waits, never reads green.
+    assert f(["CI / unit"], [red, dict(green, id=32, status="in_progress", conclusion=None)], None, MAIN)[0] == ""
+    assert f(["CI / unit"], [], None, MAIN)[0] == ""
+    # Tried at this main already; nothing named; main unread: nothing.
+    assert f(["CI / unit"], [green], MAIN, MAIN)[0] == ""
+    assert f([], [green], None, MAIN)[0] == ""
+    assert f(["CI / unit"], [green], None, "")[0] == ""
+    # A later main: once more.
+    assert f(["CI / unit"], [green], OLD, MAIN)[0] == "update"
+
+
+def resume(ap, monkeypatch, board, jobs, refuse=False):
+    calls, written = [], []
+
+    def gh(*args):
+        calls.append(args)
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"headRefOid": "h9", "author": {"login": ap.BOT_LOGINS[0]}, "state": "OPEN"})
+        if args[:3] == ("api", "-X", "PUT") and refuse:
+            raise RuntimeError("HTTP 422: merge conflict")
+        if args[:1] == ("api",) and "actions/runs?head_sha=h9" in args[1]:
+            return json.dumps({"workflow_runs": [{"id": 5, "status": "completed", "conclusion": "failure", "name": "CI"}], "total_count": 1})
+        return ""
+
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), True))
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", **k: written.append(k))
+    monkeypatch.setattr(ap, "default_head_jobs", lambda repo, workflows=None: ("main", MAIN, jobs))
+    return calls, written
+
+
+def test_c3_the_sweep_merges_main_in_with_no_persons_step(monkeypatch):
+    ap = autopilot()
+    _, apply = green_fn(ap)
+    board = {"main_red": ISSUE, "main_red_head": "h9", "main_red_checks": ["CI / unit"]}
+    green = [dict(JOB, id=30, conclusion="success")]
+    calls, written = resume(ap, monkeypatch, board, green)
+    assert apply("o/r", 9)[0] == "update"
+    assert written == [{"main_red_green_sha": MAIN}]
+    assert ("api", "-X", "PUT", "repos/o/r/pulls/9/update-branch", "-f", "expected_head_sha=h9") in calls
+    # No label, no mention: nobody is asked.
+    assert not any(c[:2] in (("pr", "edit"), ("issue", "edit")) for c in calls)
+    # A branch that cannot be updated runs its failed runs again instead.
+    calls, written = resume(ap, monkeypatch, board, green, refuse=True)
+    assert apply("o/r", 9)[0] == "update"
+    assert ("api", "-X", "POST", "repos/o/r/actions/runs/5/rerun-failed-jobs") in calls
+    # Still red on main: nothing is written or merged.
+    calls, written = resume(ap, monkeypatch, board, [JOB])
+    assert apply("o/r", 9)[0] == "" and written == [] and not any(c[:3] == ("api", "-X", "PUT") for c in calls)
+    # A stop on main's failure keeps main-red-retry, and an edited board is never acted on.
+    calls, written = resume(ap, monkeypatch, dict(board, main_red_stop=True), green)
+    assert apply("o/r", 9)[0] == "" and written == []
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(board), False))
+    assert apply("o/r", 9)[0] == "" and written == []
+
+
+def test_c3_the_sweep_asks_for_it():
+    run = step("autopilot-sweep.yml", "Bring each one in step")["run"]
+    m = re.search(r"\.main_red_stop != true.*\n(?:.*\n){0,6}?.*autopilot\.py main-red-green", run)
+    assert m and "main_red" in m.group(0), "the sweep does not call main-red-green for a pull request waiting on main"
