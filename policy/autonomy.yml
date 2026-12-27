@@ -120,7 +120,7 @@ autopilot-capacity:
   per-repo: 2
   org: 6
   busy-queue: 5
-  verify-timeout-minutes: 90
+  verify-timeout-minutes: 180
 budgets-usd:
   autopilot-spec: 3
   autopilot-work: 20
