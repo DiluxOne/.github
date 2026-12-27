@@ -240,3 +240,37 @@ def test_c3_auto_merge_still_sends_a_failed_check_on_as_today(tmp_path):
     assert not [c for c in ran.of("merge-method.py") if c[0] == "wait"]
     assert [c for c in ran.of("autopilot.py") if c[0] == "refusal-fix"]
     assert [c for c in ran.of("merge-method.py") if c[0] == "person"]
+
+
+# C4: a pull request a pending check sent to a person before this change,
+# every check of that head green: decided again once at that head, even on
+# the latest release's engine.
+
+LATEST = "e" * 40
+ASKED = {"person_merges": f"C1: `{PIPELINE}` is pending at {SHA} (G6)", "person_merges_head": SHA, "decision": "person", "decision_ref": LATEST}
+
+
+def test_c4_a_person_asked_only_for_a_pending_check_is_decided_again_once():
+    what, why = ap.decision_rerun(green_node(), dict(ASKED), LATEST)
+    assert what == "rerun", why
+    tf = dict(ASKED, person_merges=f"{ap.EVIDENCE_MISSING}`{ap.TEST_FIRST_CHECK}` is pending at {SHA}{TF_TAIL}")
+    assert ap.decision_rerun(green_node(), tf, LATEST)[0] == "rerun"
+    assert ap.decision_rerun(green_node(), dict(ASKED, check_wait_rerun_head=SHA), LATEST)[0] == ""
+    # A person asked for anything else, on the latest engine: not decided again.
+    other = dict(ASKED, person_merges=f"C1: `{PIPELINE}` concluded failure at {SHA} (G6)")
+    assert ap.decision_rerun(green_node(), other, LATEST)[0] == ""
+    # Another head's ask is not this one's.
+    assert ap.decision_rerun(green_node("c" * 40), dict(ASKED), LATEST)[0] == ""
+
+
+def test_c4_the_sweep_marks_the_head_it_decided_again(monkeypatch):
+    redone = []
+    monkeypatch.setattr(ap, "open_pr_nodes", lambda owner, name: [green_node()])
+    monkeypatch.setattr(ap, "rollup_rest", lambda *a, **k: "")
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item: (dict(ASKED), True))
+    monkeypatch.setattr(ap, "rereview_run", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "kept_rereview", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "empty_range_rereview", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "decision_redo", lambda repo, n, head, latest, **kw: (redone.append((n, head, kw)), ("rerun", "1"))[1])
+    assert ap.sweep_decision_rerun("o/r", LATEST) == []
+    assert [(n, h, (kw.get("done") or {}).get("check_wait_rerun_head")) for n, h, kw in redone] == [(9, SHA, SHA)]

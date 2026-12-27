@@ -2721,12 +2721,19 @@ CHECK_WAIT_RERUN = "its decision waited for a required check that has finished: 
 
 def check_wait_due(board, head):
     """Whether the board's decision at HEAD waited for a required check
-    (#1623: `check_wait_head` = HEAD, `decision` = wait) and was not
-    decided again at that head yet (`check_wait_rerun_head`). Pure."""
+    (#1623: `check_wait_head` = HEAD, `decision` = wait), or (C4), before
+    that wait existed, asked a person only for required checks still
+    pending (`person_merges` at `person_merges_head` = HEAD made only of
+    pending parts, merge-method.py pending_names), and was not decided
+    again at that head yet (`check_wait_rerun_head`). Pure."""
     board = board if isinstance(board, dict) else {}
     if not head or board.get("check_wait_rerun_head") == head:
         return False
-    return board.get("check_wait_head") == head and board.get("decision") == "wait"
+    if board.get("check_wait_head") == head and board.get("decision") == "wait":
+        return True
+    asked = board.get("person_merges")
+    return (board.get("person_merges_head") == head and isinstance(asked, str)
+            and _merge_method().pending_names(asked) is not None)
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
@@ -2756,7 +2763,8 @@ def decision_rerun(pr, board, latest_ref, now=None):
     (merge-method.py merge_hold at `now`, a datetime, the current time when None),
     once at that head. A decision that waited for a required check at this
     head (#1623, check_wait_due) is decided again once every check is
-    green, once per head (`check_wait_rerun_head`), with no release asked.
+    green, once per head (`check_wait_rerun_head`), with no release asked;
+    so is one that, before that wait, asked a person only for such checks.
     A decision that waits on another repository's issue
     at this head (#1641, `elsewhere_wait`) is taken again once per sweep
     (`elsewhere_rerun_at`, elsewhere_rerun_key). Returns (what, why). Pure
@@ -14139,6 +14147,10 @@ Clamp the value in Sum::add.
     wait1623 = {"check_wait": ["P"], "check_wait_head": "h1", "decision": "wait"}
     check("#1623 decision_rerun: a check wait, its head green, once per head, no release asked",
           [decision_rerun(green1623, b, "")[0] for b in (wait1623, dict(wait1623, check_wait_rerun_head="h1"))], ["rerun", ""])
+    asked1623 = {"person_merges": "C1: `P` is pending at h1 (G6)", "person_merges_head": "h1", "decision": "person", "decision_ref": "r2"}
+    check("#1623 C4 decision_rerun: a person asked only for a pending check, its head green, once per head; anything else not",
+          [decision_rerun(green1623, b, "r2")[0] for b in (asked1623, dict(asked1623, check_wait_rerun_head="h1"),
+                                                           dict(asked1623, person_merges="the review is blocking"))], ["rerun", "", ""])
     red = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "P / Auto-merge decision", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
     check("#1282 decision_rerun: a red decision with no failure on the board, once per head and release",
