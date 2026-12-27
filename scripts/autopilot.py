@@ -10474,7 +10474,9 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     done = board.get("rounds") if isinstance(board.get("rounds"), int) else 0
     kinds = [kind]
     if board.get("refusal_fix_head") == head:
-        if board.get("refusal_fix_kind") == kind:
+        # A board that names no kind (written before kinds were) cannot tell
+        # a new reason from the old one: the same head, as before.
+        if board.get("refusal_fix_kind") in (kind, None, ""):
             asked_at = board.get("refusal_fix_rounds")
             return "asked" if isinstance(asked_at, int) and done <= asked_at else ""
         # #1782: the same head refused for a new reason gets its own round;
