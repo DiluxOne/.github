@@ -915,12 +915,26 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        for note in (passed_second_note(item), reran_runs_note(item), too_old_note(item)):
+        for note in (verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item)):
             if note:
                 out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
+
+
+def verdict_refused_note(item):
+    """#1738: what `Merge verdict` refused at the head, by main's rule
+    (`verdict_refused_why` on the pull request's board, at
+    `verdict_refused_head`, autopilot.py verdict-ask), as data on one line;
+    "" when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    why = " ".join(str(board.get("verdict_refused_why") or "").replace("`", "'").split())[:300]
+    if not head or board.get("verdict_refused_head") != head or not why:
+        return ""
+    return f"`Merge verdict` refused it at this head: {why}"
 
 
 def passed_second_note(item):
