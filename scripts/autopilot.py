@@ -9798,7 +9798,7 @@ def scan_check_step(name, tries, board=None):
         return dict(base, step="scan-same", alerts=alerts, sig=sig,
                     why=f"the same alerts of `{name}` after its round: {listed}; it waits on a maintainer")
     return dict(base, step="fix", alerts=alerts, sig=sig, limit=None, minutes=None,
-                output="\n".join(scan_line(a) for a in alerts),
+                output="\n".join(([str(last["summary"])] if last.get("summary") else []) + [scan_line(a) for a in alerts]),
                 why=f"`{name}` (code scanning) found {len(alerts)} alert{'s' if len(alerts) != 1 else ''} at the head: a fix round with each alert")
 
 
@@ -16966,7 +16966,9 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
             runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
                          "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
                          "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at"),
-                         "head": c.get("head_sha") or sha})
+                         "head": c.get("head_sha") or sha,
+                         **({"summary": one_line(" ".join(str((c.get("output") or {}).get(k) or "") for k in ("title", "summary")), 300)}
+                            if code_scanning((c.get("app") or {}).get("slug")) else {})})
     except Incomplete as err:
         # #1440 C3: said, never judged on part of them.
         runs = None
@@ -17262,7 +17264,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
             scan = next((s for s in steps if isinstance(s, dict) and s.get("step") == "fix" and s.get("scan")), None)
             if scan and pr:
                 try:
-                    board(repo, pr, "pr", scan_fix={"sig": scan.get("sig"), "head": head})
+                    board(repo, pr, "pr", scan_fix={"sig": scan.get("sig"), "head": head}, scan_same=None, scan_unread=None)
                 except RuntimeError as err:
                     print(f"::warning::{repo}#{pr}: the alerts of `{scan.get('check')}` could not be marked on its board ({str(err)[:200]}).")
                     failed.append("scan_fix")
@@ -17286,17 +17288,20 @@ def _scan_board_apply(repo, pr, head, steps, board):
     """#1745: what the pull request's board says of a check of code
     scanning at HEAD: `scan_same` {head, check, alerts} for the same alerts
     after its round, `scan_unread` {head, check, why} for alerts that could
-    not be read. Written only when a step says so. Returns the marks that
-    could not be written."""
+    not be read, each taking the other off (a round asked for takes both
+    off). Written only when a step says so. Returns the marks that could
+    not be written."""
     if not pr:
         return []
     marks = {}
     same = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "scan-same"), None)
     if same:
+        marks["scan_unread"] = None
         marks["scan_same"] = {"head": head, "check": one_line(same.get("check"), 120),
                               "alerts": [{k: a.get(k) for k in ("rule", "path", "line")} for a in (same.get("alerts") or [])[:SCAN_ALERTS_MAX]]}
     unread = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "unreadable" and s.get("scan")), None)
     if unread:
+        marks.setdefault("scan_same", None)
         marks["scan_unread"] = {"head": head, "check": one_line(unread.get("check"), 120), "why": one_line(unread.get("why"), 300)}
     if not marks:
         return []
