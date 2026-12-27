@@ -167,3 +167,47 @@ def test_c1_auto_merge_waits_with_no_round_stop_or_person(tmp_path):
     assert not [c for c in ran.of("autopilot.py") if c[0] in ("refusal-fix", "evidence-stop")]
     assert "A human merges" not in ran.stdout
 
+
+
+# C2: that wait, every check of the head green: the sweep decides it again,
+# once at that head, with no release asked.
+
+def green_node(head=SHA):
+    return {"number": 9, "isDraft": False, "headRefOid": head, "isCrossRepository": False, "baseRefName": "main",
+            "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {
+                "pageInfo": {"hasNextPage": False},
+                "nodes": [{"__typename": "CheckRun", "name": PIPELINE, "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+
+
+WAITED = {"check_wait": [PIPELINE], "check_wait_head": SHA, "decision": "wait", "decision_ref": "e" * 40}
+
+
+def test_c2_a_check_wait_is_decided_again_once_its_checks_are_green():
+    what, why = ap.decision_rerun(green_node(), dict(WAITED), "")
+    assert what == "rerun", why
+    # The same with a latest release that is the decision's own engine: no release is asked.
+    assert ap.decision_rerun(green_node(), dict(WAITED), "e" * 40)[0] == "rerun"
+    # Once at that head.
+    assert ap.decision_rerun(green_node(), dict(WAITED, check_wait_rerun_head=SHA), "")[0] == ""
+    # Not while a check still runs.
+    running = green_node()
+    running["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"][0].update(status="IN_PROGRESS", conclusion=None)
+    assert ap.decision_rerun(running, dict(WAITED), "")[0] == ""
+    # Another head's wait is not this one's.
+    assert ap.decision_rerun(green_node("c" * 40), dict(WAITED), "")[0] == ""
+
+
+def test_c2_the_sweep_marks_the_head_it_decided_again(monkeypatch):
+    redone = []
+    monkeypatch.setattr(ap, "open_pr_nodes", lambda owner, name: [green_node()])
+    monkeypatch.setattr(ap, "rollup_rest", lambda *a, **k: "")
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item: (dict(WAITED), True))
+    monkeypatch.setattr(ap, "rereview_run", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "kept_rereview", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "empty_range_rereview", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "decision_redo", lambda repo, n, head, latest, **kw: (redone.append((n, head, kw)), ("rerun", "1"))[1])
+    assert ap.sweep_decision_rerun("o/r", "") == []
+    assert len(redone) == 1, redone
+    n, head, kw = redone[0]
+    assert (n, head) == (9, SHA)
+    assert (kw.get("done") or {}).get("check_wait_rerun_head") == SHA

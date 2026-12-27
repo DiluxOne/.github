@@ -2714,6 +2714,21 @@ def elsewhere_rerun_key(now=None):
     return now.strftime("%Y-%m-%dT%HZ")
 
 
+# #1623: why the sweep decides again a decision that waited for a required
+# check (merge-method.py wait) once that head's checks are green.
+CHECK_WAIT_RERUN = "its decision waited for a required check that has finished: it is decided again"
+
+
+def check_wait_due(board, head):
+    """Whether the board's decision at HEAD waited for a required check
+    (#1623: `check_wait_head` = HEAD, `decision` = wait) and was not
+    decided again at that head yet (`check_wait_rerun_head`). Pure."""
+    board = board if isinstance(board, dict) else {}
+    if not head or board.get("check_wait_rerun_head") == head:
+        return False
+    return board.get("check_wait_head") == head and board.get("decision") == "wait"
+
+
 def decision_rerun(pr, board, latest_ref, now=None):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
@@ -2739,7 +2754,10 @@ def decision_rerun(pr, board, latest_ref, now=None):
     `board`: its board, intact. A head whose merge merge-method.py held
     (#1377, `merge_held_head`) is decided again once the hold is over
     (merge-method.py merge_hold at `now`, a datetime, the current time when None),
-    once at that head. A decision that waits on another repository's issue
+    once at that head. A decision that waited for a required check at this
+    head (#1623, check_wait_due) is decided again once every check is
+    green, once per head (`check_wait_rerun_head`), with no release asked.
+    A decision that waits on another repository's issue
     at this head (#1641, `elsewhere_wait`) is taken again once per sweep
     (`elsewhere_rerun_at`, elsewhere_rerun_key). Returns (what, why). Pure
     but for the clock."""
@@ -2761,6 +2779,11 @@ def decision_rerun(pr, board, latest_ref, now=None):
             return "", "its merge waits for a round of the autopilot (#1377)"
         if board.get("decision_rerun_head") != head:
             return "rerun", "the round that held its merge is over: it is decided again"
+    # #1623: a decision that waited for a required check at this head
+    # (merge-method.py wait), every check now green: once per head
+    # (`check_wait_rerun_head`), with no release asked.
+    if checks_done_green(rollup) and check_wait_due(board, head):
+        return "rerun", CHECK_WAIT_RERUN
     # A failure the board does not record names no engine: older than any release.
     failed_ref = board.get("merge_failed_ref") if on_board else None
     if failed_here and latest and failed_ref != latest:
@@ -3515,7 +3538,10 @@ def sweep_decision_rerun(repo, latest_ref):
     and release. A verdict that judged the description against an empty
     range (#1539, empty_range_rereview) asks for a whole review first,
     whose new run decides it on the latest engine, instead of the job's
-    re-run. A board edited by hand re-runs nothing
+    re-run. A decision that waited for a required check (#1623,
+    CHECK_WAIT_RERUN) is decided again once per head: the board records
+    `check_wait_rerun_head`, also when GitHub refuses the re-run. A board
+    edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     owner, _, name = repo.partition("/")
     nodes = open_pr_nodes(owner, name)
@@ -3619,6 +3645,10 @@ def sweep_decision_rerun(repo, latest_ref):
             continue
         # #1641: the sweep's hour, for the once-per-sweep re-run.
         done = {"elsewhere_rerun_at": elsewhere_rerun_key()} if why == ELSEWHERE_RERUN else {}
+        # #1623: a check wait is decided again once per head, refused or not;
+        # a key of its own, which no other branch clears.
+        if why == CHECK_WAIT_RERUN:
+            done["check_wait_rerun_head"] = head
         try:
             status, detail = decision_redo(repo, n, head, latest_ref, whole=whole, done=done,
                                            ran={"verdict_rerun_policy": digest} if stale else None, mark_refused=not stale)
@@ -14104,6 +14134,11 @@ Clamp the value in Sum::add.
           ({"head": "h1", "ids": ["C4"], "urls": ["https://github.com/o/x/issues/5"]}, None, ""))
     check("#1274 decision_rerun: green, a check expected, once per head",
           [decision_rerun(green, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1"})], ["rerun", ""])
+    green1623 = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {
+        "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "P", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+    wait1623 = {"check_wait": ["P"], "check_wait_head": "h1", "decision": "wait"}
+    check("#1623 decision_rerun: a check wait, its head green, once per head, no release asked",
+          [decision_rerun(green1623, b, "")[0] for b in (wait1623, dict(wait1623, check_wait_rerun_head="h1"))], ["rerun", ""])
     red = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "P / Auto-merge decision", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
     check("#1282 decision_rerun: a red decision with no failure on the board, once per head and release",
