@@ -2,6 +2,16 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.63.7](https://github.com/DiluxOne/.github/releases/tag/v7.63.7) · 2026-12-27
+
+### Fixes
+
+- a red CodeQL check leaves a product's pull request stuck ([#1773](https://github.com/DiluxOne/.github/pull/1773))
+
+### Maintenance
+
+- release v7.63.6 ([#1775](https://github.com/DiluxOne/.github/pull/1775))
+
 ## [7.63.6](https://github.com/DiluxOne/.github/releases/tag/v7.63.6) · 2026-12-27
 
 ### Fixes
