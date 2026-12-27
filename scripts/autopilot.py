@@ -5414,6 +5414,17 @@ def autopilot_runs_in_use(where, read=None, org=False, exclude=""):
     return n
 
 
+def capacity_applies(conf, repo):
+    """Whether #1439's capacity caps hold for a start in REPO (OWNER/NAME)
+    (#1788): not in the test repository (org.yml `test-repo`, of kind
+    `engine-test`), where the release lane plays its scenarios eight at a
+    time and the autopilot writes the pack's fixed change with no model; in
+    every other repository, yes. CONF, org.yml from the engine's own
+    checkout, never from an issue's text. Pure."""
+    name = str(repo or "").rpartition("/")[2]
+    return not name or name != org.test_repo(conf)
+
+
 def capacity_in_force():
     """capacity_of the organisation's policy (ORG_AUTONOMY, else
     policy/autonomy.yml) and the repository's (REPO_AUTONOMY, its
@@ -20051,7 +20062,10 @@ def main(argv):
         # fill its cap waits: `capacity_wait` on its board, the line on
         # stdout; the hourly sweep starts it once a slot frees. Nothing on
         # stdout when it may start. Its token reads its repository alone:
-        # the organisation's cap is the sweep's.
+        # the organisation's cap is the sweep's. #1788: none in the test
+        # repository (capacity_applies): it starts, with nothing read.
+        if not capacity_applies(org.load(), repo):
+            return 0
         values, raised = capacity_in_force()
         try:
             n = autopilot_runs_in_use(repo, exclude=os.environ.get("OWN_RUN", ""))
@@ -20274,8 +20288,10 @@ def main(argv):
         # #1538: `closed`, closed-hold's answer; not given, any one closed.
         closed = got["closed"] is not False if got.get("closed") is not None else closed_by_person(prs, got.get("number"))
         # #1439 C1: `in_use`, runs-in-use's counts; none given, no cap.
+        # #1788: none for the test repository (`repo`, the issue's
+        # OWNER/NAME; not given, GITHUB_REPOSITORY).
         capacity = ""
-        if isinstance(got.get("in_use"), dict):
+        if isinstance(got.get("in_use"), dict) and capacity_applies(org.load(), str(got.get("repo") or repo)):
             values, raised = capacity_in_force()
             capacity = capacity_wait(got["in_use"].get("repo"), got["in_use"].get("org", False), values)
             note = capacity_note(values, raised)
