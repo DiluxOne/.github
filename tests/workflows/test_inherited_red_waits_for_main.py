@@ -271,11 +271,34 @@ def test_c4_finish_ready_writes_it_on_the_board(monkeypatch):
 
     assert note("o/r", 9, "h9", "main", read=read) == ["Plugin Check"]
     assert written == [(9, "pr", {"optional_red": ["Plugin Check"], "optional_red_head": "h9"})]
-    # mark_ready names them once ready; it never refuses for them.
-    src = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
-    body = src[src.index("def mark_ready("):src.index("OUTBOX_FILE = ")]
-    assert "note_optional_red(repo, pr" in body
-    assert body.index('gh("pr", "ready", str(pr), "--repo", repo)') < body.index("note_optional_red(repo, pr")
+
+
+def test_c4_mark_ready_names_them_once_ready_and_never_refuses_for_them(monkeypatch):
+    ap = autopilot()
+    calls = []
+
+    def gh(*args, **k):
+        calls.append(("gh",) + args)
+        return json.dumps({"body": "", "labels": []}) if args[:2] == ("issue", "view") else ""
+
+    def pr_json(repo, pr, fields):
+        return {"body": "- [x] one", "headRefOid": "h9", "baseRefName": "main"}
+
+    monkeypatch.setattr(ap, "question_open", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "pr_json", pr_json)
+    monkeypatch.setattr(ap, "progress", lambda body: (1, 1))
+    monkeypatch.setattr(ap.credits, "has_block", lambda body: True)
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setattr(ap.subprocess, "run", lambda *a, **k: ap.subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(ap, "repro_needed", lambda *a: ("", ""))
+    monkeypatch.setattr(ap, "unpushed", lambda branch: [])
+    monkeypatch.setattr(ap, "set_body", lambda *a: calls.append(("set_body",)))
+    monkeypatch.setattr(ap, "review_push", lambda repo, pr: calls.append(("push",)))
+    monkeypatch.setattr(ap, "note_optional_red", lambda repo, pr, head, base: calls.append(("note", head, base)) or ["Plugin Check"])
+    monkeypatch.setattr(ap, "refresh_board", lambda repo, number: calls.append(("board",)))
+    assert ap.mark_ready("o/r", 9, 7, "Tested it.", agent=False) == ""
+    order = [c[:3] if c[0] == "gh" else c for c in calls if c[0] != "gh" or c[1] == "pr"]
+    assert order == [("set_body",), ("gh", "pr", "ready"), ("push",), ("note", "h9", "main"), ("board",)]
 
 
 def test_c4_the_board_says_which_red_checks_are_not_required(monkeypatch):
@@ -300,12 +323,9 @@ def test_c5_a_failure_main_passes_is_the_pull_requests_and_handled_as_today():
     def broken(repo, line, key=None):
         raise RuntimeError("HTTP 502")
     assert f("o/r", 7, 9, True, "fail", LINE, compare=broken, stop=stand_ins("red")[3]) is False
-    # Today's path: the held-back fix round, its `make pre-pr` comment, and
-    # `needs-human` only on an engine failure or the same failure twice.
-    src = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
-    held = src[src.index("        if held_back and not inherited:"):]
-    held = held[:held.index("        done_keys = ")]
-    assert "prepr_comment(prepr_verdict" in held and "if engine or repeated:" in held
+    # False is what keeps today's held-back path (its `make pre-pr` comment,
+    # `needs-human` only on an engine failure or the same failure twice),
+    # which tests/workflows/test_autopilot_prepr_after_agent.py runs.
     # And main_red with a check main passes leaves it the pull request's.
     assert ap.main_red([JOB], [dict(JOB, id=40, conclusion="success")]) == []
 
