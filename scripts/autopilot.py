@@ -7703,6 +7703,19 @@ def verdict_again(repo, number):
 WIDENING_NOT_ASKED = "widening not asked: "
 
 
+# #1742: the characters ask_key takes as one: quotes of any kind and the
+# backtick (one_line turns a backtick into a single quote).
+ASK_QUOTES = re.compile("[\"'`\u2018\u2019\u201a\u201b\u201c\u201d\u201e\u201f\u2032\u2033\u00ab\u00bb\u2039\u203a]")
+
+
+def ask_key(text):
+    """The text G7 compares a widening and an answer by (#1742): stripped
+    and cut at 300 characters, as second_record cuts each ask, then every
+    quote and backtick as one character, every run of spaces as one, and
+    case ignored. Nothing else is taken as equal. Pure."""
+    return " ".join(ASK_QUOTES.sub("'", str(text or "").strip()[:300]).split()).casefold()
+
+
 def engine_refusal(asks, record, head=""):
     """What the second review's RECORD at HEAD leaves unanswered of the
     engine's ASKS (#1421, autonomy.engine_asks), "" when nothing: no
@@ -7724,18 +7737,27 @@ def engine_refusal(asks, record, head=""):
         said = one_line(str(record.get("summary") or ""), 300)
         return f"{EVIDENCE_MISSING}the second review blocks{': ' + said if said else ''}"
     asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
-    named = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
+    named, keys = [], set()
     own = record.get("widens") if isinstance(record.get("widens"), list) else []
+    lines = [a for a in asks if a.startswith((autonomy.ENGINE_CONTROLS, autonomy.ENGINE_WIDENS))]
     for w in own:
         w = str(w).strip()
-        line = w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w
-        if w and line not in named:
+        if w:
+            lines.append(w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w)
+    # #1742: the same widening written two ways (second_record writes
+    # `widens` with single quotes, the asks as the model wrote them) is
+    # one line, named once, as first written.
+    for line in lines:
+        if ask_key(line) not in keys:
+            keys.add(ask_key(line))
             named.append(line)
-    # second_record keeps each ask cut at 300 characters: both sides are
-    # cut the same way, so a longer ask can still be answered `yes`.
-    cut = lambda a: str(a).strip()[:300]
-    asked = {cut(k): v for k, v in asked.items()}
-    unasked = [a for a in named if asked.get(cut(a)) != "yes"]
+    # Both sides are read through ask_key (#1742); a line is answered only
+    # when every answer under its key is `yes`: two answers that become
+    # the same text and disagree leave it unanswered.
+    answers = {}
+    for k, v in asked.items():
+        answers.setdefault(ask_key(k), set()).add(v)
+    unasked = [a for a in named if answers.get(ask_key(a)) != {"yes"}]
     if unasked:
         return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
     return ""
@@ -9946,6 +9968,71 @@ def widening_stop_apply(repo, pr, issue, why):
     record_stop(repo, pr, "g7", refusal="widening")
     gh("pr", "edit", str(pr), "--repo", repo, "--add-label", "needs-human")
     return True
+
+
+# #1738: the refusals of main's rule `Merge verdict` asks about, the two the
+# issue names (its C1 "widening not asked", its C3 "evidence missing"); the
+# other kinds fixable_refusal reads are G7's own, which auto-merge.yml asks.
+VERDICT_ASK_KINDS = ("widening", "evidence")
+
+
+def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None):
+    """#1738: what merge-verdict.yml's `asks` job writes once main's rule
+    failed `Merge verdict` of the bot's own autopilot pull request PR at
+    HEAD for WHY, a refusal a round fixes (fixable_refusal): the refusal
+    on the board (`verdict_refused_head`, `_why`), then the fix round as
+    refusal-fix asks it (refusal_fix_apply: once per head, while rounds
+    are left), and with the rounds spent the stop auto-merge.yml asks
+    (widening_stop_apply, evidence_stop_apply), once per head. Returns
+    `asked`, `stopped` or "" (nothing more: the round already ran at this
+    head, or a stop is already written there). Raises when a write fails."""
+    board = board if isinstance(board, dict) else {}
+    kind = fixable_refusal(why)
+    if kind not in VERDICT_ASK_KINDS or not head:
+        return ""
+    said = one_line(why, 500)
+    if board.get("verdict_refused_head") != head or board.get("verdict_refused_why") != said:
+        set_board(repo, pr, "pr", verdict_refused_head=head, verdict_refused_why=said)
+    got = refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap)
+    if got:
+        return got
+    if rounds_left(board, cap) or (board.get("stop_head") == head and board.get("stop_kind")):
+        return ""
+    if kind == "widening" and widening_stop_apply(repo, pr, issue, why):
+        return "stopped"
+    if kind == "evidence" and evidence_stop_apply(repo, pr, issue, why):
+        return "stopped"
+    return ""
+
+
+def verdict_ask(repo, pr, head, why):
+    """#1738, `verdict-ask`: (what verdict_ask_apply did, the line to log).
+    Nothing when WHY is not a refusal a round fixes, PR is not the bot's
+    own ready `autopilot` pull request, its head is no longer HEAD, or its
+    board was edited by hand. Raises when a read or a write fails."""
+    if fixable_refusal(why) not in VERDICT_ASK_KINDS:
+        return "", f"not a refusal of main's rule a round fixes: {one_line(why, 200)}"
+    if not pr or not head:
+        return "", "no pull request or head"
+    info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences")
+    labels = [l.get("name") for l in info.get("labels") or []]
+    if info.get("isDraft") or "autopilot" not in labels or (info.get("author") or {}).get("login") not in BOT_LOGINS:
+        return "", f"#{pr} is not a ready autopilot pull request of the bot's: nothing asked"
+    if info.get("headRefOid") != head:
+        return "", f"#{pr}'s head moved past {head[:12]}: the new head is decided again"
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        return "", f"#{pr}'s board was edited by hand: nothing asked"
+    issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    issue = issues[0]["number"] if issues else None
+    issue_labels = json.loads(gh("issue", "view", str(issue), "--repo", repo, "--json", "labels", "--jq", "[.labels[].name]")) if issue else []
+    with contextlib.redirect_stdout(sys.stderr):
+        got = verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, board_rounds_cap())
+    if got == "asked":
+        return got, f"#{pr}: a fix round for the verdict's refusal is asked for: {one_line(why, 300)}"
+    if got == "stopped":
+        return got, f"#{pr}: its rounds are spent and the verdict still refuses it: its issue asks, in words."
+    return "", f"#{pr}: nothing more asked at this head (its round ran, or its stop is written)"
 
 
 def respec_apply(repo, pr, head, board, issue, issue_labels):
@@ -13570,6 +13657,14 @@ Clamp the value in Sum::add.
            engine_refusal([], None, "h")],
           ["second review missing", "second review missing", "evidence missing", "widening not asked",
            "widening not asked: Widens: a secret", "", ""])
+    q_ask = "Widens: a token for `.families` in a job"
+    q_rec = dict(eng_rec, widens=[one_line(q_ask[len("Widens: "):])], asked={eng_asks[0]: "yes", eng_asks[1]: "yes", q_ask: "yes"})
+    check("#1742 ask_key and engine_refusal: quotes, backticks, spaces and case alike; a word or a disagreeing answer refuses",
+          [ask_key(" A  \u2018b\u2019 `c` \"d\" "), ask_key("a b c") == ask_key("a 'b' c"), engine_refusal(eng_asks, q_rec, "h"),
+           engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask.replace("`", "'"): "no"})), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask: "unsure"})), "h").split(":")[0],
+           engine_refusal(eng_asks, dict(q_rec, widens=["a token for '.families' in two jobs"]), "h").split(":")[0]],
+          ["a 'b' 'c' 'd'", False, "", "widening not asked", "widening not asked", "widening not asked"])
     check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
           [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
            engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
@@ -13631,6 +13726,19 @@ Clamp the value in Sum::add.
            "https://github.com/o/r/issues/30" in dependabot_red_duplicate_comment(dup_i[0]),
            "#30" in dependabot_red_duplicate_comment(dict(dup_i[0], url="javascript:x"))],
           [[(30, [(34, [35])])], [], True, True])
+    land_s = {n: {"state": s, "url": f"https://github.com/o/r/pull/{n}"} for n, s in ((20, "MERGED"), (24, "MERGED"), (26, "MERGED"), (28, "CLOSED"), (32, "OPEN"))}
+    land = dependabot_red_landed(dup_i, dup_mine, {**land_s, 30: None})
+    check("#1684 dependabot_red_landed: an open issue whose Dependabot pull request merged closes with its open pull request; "
+          "an unread one is unread; never a held one, nor one closed unmerged or open, nor one whose own pull request merged",
+          [[(i["number"], u, [p["number"] for p in ps]) for i, u, ps in land["close"]], [(i["number"], n) for i, n in land["unread"]],
+           dependabot_red_landed(dup_i[1:2], [dict(dup_mine[0], state="MERGED")], land_s),
+           "https://github.com/o/r/pull/20" in dependabot_red_merged_comment("https://github.com/o/r/pull/20", 20),
+           "#20" in dependabot_red_merged_comment("javascript:x", 20)],
+          [[(30, "https://github.com/o/r/pull/20", []), (34, "https://github.com/o/r/pull/24", [35])], [(40, 30)],
+           {"close": [], "unread": [], "queued": []}, True, True])
+    land_q = dependabot_red_landed(dup_i[1:2], [dict(dup_mine[0], isInMergeQueue=True)], land_s)
+    check("#1684 dependabot_red_landed: an issue whose open autopilot pull request is in the merge queue is queued, never closed",
+          [land_q["close"], [(i["number"], [p["number"] for p in ps]) for i, ps in land_q["queued"]]], [[], [(34, [35])]])
     lane_i ={"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [], "board": {}}
     check("#1429 C1 dependabot_red_accept_step: accept an unsealed one, start a sealed one once; never one taken or unread",
           [dependabot_red_accept_step(dict(lane_i, seal="unsealed"), (True, "open"))[0],
@@ -17370,6 +17478,130 @@ def dependabot_red_dedupe(repo, apply=False, read=None):
     return failed
 
 
+def dependabot_red_landed(issues, mine, states):
+    """The open lane issues whose Dependabot pull request merged (#1684):
+    ISSUES, the lane's issues (number, state, labels, assignees, url, body,
+    read as dependabot_red_items reads them, by the lane's marker), MINE,
+    the autopilot's pull requests (number, url, state,
+    closingIssuesReferences), and STATES, Dependabot's pull request number
+    (the marker's) -> what was read of it ({"state", "url"}, or None when it
+    could not be read). {"close": [(issue, Dependabot's url, its open
+    autopilot pull requests)], "unread": [(issue, Dependabot's number)]}:
+    an open issue whose Dependabot pull request is `MERGED` is to close (C1,
+    C2); one whose state could not be read is unread (C4). A Dependabot
+    pull request closed unmerged or still open gives nothing. Never one a
+    person holds (held_by: a claim, a person assigned) nor one whose
+    autopilot pull request merged (C3). An issue whose open autopilot pull
+    request is in the merge queue (isInMergeQueue true, or not read as
+    false once Dependabot's merged: the #1718 pass's rule) is "queued":
+    nothing of it is closed, and its own merge closes it. Pure."""
+    out = {"close": [], "unread": [], "queued": []}
+    for i in sorted(issues or [], key=lambda i: int((i or {}).get("number") or 0)):
+        m = autonomy.DEPENDABOT_MARKER.search((i or {}).get("body") or "")
+        if not m or m.group(1) != DEPENDABOT_LANE or str(i.get("state") or "").upper() != "OPEN":
+            continue
+        number = int(m.group(2))
+        prs = [p for p in mine or [] if isinstance(p, dict)
+               and any(int((r or {}).get("number") or 0) == int(i["number"]) for r in p.get("closingIssuesReferences") or [])]
+        # C3: never one a person holds (a claim, a person assigned), nor one
+        # whose autopilot pull request merged: this rule closes nothing.
+        people = [str((a.get("login") if isinstance(a, dict) else a) or "") for a in i.get("assignees") or []]
+        if held_by({"labels": _labels(i), "assignees": people}, []) or any(str(p.get("state") or "").upper() == "MERGED" for p in prs):
+            continue
+        got = (states or {}).get(number)
+        if not isinstance(got, dict) or not got.get("state"):
+            out["unread"].append((i, number))
+        elif str(got.get("state")).upper() == "MERGED":
+            open_prs = [p for p in prs if str(p.get("state") or "").upper() == "OPEN"]
+            if any(p.get("isInMergeQueue") for p in open_prs):
+                out["queued"].append((i, [p for p in open_prs if p.get("isInMergeQueue")]))
+            else:
+                out["close"].append((i, str(got.get("url") or ""), open_prs))
+    return out
+
+
+def dependabot_red_merged_comment(url, number=0):
+    """The comment on a lane issue, and on the autopilot's pull request of
+    it, when the sweep closes them because Dependabot's pull request merged
+    (#1684): the update is already on the default branch, with the merged
+    pull request's full URL (else `#<NUMBER>`), and the AI line. Pure."""
+    url = str(url or "")
+    link = url if re.fullmatch(r"https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/pull/\d+", url) else f"#{int(number or 0)}"
+    return (f"Closed as completed: the update is already on the default branch through Dependabot's merged pull request {link} "
+            f"(the `{DEPENDABOT_LANE}` lane). Closed by the engine; no branch was deleted or pushed to.\n\n{AI_LINE}")
+
+
+def dependabot_red_merged(repo, apply=False, read=None):
+    """Close the open lane issues of REPO whose Dependabot pull request
+    merged (#1684, dependabot_red_landed): Dependabot's state read with
+    `gh pr view` for each open lane issue; each one's open autopilot pull
+    request first, never its branch (no --delete-branch), then the issue,
+    as completed, with the merged pull request's link; a state that could
+    not be read closes nothing and says so in a warning (C4). One line per act on
+    stdout; returns (failed, held): the acts that failed, and the numbers
+    of the lane issues it closed, would close or could not read, which the
+    sweep's other paths leave. Raised when a list cannot be read."""
+    read = read or gh
+    failed, held = [], []
+    issues = json.loads(read("issue", "list", "--repo", repo, "--label", f"lane:{DEPENDABOT_LANE}", "--state", "all", "--limit", "200",
+                             "--json", "number,state,stateReason,labels,assignees,url,body") or "[]")
+    mine = json.loads(read("pr", "list", "--repo", repo, "--label", "autopilot", "--state", "all", "--limit", "200",
+                           "--json", "number,url,state,closingIssuesReferences") or "[]")
+    states = {}
+    for i in dependabot_red_landed(issues, mine, {})["unread"]:
+        n = i[1]
+        try:
+            got = json.loads(read("pr", "view", str(n), "--repo", repo, "--json", "state,url") or "{}")
+            states[n] = got if isinstance(got, dict) and got.get("state") else None
+        except (RuntimeError, OSError, ValueError) as err:
+            print(f"{repo}: Dependabot's #{n} could not be read ({str(err)[:200]})")
+            states[n] = None
+    # `gh pr list` has no isInMergeQueue: as the #1718 pass does, it is
+    # read from GraphQL (QUEUED_QUERY) for each open autopilot pull request
+    # this pass would close, and one that cannot be read counts as queued,
+    # so it and its issue are left (the queue's merge closes the issue).
+    owner, _, name = str(repo).partition("/")
+    wanted = {int(p.get("number") or 0) for _, _, prs in dependabot_red_landed(issues, mine, states)["close"] for p in prs}
+    for p in mine if isinstance(mine, list) else []:
+        if isinstance(p, dict) and int(p.get("number") or 0) in wanted:
+            try:
+                data = json.loads(read("api", "graphql", "-f", f"query={QUEUED_QUERY}", "-F", f"o={owner}", "-F", f"n={name}",
+                                       "-F", f"p={p['number']}"))
+                p["isInMergeQueue"] = bool(data["data"]["repository"]["pullRequest"]["isInMergeQueue"])
+            except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
+                print(f"::warning::{repo}#{p['number']}: whether it is in the merge queue could not be read ({str(err)[:200]}); it is left open.")
+                p["isInMergeQueue"] = True
+    got = dependabot_red_landed(issues, mine, states)
+    for issue, prs in got["queued"]:
+        # Its own pull request is in the merge queue: nothing is closed
+        # under the queue, here or on the other paths.
+        held.append(issue.get("number"))
+        print(f"{repo}#{issue.get('number')}: Dependabot's pull request merged, but "
+              + ", ".join(f"#{p.get('number')}" for p in prs) + " is in the merge queue: nothing is closed; its merge closes the issue.")
+    for issue, dep in got["unread"]:
+        # C4: an unread state closes nothing, here or on the other paths.
+        held.append(issue.get("number"))
+        print(f"::warning::{repo}#{issue.get('number')}: the state of Dependabot's #{dep} could not be read: nothing is closed, "
+              "and the next sweep reads it again.")
+    for issue, url, prs in got["close"]:
+        n = issue.get("number")
+        held.append(n)
+        dep = autonomy.DEPENDABOT_MARKER.search(issue.get("body") or "").group(2)
+        print(f"{repo}#{n}: Dependabot's #{dep} merged: closed as completed with "
+              + ", ".join([f"#{p.get('number')}" for p in prs] + ["its issue"]))
+        if not apply:
+            continue
+        text = dependabot_red_merged_comment(url, dep)
+        try:
+            for p in prs:
+                read("pr", "close", str(p["number"]), "--repo", repo, "--comment", text)
+            read("issue", "close", str(n), "--repo", repo, "--reason", "completed", "--comment", text)
+        except (RuntimeError, OSError, KeyError) as err:
+            print(f"::warning::{repo}#{n}: closing it as completed failed ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(n)
+    return failed, held
+
+
 def dependabot_red_busy(repo, number, read):
     """runs-busy's ids of the lane issue's autopilot runs queued or in
     progress (#1429), joined; a read that fails counts as busy."""
@@ -17678,6 +17910,12 @@ def dependabot_red_apply(repo, apply=False, read=None):
     # lane is open or not: this starts nothing, it only closes what another
     # issue of the same group already does.
     failed += dependabot_red_dedupe(repo, apply, read)
+    # #1684: an open lane issue whose Dependabot pull request merged closes
+    # as completed, whether the lane is open or not: its update is on the
+    # default branch already. What it closes or could not read is left by
+    # the paths below (never closed as not planned over it).
+    landed_failed, held = dependabot_red_merged(repo, apply, read)
+    failed += landed_failed
     ok, why_open = autonomy.lane_open(autonomy.policy_in_force(), DEPENDABOT_LANE, repo, os.environ.get("DX_AUTOPILOT", ""))
     if not ok:
         # #1429 C3: no issue opened, no check re-run, none accepted; the
@@ -17685,6 +17923,8 @@ def dependabot_red_apply(repo, apply=False, read=None):
         print(f"{repo}: {why_open}: no red Dependabot pull request is taken.")
     opened = {}
     for pr, issue in dependabot_red_items(repo, read):
+        if issue and issue.get("number") in held:
+            continue
         n = pr.get("number")
         steps = []
         key = dependabot_group_key(pr.get("headRefName"))
@@ -19215,6 +19455,17 @@ def main(argv):
         except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
             print(f"::warning::#{pr}: what follows its verdict could not be done ({str(err)[:300]}).")
             return 1
+        return 0
+    if argv[:1] == ["verdict-ask"]:
+        # #1738, for merge-verdict.yml's `asks` job: main's rule failed
+        # `Merge verdict` of PR at HEAD for WHY. verdict_ask; exit 0 when it
+        # asked, stopped or had nothing to ask, 1 when a write failed.
+        try:
+            _, said = verdict_ask(repo, pr, os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
+        except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+            print(f"the verdict's refusal could not be asked about ({str(err)[:300]})")
+            return 1
+        print(said)
         return 0
     if argv[:1] == ["widening-stop"]:
         # #1421 C5, for auto-merge.yml once refusal-fix asked no round (the

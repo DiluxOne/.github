@@ -2,11 +2,41 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.63.3](https://github.com/DiluxOne/.github/releases/tag/v7.63.3) · 2026-12-27
+
+### Fixes
+
+- the bug reproduced from #1766 ([#1769](https://github.com/DiluxOne/.github/pull/1769))
+
+## [7.63.2](https://github.com/DiluxOne/.github/releases/tag/v7.63.2) · 2026-12-26
+
+### Fixes
+
+- the lane's issue stays open after Dependabot's pull request merges ([#1752](https://github.com/DiluxOne/.github/pull/1752))
+
+### Maintenance
+
+- release v7.63.2 ([#1765](https://github.com/DiluxOne/.github/pull/1765))
+
+## [7.63.1](https://github.com/DiluxOne/.github/releases/tag/v7.63.1) · 2026-12-26
+
+### Features
+
+- the bug reproduced from #1759 ([#1761](https://github.com/DiluxOne/.github/pull/1761))
+
+### Maintenance
+
+- release v7.63.1 ([#1764](https://github.com/DiluxOne/.github/pull/1764))
+
 ## [7.63.0](https://github.com/DiluxOne/.github/releases/tag/v7.63.0) · 2026-12-26
 
 ### Features
 
 - the parts of a PRD are released in an order that breaks nothing,… ([#1754](https://github.com/DiluxOne/.github/pull/1754))
+
+### Maintenance
+
+- release v7.63.0 ([#1762](https://github.com/DiluxOne/.github/pull/1762))
 
 ## [7.62.1](https://github.com/DiluxOne/.github/releases/tag/v7.62.1) · 2026-12-26
 

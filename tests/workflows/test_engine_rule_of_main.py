@@ -254,12 +254,13 @@ def test_c6_the_verdict_job_runs_from_main_only():
         assert job["runs-on"] == "ubuntu-latest", name
         env = job.get("environment")
         env = env if isinstance(env, str) else (env or {}).get("name")
-        # #1749: the job that holds dilux-gate's key takes `engine-merge`;
-        # what follows it (`follow`) takes none, so that key never reaches it.
-        if "DX_GATE_PRIVATE_KEY" in yaml.safe_dump(job):
+        # #1738, #1749: engine-merge only on the job that holds dilux-gate's
+        # key; every other job (`asks`, `follow`) holds no environment and
+        # no DX_GATE_*.
+        if "DX_GATE_" in yaml.safe_dump(job):
             assert env == "engine-merge", name
         else:
-            assert env is None and "DX_GATE" not in yaml.safe_dump(job), name
+            assert env is None, name
         for step in job.get("steps") or []:
             uses = str(step.get("uses") or "")
             assert "actions/cache" not in uses and "download-artifact" not in uses, step
@@ -271,7 +272,9 @@ def test_c6_the_verdict_job_runs_from_main_only():
     for bad in ("workflow_run.head_sha }}", "artifacts", "outputs.", "head_branch }}"):
         for line in text.splitlines():
             if bad in line and "run:" not in line and not line.strip().startswith("#"):
-                assert line.strip().startswith(("HEAD_SHA:", "RUN_HEAD:", "RUN_EVENT:", "HEAD_BRANCH:", "if:", "group:")) or "steps." in line or "needs.verdict.outputs." in line, line
+                # needs.verdict.outputs.*: main's own job's data (#1738).
+                assert (line.strip().startswith(("HEAD_SHA:", "RUN_HEAD:", "RUN_EVENT:", "HEAD_BRANCH:", "if:", "group:")) or "steps." in line
+                        or "needs.verdict.outputs." in line), line
     assert "engine-verdict" in text and "second-review-brief.sh" in text and "merge-verdict.py engine" in text
 
 
