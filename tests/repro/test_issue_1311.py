@@ -90,6 +90,8 @@ def test_verify_takes_test_firsts_type_from_the_pull_requests_title_not_the_bran
         "NUMBER": "322",
         "PR": "323",
         "BRANCH": BRANCH,
+        # #1439: the step's time limit, which its env gives the deadline.
+        "STEP_MINUTES": "80",
         "REAL_TEST_FIRST": str(ROOT / "scripts" / "test-first.py"),
         "STUB_LOG": str(tmp_path / "test-first.log"),
         "STUB_GH_LOG": str(tmp_path / "gh.log"),
