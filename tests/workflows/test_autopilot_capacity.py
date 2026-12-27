@@ -11,6 +11,8 @@ without GitHub; the readers are driven with a stub for `gh`."""
 import datetime
 import importlib.util
 import json
+import os
+import subprocess
 import sys
 import urllib.parse
 from pathlib import Path
@@ -212,3 +214,62 @@ def test_c3_infrastructure_failures_are_retried_once_the_pool_is_idle(monkeypatc
 def test_c3_the_sweep_retries_by_time():
     sweep = SWEEP.read_text(encoding="utf-8")
     assert "autopilot.py sweep infra-retry" in sweep
+
+
+def load_script(name):
+    spec = importlib.util.spec_from_file_location(f"{name.replace('-', '_')}_1439", ROOT / "scripts" / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def sweep_start_cli(tmp_path, org_policy, repo_policy, in_use):
+    """`autopilot.py sweep start` as the sweep runs it, with the
+    organisation's policy and the repository's own file on disk."""
+    org_file, repo_file = tmp_path / "org.yml", tmp_path / "repo.yml"
+    org_file.write_text(yaml.safe_dump(org_policy), encoding="utf-8")
+    repo_file.write_text(yaml.safe_dump(repo_policy), encoding="utf-8")
+    got = {"step": start_step(), "board": {}, "labels": ["accepted"], "busy": "", "prs": [], "number": 9, "in_use": in_use}
+    env = dict(os.environ, ORG_AUTONOMY=str(org_file), REPO_AUTONOMY=str(repo_file), GITHUB_REPOSITORY="o/a")
+    r = subprocess.run([sys.executable, str(ROOT / "scripts" / "autopilot.py"), "sweep", "start"], input=json.dumps(got),
+                       capture_output=True, text=True, env=env, timeout=120)
+    assert r.returncode == 0, r.stderr
+    return r.stdout.strip().split("\t", 1)
+
+
+# C4: the cap changed in the settings: the sweep holds the new one.
+def test_c4_the_cap_in_the_settings_holds(tmp_path):
+    mod = load()
+    need(mod, "capacity_of")
+    policy = yaml.safe_load(POLICY.read_text(encoding="utf-8"))
+    assert policy.get("autopilot-capacity") == {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 90}
+    assert mod.capacity_of(policy["autopilot-capacity"]) == (CAP, [])
+    # The organisation raises its per-repo cap to 3: a third run starts.
+    org3 = dict(policy, **{"autopilot-capacity": dict(CAP, **{"per-repo": 3})})
+    assert sweep_start_cli(tmp_path, org3, {}, {"repo": 2, "org": 2})[0] == "start"
+    assert sweep_start_cli(tmp_path, org3, {}, {"repo": 3, "org": 3}) == ["wait", "Waits for capacity: 3 of 3 autopilot runs in use"]
+    # A repository lowers it to 1: its second waits.
+    assert sweep_start_cli(tmp_path, policy, {"autopilot-capacity": {"per-repo": 1}}, {"repo": 1, "org": 1}) \
+        == ["wait", "Waits for capacity: 1 of 1 autopilot runs in use"]
+    # A repository cannot raise it: clamped to the organisation's, and the
+    # board says so.
+    what, line = sweep_start_cli(tmp_path, policy, {"autopilot-capacity": {"per-repo": 5}}, {"repo": 2, "org": 2})
+    assert what == "wait" and line.startswith("Waits for capacity: 2 of 2 autopilot runs in use") and "kept `per-repo` 2" in line
+    values, raised = mod.capacity_of(policy["autopilot-capacity"], {"per-repo": 5, "org": 1, "verify-timeout-minutes": 600})
+    assert (values["per-repo"], values["org"], values["verify-timeout-minutes"], sorted(raised)) == (2, 1, 90, ["per-repo", "verify-timeout-minutes"])
+    # The merged policy (autonomy.py) lowers, never raises, and says so.
+    autonomy = load_script("autonomy")
+    merged = autonomy.merge(policy, {"autopilot-capacity": {"per-repo": 1, "org": 9}})
+    assert merged["autopilot-capacity"] == dict(CAP, **{"per-repo": 1})
+    assert autonomy.REPO_RULES.get("autopilot-capacity.*") == "lower-only"
+    # Raising any value in the organisation's policy is a widened limit, a
+    # person's to merge; lowering one is not.
+    widening = load_script("no-widening")
+    assert widening.autonomy_widens(policy, org3, "p") == ["p: autopilot-capacity.per-repo raised"]
+    assert widening.autonomy_widens(org3, policy, "p") == []
+
+
+def test_c4_verify_takes_its_time_limit_from_the_settings():
+    jobs = yaml.safe_load(AUTOPILOT.read_text(encoding="utf-8"))["jobs"]
+    assert jobs["verify"]["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-timeout || '90') }}"
+    assert "verify-timeout" in jobs["prep"]["outputs"]

@@ -105,6 +105,22 @@ claims:
   newcomer-claims: 1
   contributor-claims: 3
   open-prs: 2
+# The runner pool's capacity (#1439, scripts/autopilot.py capacity_of):
+# eight self-hosted runners serve every repository. `per-repo`, the
+# autopilot runs one repository may have queued or in progress at once,
+# and `org`, the organisation's: a start beyond either waits for the hourly
+# sweep, its board saying "Waits for capacity: <n> of <cap> autopilot runs
+# in use". `busy-queue`: more jobs than this queued for the runners
+# (label `diluxone`) make the pool busy, and a check cut by time then waits
+# with no fix round. `verify-timeout-minutes`: what `verify` (a full `make
+# pre-pr` after the agent's step, autopilot.yml) may take. A repository
+# only lowers them; a higher value is kept at the organisation's, and the
+# sweep says so on the board.
+autopilot-capacity:
+  per-repo: 2
+  org: 6
+  busy-queue: 5
+  verify-timeout-minutes: 90
 budgets-usd:
   autopilot-spec: 3
   autopilot-work: 20

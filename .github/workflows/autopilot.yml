@@ -562,6 +562,11 @@ jobs:
       default: ${{ steps.when.outputs.default }}
       budget-spec: ${{ steps.when.outputs.budget-spec }}
       budget-work: ${{ steps.when.outputs.budget-work }}
+      # #1439: `verify`'s time limit (policy/autonomy.yml
+      # autopilot-capacity.verify-timeout-minutes, a repository only
+      # lowering it), and its `make pre-pr` step's, 10 minutes under it.
+      verify-timeout: ${{ steps.when.outputs.verify-timeout }}
+      verify-step-timeout: ${{ steps.when.outputs.verify-step-timeout }}
       # The test repository's fixed change (#563, kinds/engine-test/pack.yml
       # `autopilot: fixed-change`): `true`, and no model is called.
       fixed: ${{ steps.task.outputs.fixed }}
@@ -1596,6 +1601,11 @@ jobs:
           pol=$(REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml" python3 .dx-central/scripts/autonomy.py policy)
           work_key=autopilot-work; [ "$MODE" != fix ] || work_key=autopilot-fix
           { echo "budget-spec=$(jq -r '."budgets-usd"."autopilot-spec" // 3' <<<"$pol")"; echo "budget-work=$(jq -r --arg k "$work_key" '."budgets-usd"[$k] // (if $k == "autopilot-fix" then 10 else 20 end)' <<<"$pol")"; } >> "$GITHUB_OUTPUT"
+          # #1439: what `verify` may take, from autopilot-capacity (90
+          # minutes when it names none; never under 20, so its step keeps
+          # 10 under the job's and its deadline 5 under the step's).
+          verify=$(jq -r '."autopilot-capacity"."verify-timeout-minutes" // 90 | if type == "number" then ([., 20] | max | floor) else 90 end' <<<"$pol")
+          { echo "verify-timeout=$verify"; echo "verify-step-timeout=$((verify - 10))"; } >> "$GITHUB_OUTPUT"
           echo "default=$(gh repo view "$GITHUB_REPOSITORY" --json defaultBranchRef --jq .defaultBranchRef.name)" >> "$GITHUB_OUTPUT"
           # A fix round's head before it: the end rule tells a round that
           # pushed from one that did not.
@@ -3545,7 +3555,9 @@ jobs:
     needs: [where, prep, draft, work]
     if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.work.outputs.verify == 'true' }}
     runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
-    timeout-minutes: 360
+    # #1439: policy/autonomy.yml autopilot-capacity.verify-timeout-minutes
+    # (90 by default), from prep; it was a fixed 360.
+    timeout-minutes: ${{ fromJSON(needs.prep.outputs.verify-timeout || '90') }}
     permissions:
       contents: read
     outputs:
@@ -3591,7 +3603,7 @@ jobs:
       # job's time (scripts/gh-wait.sh), before the job's first gh.
       - name: The waiting gh (#925)
         env:
-          TIMEOUT: 360
+          TIMEOUT: ${{ fromJSON(needs.prep.outputs.verify-timeout || '90') }}
         run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -3663,10 +3675,10 @@ jobs:
           DX_IMAGES_PULL=true bash "$images" pull || echo "::warning::The images could not be pulled from the mirror: Docker pulls them from Docker Hub, whose anonymous pulls are rate-limited."
 
       # Once, whole, up to its own deadline (just under the step's limit,
-      # itself just under GitHub's six hours): its result is marked a
+      # itself 10 minutes under the job's, #1439): its result is marked a
       # time-out first, so a step killed on its limit still reads as one.
       - name: make pre-pr
-        timeout-minutes: 350
+        timeout-minutes: ${{ fromJSON(needs.prep.outputs.verify-step-timeout || '80') }}
         env:
           DX_BASE: ${{ needs.work.outputs.base }}
           # #1374: the round's `main`, as in the work job's steps.
@@ -3675,9 +3687,10 @@ jobs:
           NUMBER: ${{ needs.prep.outputs.issue }}
           PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}
           BRANCH: ${{ needs.draft.outputs.branch || needs.prep.outputs.branch }}
+          STEP_MINUTES: ${{ needs.prep.outputs.verify-step-timeout || '80' }}
         run: |
           set -euo pipefail
-          DX_DEADLINE=$(( $(date +%s) + (350 - 5) * 60 )); export DX_DEADLINE
+          DX_DEADLINE=$(( $(date +%s) + (STEP_MINUTES - 5) * 60 )); export DX_DEADLINE
           python3 .dx-central/scripts/autopilot.py verify run .dx-verify
 
       # #1370: a part of a family removes no name another member uses in

@@ -80,7 +80,7 @@ def test_a_check_past_the_deadline_is_stopped_and_finish_ready_takes_it_deferred
     assert out.getvalue().strip() == "true"
 
 
-def test_verify_runs_make_pre_pr_whole_for_at_least_90_minutes_with_no_key():
+def test_verify_runs_make_pre_pr_whole_within_its_setting_with_no_key():
     wf = workflow()
     job = wf["jobs"]["verify"]
     assert job["permissions"] == {"contents": "read"}
@@ -88,9 +88,12 @@ def test_verify_runs_make_pre_pr_whole_for_at_least_90_minutes_with_no_key():
     assert "secrets." not in text and "create-github-app-token" not in text and "claude-code-action" not in text
     assert job["runs-on"] == wf["jobs"]["work"]["runs-on"]
     run = step("verify", name="make pre-pr")
-    assert run["timeout-minutes"] >= 90 and job["timeout-minutes"] >= run["timeout-minutes"]
-    m = re.search(r"\((\d+) - (\d+)\) \* 60", run["run"])
-    assert int(m.group(1)) == run["timeout-minutes"] and 90 <= int(m.group(1)) - int(m.group(2))
+    # #1439: the job's limit is autopilot-capacity.verify-timeout-minutes
+    # (90 by default), the step's 10 under it, its deadline 5 under that.
+    assert job["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-timeout || '90') }}"
+    assert run["timeout-minutes"] == "${{ fromJSON(needs.prep.outputs.verify-step-timeout || '80') }}"
+    assert run["env"]["STEP_MINUTES"] == "${{ needs.prep.outputs.verify-step-timeout || '80' }}"
+    assert re.search(r"\(STEP_MINUTES - 5\) \* 60", run["run"])
     assert "verify run" in run["run"] and run["env"]["DX_PULLS"].endswith("/.dx-io/pulls.json")
     assert set(job["needs"]) >= {"work"} and "verify" in wf["jobs"]["apply"]["needs"]
     # #682: always, but after a failed install of the tools, when no
