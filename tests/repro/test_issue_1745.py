@@ -238,3 +238,34 @@ def test_c4_alerts_that_cannot_be_read_start_nothing_and_the_check_is_named(monk
     assert "`CodeQL`" in what and "could not be read" in what and who == WAITING.MAINTAINER, (what, who)
     got = WAITING.waits_of(pr_item("h1"), ["boss"])
     assert "CodeQL" in got["what"] and "next sweep" not in got["what"], got
+
+
+def test_c5_a_red_check_the_sweep_does_not_count_is_never_promised_to_the_next_sweep(monkeypatch):
+    promise = (WAITING.NOT_RERUN, WAITING.NEXT_SWEEP)
+    monkeypatch.setattr(WAITING, "board_of", lambda item, read_all=None: ({}, True))
+    for checks in ([("build", "SUCCESS", "github-actions"), ("SonarCloud Code Analysis", "FAILURE", "sonarqubecloud")],
+                   [("CodeQL", "FAILURE", "someone-else")]):
+        item = pr_item("h1", checks)
+        what, who = WAITING.blocker(item)
+        assert what not in promise and who == WAITING.MAINTAINER, (what, who)
+        assert checks[-1][0] in what, what
+        text = WAITING.waits_of(item, ["boss"])["what"]
+        for said in promise:
+            assert WAITING.ACTIONS[said] not in text, text
+        assert "next sweep" not in text and "fix round" not in text, text
+    # A commit status the sweep does not run either.
+    item = pr_item("h1")
+    item["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"]["nodes"] = [
+        {"__typename": "StatusContext", "context": "ci/external", "state": "FAILURE"}]
+    assert WAITING.blocker(item)[0] not in promise
+    # The sweep itself starts nothing for it.
+    runs = [{"id": 1, "name": "SonarCloud Code Analysis", "status": "completed", "conclusion": "failure", "app": "sonarqubecloud"}]
+    assert AP.head_check_steps([], runs, []) == []
+    # A check the sweep counts keeps its promise: GitHub Actions', code
+    # scanning's before its round, or one whose App the rollup does not name.
+    for checks in ([("build", "FAILURE", "github-actions")], [("CodeQL", "FAILURE", SCAN)], [("build", "FAILURE", None)],
+                   [("build", "FAILURE", "github-actions"), ("SonarCloud Code Analysis", "FAILURE", "sonarqubecloud")]):
+        assert WAITING.blocker(pr_item("h1", checks)) == (WAITING.NOT_RERUN, WAITING.AUTOPILOT), checks
+    # The engine's own verdict keeps its wait.
+    check, app = WAITING._verdict_check()
+    assert check and WAITING.blocker(pr_item("h1", [(check, "FAILURE", app)])) == (WAITING.NOT_RERUN, WAITING.AUTOPILOT)
