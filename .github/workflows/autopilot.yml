@@ -1561,6 +1561,15 @@ jobs:
             ITEM=pr NUMBER="$PR" python3 .dx-central/scripts/receipts.py state set queue_fix= >/dev/null \
               || echo "::warning::#$PR's board: the merge queue's drop could not be cleared."
           fi
+          # #1439 C1: a start while the repository's autopilot runs (this
+          # one left out) fill `autopilot-capacity`'s `per-repo` waits:
+          # `capacity_wait` on the issue's board, and the hourly sweep
+          # starts it once a slot frees (the organisation's cap is read
+          # there). A count that cannot be read starts it, as before.
+          if [ "${AS:-}" = start ] && grep -q '^def capacity_wait' .dx-central/scripts/autopilot.py; then
+            wait=$(OWN_RUN="$GITHUB_RUN_ID" NUMBER="$ISSUE" python3 .dx-central/scripts/autopilot.py capacity-gate) || wait=""
+            [ -z "$wait" ] || no_round "$wait" "the hourly sweep starts it once a slot frees" ""
+          fi
           echo "go=true" >> "$GITHUB_OUTPUT"
       - name: When it starts
         id: when

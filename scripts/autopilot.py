@@ -5171,6 +5171,149 @@ def runs_busy(repo, number, run=None):
     return claim.autopilot_runs(repo, number)
 
 
+# #1439: the runner pool's capacity, policy/autonomy.yml `autopilot-capacity`
+# (a repository only lowers it): how many autopilot runs one repository may
+# have at once (`per-repo`) and the organisation (`org`), how many jobs
+# queued for a self-hosted runner make the pool busy (`busy-queue`), and
+# `verify`'s time limit (`verify-timeout-minutes`). These are the defaults
+# when the policy names none.
+CAPACITY_DEFAULTS = {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-minutes": 90}
+# The organisation's self-hosted runners' label, whose queued jobs are the
+# pool's queue (#1439).
+POOL_LABEL = "diluxone"
+# A run of autopilot.yml: its prep job is named for its item (claim.py).
+AUTOPILOT_PREP = re.compile(r"^Autopilot \((?:start|continue|fix)\) · may it run · #\d+$")
+
+
+def _capacity_value(key, value):
+    """VALUE as a capacity setting of KEY, or None when it is not one: a
+    whole number, above 0 (`busy-queue` may be 0). Pure."""
+    if not isinstance(value, int) or isinstance(value, bool):
+        return None
+    return value if value > 0 or (key == "busy-queue" and value == 0) else None
+
+
+def capacity_of(org_block, repo_block=None):
+    """The capacity in force (#1439 C4): the organisation's
+    `autopilot-capacity` (ORG_BLOCK; its defaults CAPACITY_DEFAULTS where it
+    names none), each value lowered by the repository's own (REPO_BLOCK,
+    its .github/autonomy.yml's block), never raised. Returns (values,
+    raised): `raised`, the keys the repository asked above the
+    organisation's, clamped, which the sweep says on the board. Pure."""
+    org_block = org_block if isinstance(org_block, dict) else {}
+    repo_block = repo_block if isinstance(repo_block, dict) else {}
+    values = {}
+    for key, default in CAPACITY_DEFAULTS.items():
+        got = _capacity_value(key, org_block.get(key))
+        values[key] = default if got is None else got
+    raised = []
+    for key, want in repo_block.items():
+        if key not in values:
+            continue
+        got = _capacity_value(key, want)
+        if got is None:
+            continue
+        if got > values[key]:
+            raised.append(key)
+        else:
+            values[key] = got
+    return values, raised
+
+
+def capacity_note(values, raised):
+    """The board's note on the keys a repository asked to raise (#1439 C4):
+    each kept at the organisation's value; "" when none. Pure."""
+    if not raised:
+        return ""
+    kept = ", ".join(f"`{k}` {values.get(k)}" for k in raised)
+    return f"the repository's `autopilot-capacity` asks more than the organisation allows: kept {kept}"
+
+
+def capacity_wait(runs_repo, runs_org, cap):
+    """Whether a start waits for capacity (#1439 C1): "" when it may start,
+    else the board line "Waits for capacity: <n> of <cap> autopilot runs in
+    use". RUNS_REPO and RUNS_ORG, the autopilot runs queued or in progress
+    in the repository and across the organisation (autopilot_runs_in_use);
+    one that could not be read (None) waits, as runs-busy does; RUNS_ORG
+    False, not counted (a start whose token reads its repository alone).
+    CAP, capacity_of's values. Pure."""
+    cap = cap if isinstance(cap, dict) else CAPACITY_DEFAULTS
+    per_repo, per_org = cap.get("per-repo", CAPACITY_DEFAULTS["per-repo"]), cap.get("org", CAPACITY_DEFAULTS["org"])
+    if runs_repo is None or runs_org is None:
+        return "Waits for capacity: the autopilot runs in use could not be read"
+    if runs_repo >= per_repo:
+        return f"Waits for capacity: {runs_repo} of {per_repo} autopilot runs in use"
+    if runs_org is not False and runs_org >= per_org:
+        return f"Waits for capacity: {runs_org} of {per_org} autopilot runs in use"
+    return ""
+
+
+def _org_repos(owner, read):
+    """The organisation's repositories, not archived, as OWNER/NAME."""
+    out, page = [], 1
+    while True:
+        got = read(f"orgs/{owner}/repos?per_page=100&page={page}")
+        if not isinstance(got, list):
+            raise ValueError("the organisation's repositories are not a list")
+        out += [str(r.get("full_name")) for r in got if isinstance(r, dict) and r.get("full_name") and not r.get("archived")]
+        if len(got) < 100:
+            return out
+        page += 1
+
+
+def _active_runs(repo, read):
+    """REPO's workflow runs queued or in progress, each with its jobs."""
+    runs = []
+    for status in ("in_progress", "queued"):
+        got = read(f"repos/{repo}/actions/runs?status={status}&per_page=100")
+        for r in (got or {}).get("workflow_runs") or []:
+            jobs = read(f"repos/{repo}/actions/runs/{r.get('id')}/jobs?filter=latest&per_page=100")
+            runs.append(dict(r, jobs=(jobs or {}).get("jobs") or []))
+    return runs
+
+
+def _api_read(path):
+    """One GET of GitHub's API with GH_TOKEN, as JSON."""
+    return json.loads(gh("api", path) or "null")
+
+
+def autopilot_runs_in_use(where, read=None, org=False, exclude=""):
+    """How many runs of autopilot.yml are queued or in progress (#1439 C1):
+    in the repository WHERE (OWNER/NAME), or with ORG across the
+    organisation WHERE (OWNER) names; a run of it is one with its `may it
+    run` job (AUTOPILOT_PREP). EXCLUDE, a run id left out (the run that
+    asks). READ(path) stands in for the API (a test's); a read that fails
+    raises."""
+    read = read or _api_read
+    repos = _org_repos(where, read) if org else [where]
+    n = 0
+    for repo in repos:
+        for r in _active_runs(repo, read):
+            if str(r.get("id")) != str(exclude or "") and any(AUTOPILOT_PREP.match(str(j.get("name") or "")) for j in r["jobs"]):
+                n += 1
+    return n
+
+
+def capacity_in_force():
+    """capacity_of the organisation's policy (ORG_AUTONOMY, else
+    policy/autonomy.yml) and the repository's (REPO_AUTONOMY, its
+    .github/autonomy.yml; none, nothing lowered) (#1439)."""
+    pol = autonomy.load(os.environ.get("ORG_AUTONOMY") or os.path.join(HERE, "..", "policy", "autonomy.yml")) or {}
+    mine = autonomy.load(os.environ.get("REPO_AUTONOMY")) or {}
+    return capacity_of(pol.get("autopilot-capacity"), mine.get("autopilot-capacity") if isinstance(mine, dict) else None)
+
+
+def _token_read(token):
+    """A READ for the API with TOKEN in place of GH_TOKEN (#1439: the
+    organisation's reads)."""
+    def read(path):
+        out = subprocess.run(["gh", "api", path], capture_output=True, text=True, env=dict(os.environ, GH_TOKEN=token))
+        if out.returncode != 0:
+            raise RuntimeError(out.stderr.strip()[:300])
+        return json.loads(out.stdout or "null")
+    return read
+
+
 # #832 C1: the waiter the sweep starts carries `core_started` (UTC) on its
 # board until its draft opens, its run waits on the core again or stops, or
 # CORE_HOLD_MINUTES pass with no autopilot run of its issue queued or in
@@ -6045,7 +6188,10 @@ def model_limit_step(board, now=None, head=""):
 CLOSES_NUMBER = re.compile(r"(?i)\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b")
 # The board's keys of the sweep's other passes (the core, the rate limit) and
 # of its own start: an issue that carries one is not a missed start.
-SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited")
+SWEEP_HELD_KEYS = ("swept_start", "core_wait", "core_started", "rate_limited", "infra_rerun", "model_limited", "capacity_wait")
+# #1439: the keys of SWEEP_HELD_KEYS that are the start's own, never a wait
+# of another pass: `capacity_wait` is the sweep's own wait for a slot.
+SWEEP_OWN_KEYS = ("swept_start", "capacity_wait")
 
 
 def closed_by_person(prs, number):
@@ -6197,7 +6343,7 @@ def continue_held(labels, holder, closed):
     return ""
 
 
-def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None):
+def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, now=None, capacity=""):
     """Whether the hourly sweep starts an accepted issue whose start was
     missed (#1002 C3, autopilot-sweep.yml). Pure. `step`: next-step's answer
     from the issue's state (a hold, an unmatched seal, a question asked, a
@@ -6211,16 +6357,20 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
     continue already asked for and no run queued or in progress. #1438 C3:
     started again once the backoff since the last (`swept_start`) passed,
     up to SWEEP_START_TRIES starts (`swept_tries`); after the last, `say`,
-    once (`swept_said`). Returns (what, why): `start`, `say` or ""."""
+    once (`swept_said`). #1439 C1: `capacity`, capacity_wait's line when
+    the runs in use fill the cap: `wait` with that line instead of a start,
+    which is no try (`capacity_wait` on the board: the start that waited
+    for a slot is not held back by the tries' backoff). Returns (what,
+    why): `start`, `say`, `wait` or ""."""
     step, board, labels = step or {}, board if isinstance(board, dict) else {}, list(labels or ())
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    held = [k for k in SWEEP_HELD_KEYS if k != "swept_start" and board.get(k) not in (None, False, "", [])]
+    held = [k for k in SWEEP_HELD_KEYS if k not in SWEEP_OWN_KEYS and board.get(k) not in (None, False, "", [])]
     if held:
         return "", f"its board says `{held[0]}`: the sweep's other pass has it"
     tries = swept_tries(board)
     if tries >= SWEEP_START_TRIES and board.get("swept_said"):
         return "", f"the sweep asked for its start {tries} times and said so ({board.get('swept_said')})"
-    if 0 < tries < SWEEP_START_TRIES:
+    if 0 < tries < SWEEP_START_TRIES and not board.get("capacity_wait"):
         wait = datetime.timedelta(minutes=SWEEP_START_BACKOFF_MINUTES * 2 ** (tries - 1))
         try:
             last = datetime.datetime.strptime(str(board.get("swept_start")), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
@@ -6242,7 +6392,9 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
         return "", str(step.get("why") or "next-step starts nothing")
     if str(busy or "").strip():
         return "", "an autopilot run of it is queued or in progress, or its runs could not be read"
-    if tries >= SWEEP_START_TRIES:
+    if str(capacity or "").strip():
+        return "wait", str(capacity).strip()
+    if tries >= SWEEP_START_TRIES and not board.get("capacity_wait"):
         return "say", f"a missed start the sweep asked for {tries} times: it says so once and asks no more"
     return "start", f"a missed start{f' (try {tries + 1} of {SWEEP_START_TRIES})' if tries else ''}: {step.get('why')}"
 
@@ -19268,6 +19420,59 @@ def main(argv):
         for rid in ids:
             print(rid)
         return 0
+    if argv[:1] == ["runs-in-use"]:
+        # #1439 C1, for autopilot-sweep.yml: the autopilot runs queued or in
+        # progress in GITHUB_REPOSITORY and, with ORG_TOKEN, across its
+        # organisation, as one JSON line {repo, org}: null where the count
+        # could not be read (a start then waits), org false with no token.
+        out = {}
+        try:
+            out["repo"] = autopilot_runs_in_use(repo)
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::warning::{repo}'s autopilot runs could not be counted ({str(err)[:200]}): a start waits.", file=sys.stderr)
+            out["repo"] = None
+        token = os.environ.get("ORG_TOKEN", "")
+        if not token:
+            out["org"] = False
+        else:
+            try:
+                out["org"] = autopilot_runs_in_use(repo.split("/")[0], read=_token_read(token), org=True)
+            except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                print(f"::warning::The organisation's autopilot runs could not be counted ({str(err)[:200]}): a start waits.", file=sys.stderr)
+                out["org"] = None
+        print(json.dumps(out))
+        return 0
+    if argv[:1] == ["capacity"]:
+        # #1439 C4: the capacity in force (capacity_in_force) as one JSON
+        # line {values, raised, note}; `--key K` prints the one value.
+        values, raised = capacity_in_force()
+        if argv[1:2] == ["--key"] and len(argv) > 2:
+            print(values.get(argv[2], ""))
+            return 0
+        print(json.dumps({"values": values, "raised": raised, "note": capacity_note(values, raised)}))
+        return 0
+    if argv[:1] == ["capacity-gate"]:
+        # #1439 C1, for autopilot.yml's prep: a start of issue NUMBER while
+        # GITHUB_REPOSITORY's autopilot runs (this one, OWN_RUN, left out)
+        # fill its cap waits: `capacity_wait` on its board, the line on
+        # stdout; the hourly sweep starts it once a slot frees. Nothing on
+        # stdout when it may start. Its token reads its repository alone:
+        # the organisation's cap is the sweep's.
+        values, raised = capacity_in_force()
+        try:
+            n = autopilot_runs_in_use(repo, exclude=os.environ.get("OWN_RUN", ""))
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::warning::{repo}'s autopilot runs could not be counted ({str(err)[:200]}): it starts, as before.", file=sys.stderr)
+            return 0
+        line = capacity_wait(n, False, values)
+        if line:
+            note = capacity_note(values, raised)
+            try:
+                set_board(repo, number, capacity_wait=line + (f" ({note})" if note else ""))
+            except RuntimeError as err:
+                print(f"::warning::#{number}'s board: the wait could not be written ({str(err)[:200]}).", file=sys.stderr)
+            print(line)
+        return 0
     if argv[:1] == ["core-next"]:
         # #832 C1, for autopilot-sweep.yml: {waiters: [{repo, number,
         # expedite, entries}], started: [{repo, number, at, busy, entries}]}
@@ -19438,8 +19643,15 @@ def main(argv):
         prs = got.get("prs") if isinstance(got.get("prs"), list) else []
         # #1538: `closed`, closed-hold's answer; not given, any one closed.
         closed = got["closed"] is not False if got.get("closed") is not None else closed_by_person(prs, got.get("number"))
+        # #1439 C1: `in_use`, runs-in-use's counts; none given, no cap.
+        capacity = ""
+        if isinstance(got.get("in_use"), dict):
+            values, raised = capacity_in_force()
+            capacity = capacity_wait(got["in_use"].get("repo"), got["in_use"].get("org", False), values)
+            note = capacity_note(values, raised)
+            capacity = capacity + (f" ({note})" if capacity and note else "")
         what, why = sweep_start(got.get("step") or {}, got.get("board") or {}, got.get("labels") or [], got.get("busy") or "",
-                                closed, open_by_autopilot(prs, got.get("number")))
+                                closed, open_by_autopilot(prs, got.get("number")), capacity=capacity)
         print(f"{what}\t{why}")
         return 0
     if argv[:1] == ["closed-hold"]:
