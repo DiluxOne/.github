@@ -306,7 +306,7 @@ def pool_token_problems(workflows):
             for step in job.get("steps") or []:
                 if "create-github-app-token" not in str(step.get("uses", "")):
                     continue
-                with_ = {k: str(v).split("#")[0].strip() for k, v in (step.get("with") or {}).items()}
+                with_ = {k: str(v).strip() for k, v in (step.get("with") or {}).items()}
                 if "repositories" in with_:
                     continue
                 perms = {k: v for k, v in with_.items() if k.startswith("permission-")}
