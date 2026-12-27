@@ -480,6 +480,24 @@ jobs:
           permission-checks: read
           permission-statuses: read
 
+      # #1439: the runner pool, read across the organisation's
+      # repositories (their workflow runs and jobs, nothing else): the
+      # autopilot runs in use against `autopilot-capacity`'s `org` cap, and
+      # the jobs queued for the self-hosted runners against `busy-queue`.
+      # A token that cannot be minted leaves the organisation's counts
+      # unread: a start then waits, and the pool counts as not busy.
+      - name: App token (the runner pool, read)
+        id: pool
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: read # the workflow runs queued or in progress, and their jobs
+          permission-metadata: read
+
       - name: The organisation's scripts
         env:
           REF: ${{ job.workflow_sha }}
@@ -540,8 +558,19 @@ jobs:
           REPO: ${{ matrix.repo }}
           # #1547: what the hold's predicate reads, as the start pass does.
           DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+          # #1439 C2: the runner pool's queue.
+          ORG_TOKEN: ${{ steps.pool.outputs.token }}
         run: |
           set -euo pipefail
+          # #1439 C2: the jobs queued for the self-hosted runners, read once
+          # for every pull request here (head-checks: a check cut while the
+          # pool is busy waits, with no fix round); unread, empty, and the
+          # pool counts as not busy.
+          POOL_QUEUED=""
+          if grep -q '"queued-jobs"' .dx-central/scripts/autopilot.py; then
+            POOL_QUEUED=$(GITHUB_REPOSITORY="${REPO:-$OWNER/.github}" python3 .dx-central/scripts/autopilot.py queued-jobs) || POOL_QUEUED=""
+          fi
+          export POOL_QUEUED
           # The catch-up and the wait for the core are on the issue's board
           # (#802), never in a label (#805).
           if [ -n "$REPO" ]; then where=(--repo "$REPO"); else where=(--owner "$OWNER"); fi
@@ -658,7 +687,9 @@ jobs:
             # board, with both runs' links, whatever the step. #1745: so are
             # the same code-scanning alerts after its round (`scan-same`) and
             # alerts that could not be read (an `unreadable` step of `scan`).
-            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or (.step == "unreadable" and .scan == true))]'
+            # #1439 C2: so is a check cut while the runner pool is busy
+            # (`wait`): its attempt is not counted when it runs again.
+            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or .step == "wait" or (.step == "unreadable" and .scan == true))]'
             if [ "$head_steps" != null ] && jq -e "$board_only | length > 0" >/dev/null <<<"$head_steps"; then
               GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c "$board_only" <<<"$head_steps")" || true
@@ -1267,24 +1298,6 @@ jobs:
               || { echo "::warning::$REPO#$n: its parts could not be ordered; the next sweep asks again."; failed="$failed $REPO#$n"; }
           done 3< "$RUNNER_TEMP/records.txt"
           [ -z "$failed" ] || { echo "::error::The parts of$failed could not be ordered (above)."; exit 1; }
-
-      # #1439: the runner pool, read across the organisation's
-      # repositories (their workflow runs and jobs, nothing else): the
-      # autopilot runs in use against `autopilot-capacity`'s `org` cap, and
-      # the jobs queued for the self-hosted runners against `busy-queue`.
-      # A token that cannot be minted leaves the organisation's counts
-      # unread: a start then waits, and the pool counts as not busy.
-      - name: App token (the runner pool, read)
-        id: pool
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
-        with:
-          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
-          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
-          owner: ${{ github.repository_owner }}
-          permission-actions: read # the workflow runs queued or in progress, and their jobs
-          permission-metadata: read
 
       # #1002 C3: an accepted issue whose start was missed (an edit, a
       # comment or a refused run that started nothing) is started, and

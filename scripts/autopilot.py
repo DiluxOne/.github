@@ -5303,6 +5303,39 @@ def capacity_in_force():
     return capacity_of(pol.get("autopilot-capacity"), mine.get("autopilot-capacity") if isinstance(mine, dict) else None)
 
 
+def queued_jobs(owner, read=None, label=POOL_LABEL):
+    """How many jobs wait for one of the organisation's self-hosted runners
+    (#1439 C2): jobs in status `queued` that ask for LABEL, in the runs
+    queued or in progress of every repository of OWNER. READ(path) stands
+    in for the API (a test's); a read that fails raises."""
+    read = read or _api_read
+    n = 0
+    for repo in _org_repos(owner, read):
+        for r in _active_runs(repo, read):
+            n += sum(1 for j in r["jobs"] if j.get("status") == "queued" and label in (j.get("labels") or []))
+    return n
+
+
+POOL_UNREAD = "the runner pool's queue could not be read"
+
+
+def pool_busy(queued, busy_queue):
+    """Whether the runner pool is busy (#1439 C2): more than BUSY_QUEUE jobs
+    queued for it (QUEUED, queued_jobs' count). Returns (busy, note): a
+    count that could not be read (None) is not busy, and the note says so
+    for the board. Pure."""
+    if queued is None:
+        return False, POOL_UNREAD
+    return queued > busy_queue, ""
+
+
+def pool_queued_env():
+    """POOL_QUEUED as the sweep read it once (queued-jobs): a count, or None
+    when it was not read (#1439)."""
+    raw = str(os.environ.get("POOL_QUEUED") or "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
 def _token_read(token):
     """A READ for the API with TOKEN in place of GH_TOKEN (#1439: the
     organisation's reads)."""
@@ -5886,6 +5919,11 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
         if pr.get("isInMergeQueue"):
             return "", "a check is red at its head, and the merge queue retries it on its own"
         return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
+    # #1439 C2: a check cut while the runner pool is busy: nothing starts
+    # for it now, and a later sweep runs it again.
+    waits = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "wait"]
+    if waits:
+        return "", "; ".join(str(s.get("why") or s.get("check")) for s in waits)
     # #1745 C2: the same alerts of code scanning after its round: no
     # second round; its board names them, and it waits on a maintainer.
     same = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "scan-same"]
@@ -9895,7 +9933,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy, notes=None, board=None):
+def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=False):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -9928,7 +9966,12 @@ def head_check_steps(required, runs, busy, notes=None, board=None):
     the `unreadable` why carries. A red check of code scanning (#1745,
     code_scanning: its App is SCAN_APP) is never re-run: it gives one step
     marked `scan` (scan_check_step), read against BOARD, the pull request's
-    (`scan_fix`; None when unread). Pure but for org.yml."""
+    (`scan_fix`; None when unread). #1439 C2: while the runner pool is busy
+    (`pool_busy`), a check cancelled or timed out with no test failed is a
+    `wait` (with its attempt's `id`): no re-run and never a fix round; the
+    attempts that waited (BOARD's `pool_wait`, {check: [ids]}) are not
+    counted towards CANCELLED_TRIES, so it runs again once the pool frees.
+    Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
@@ -9977,11 +10020,21 @@ def head_check_steps(required, runs, busy, notes=None, board=None):
         # not of the change (rerunnable: GitHub's 5xx, the runner's network,
         # a registry, #928 C3, #1345 C6), gets the cancelled one's tries.
         runner = concl in FAILED_CONCLUSIONS and rerunnable(last.get("log")) and test_failed(last.get("log")) is False
-        if (concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False) or runner:
-            if len(tries) < CANCELLED_TRIES:
+        cut = concl in CANCELLED_CONCLUSIONS and test_failed(last.get("log")) is False
+        if cut and pool_busy:
+            steps.append(dict(base, step="wait", id=last.get("id"),
+                              why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'was cancelled'} while the runner pool is busy: "
+                                  "it runs again once the pool frees, and no fix round starts"))
+            continue
+        pool = board.get("pool_wait") if isinstance(board, dict) and isinstance(board.get("pool_wait"), dict) else {}
+        waited = {str(i) for i in pool[name]} if isinstance(pool.get(name), list) else set()
+        counted = len([t for t in tries if str(t.get("id")) not in waited])
+        if cut or runner:
+            if counted < CANCELLED_TRIES:
                 steps.append(dict(base, step="rerun", target="job", id=last.get("id"), run_id=last.get("run_id"),
                                   why=f"`{name}` {'ran out of time' if concl == 'timed_out' else 'failed on an error of the runner' if runner else 'was cancelled'} with no test failed "
-                                      f"(attempt {len(tries)} of {CANCELLED_TRIES}): it runs again"))
+                                      f"(attempt {counted} of {CANCELLED_TRIES}"
+                                      f"{f', {len(tries) - counted} more while the runner pool was busy' if counted < len(tries) else ''}): it runs again"))
             else:
                 minutes = _minutes(last.get("started_at"), last.get("completed_at"))
                 steps.append(dict(base, step="fix", limit=last.get("limit"), minutes=minutes, output=last.get("log") or "",
@@ -17539,6 +17592,22 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
                     print(f"::warning::{repo}#{pr}: the alerts of `{scan.get('check')}` could not be marked on its board ({str(err)[:200]}).")
                     failed.append("scan_fix")
     failed += _scan_board_apply(repo, pr, head, steps, board)
+    # #1439 C2: the attempts cut while the runner pool was busy, on the pull
+    # request's board (`pool_wait`, {check: [ids]}): not counted later.
+    waits = [s for s in steps or [] if isinstance(s, dict) and s.get("step") == "wait" and s.get("id") is not None]
+    if waits and pr:
+        prev = state.get("pool_wait") if isinstance(state, dict) and isinstance(state.get("pool_wait"), dict) else {}
+        pool = {k: list(v) for k, v in prev.items() if isinstance(v, list)}
+        for s in waits:
+            ids = pool.setdefault(str(s.get("check")), [])
+            if s["id"] not in ids:
+                ids.append(s["id"])
+        if pool != prev:
+            try:
+                board(repo, pr, "pr", pool_wait=pool)
+            except RuntimeError as err:
+                print(f"::warning::{repo}#{pr}: its board could not keep the checks that wait for the runner pool ({str(err)[:200]}).")
+                failed.append("pool_wait")
     second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
               if isinstance(s, dict) and s.get("step") == "passed-second"]
     if second and pr:
@@ -19442,6 +19511,19 @@ def main(argv):
                 out["org"] = None
         print(json.dumps(out))
         return 0
+    if argv[:1] == ["queued-jobs"]:
+        # #1439 C2, for autopilot-sweep.yml: the jobs queued for the
+        # organisation's self-hosted runners (queued_jobs), read with
+        # ORG_TOKEN; nothing printed, with a warning, when it could not be
+        # read (the pool then counts as not busy).
+        token = os.environ.get("ORG_TOKEN", "")
+        try:
+            if not token:
+                raise RuntimeError("no token reads the organisation's runs")
+            print(queued_jobs(repo.split("/")[0], read=_token_read(token)))
+        except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+            print(f"::notice::The runner pool's queue is not known ({str(err)[:200]}): it counts as not busy.", file=sys.stderr)
+        return 0
     if argv[:1] == ["capacity"]:
         # #1439 C4: the capacity in force (capacity_in_force) as one JSON
         # line {values, raised, note}; `--key K` prints the one value.
@@ -19790,13 +19872,18 @@ def main(argv):
             # #1745: the pull request's board, for a round of code scanning
             # already asked for (`scan_fix`); unread or edited, none.
             pr_board = None
-            if pr and any(code_scanning((r or {}).get("app")) for r in runs or []):
+            # #1439 C2: the runner pool's queue, as the sweep read it once
+            # (POOL_QUEUED), against `busy-queue`; and the board for the
+            # attempts that waited on it, when a check was cut.
+            busy_pool = pool_busy(pool_queued_env(), capacity_in_force()[0]["busy-queue"])[0]
+            cut = any(str((r or {}).get("conclusion") or "") in CANCELLED_CONCLUSIONS for r in runs or [])
+            if pr and (cut or any(code_scanning((r or {}).get("app")) for r in runs or [])):
                 try:
                     pr_board, intact = board_state(repo, pr, "pr")
                     pr_board = pr_board if intact else None
                 except RuntimeError as err:
                     print(f"{repo}#{pr}: its board could not be read ({str(err)[:200]})")
-        steps = head_check_steps(required, runs, busy, notes, board=pr_board)
+        steps = head_check_steps(required, runs, busy, notes, board=pr_board, pool_busy=busy_pool)
         for s in steps:
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))

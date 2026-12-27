@@ -103,3 +103,55 @@ def test_c1_sweep_and_start_read_the_cap():
     assert "autopilot.py runs-in-use" in sweep and "capacity_wait=" in sweep
     flow = AUTOPILOT.read_text(encoding="utf-8")
     assert "autopilot.py capacity-gate" in flow
+
+
+def check_run(i, concl="timed_out", log="##[error]The job running on runner r has exceeded the maximum execution time of 30 minutes.", name="unit"):
+    return {"id": i, "name": name, "status": "completed", "conclusion": concl, "app": "github-actions", "url": f"u{i}", "log": log}
+
+
+def queued_job(name, labels=("diluxone",)):
+    return {"name": name, "status": "queued", "labels": list(labels)}
+
+
+# C2: a check cut by time while 10 jobs wait for a runner: the sweep runs it
+# again later and starts no fix round.
+def test_c2_a_check_cut_by_time_while_the_pool_is_busy_waits():
+    mod = load()
+    need(mod, "pool_busy", "queued_jobs")
+    # The queue: jobs queued for the label `diluxone`, across the
+    # organisation's repositories; other labels are not the pool's.
+    read = fake_actions({"o/a": [{"id": 1, "status": "queued", "jobs": [queued_job(f"j{i}") for i in range(6)]},
+                                 {"id": 2, "status": "in_progress", "jobs": [queued_job("k"), queued_job("hosted", ("ubuntu-latest",)),
+                                                                             {"name": "x", "status": "in_progress", "labels": ["diluxone"]}]}],
+                         "o/b": [{"id": 3, "status": "queued", "jobs": [queued_job(f"m{i}") for i in range(3)]}]})
+    assert mod.queued_jobs("o", read=read) == 10
+    assert mod.pool_busy(10, 5) == (True, "")
+    assert mod.pool_busy(5, 5) == (False, "")
+    assert mod.pool_busy(None, 5) == (False, "the runner pool's queue could not be read")
+    cut = check_run(1)
+    steps = mod.head_check_steps(["unit"], [cut], [], pool_busy=True)
+    assert [s["step"] for s in steps] == ["wait"]
+    # Past its tries all the same: no fix round while the pool is busy.
+    three = [check_run(1), check_run(2), check_run(3)]
+    assert [s["step"] for s in mod.head_check_steps(["unit"], three, [], pool_busy=True)] == ["wait"]
+    assert [s["step"] for s in mod.head_check_steps(["unit"], three, [])] == ["fix"]
+    # The sweep's answer from a wait: nothing starts, and it says why.
+    what, why = mod.head_steps_step(steps, {"headRefOid": "h"})
+    assert what == "" and "runner pool is busy" in why
+    # The attempts that waited (`pool_wait` on the pull request's board) are
+    # not counted: once the pool frees, it runs again, never a round.
+    board = {"pool_wait": {"unit": [1, 2, 3]}}
+    assert [s["step"] for s in mod.head_check_steps(["unit"], three, [], board=board)] == ["rerun"]
+    # A test that failed is never hidden by the wait.
+    failed = check_run(1, log="FAILED tests/test_x.py::test_y")
+    assert "wait" not in [s["step"] for s in mod.head_check_steps(["unit"], [failed], [], pool_busy=True)]
+    # The wait goes on the pull request's board, by the attempt's id.
+    written = []
+    mod.head_checks_apply("o/a", 5, "", "h", steps, call=lambda *a: "", board=lambda *a, **k: written.append(k), state={})
+    assert written == [{"pool_wait": {"unit": [1]}}]
+
+
+def test_c2_the_sweep_reads_the_queue_and_keeps_the_wait():
+    sweep = SWEEP.read_text(encoding="utf-8")
+    assert "autopilot.py queued-jobs" in sweep and "POOL_QUEUED" in sweep
+    assert '.step == "wait"' in sweep
