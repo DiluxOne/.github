@@ -5397,20 +5397,32 @@ def _api_read(path):
     return json.loads(gh("api", path) or "null")
 
 
-def autopilot_runs_in_use(where, read=None, org=False, exclude=""):
+def autopilot_runs_in_use(where, read=None, org=False, exclude="", exclude_issue=""):
     """How many runs of autopilot.yml are queued or in progress (#1439 C1):
     in the repository WHERE (OWNER/NAME), or with ORG across the
     organisation WHERE (OWNER) names; a run of it is one with its `may it
     run` job (AUTOPILOT_PREP). EXCLUDE, a run id left out (the run that
-    asks). READ(path) stands in for the API (a test's); a read that fails
+    asks). EXCLUDE_ISSUE, an issue number whose own runs are left out
+    (#1796): a run whose `may it run` job names `#<it>`, compared as
+    digits; an issue never waits for its own runs, which its concurrency
+    group already serialises. A value that is not digits leaves nothing
+    out. READ(path) stands in for the API (a test's); a read that fails
     raises."""
     read = read or _api_read
     repos = _org_repos(where, read) if org else [where]
+    issue = str(exclude_issue or "")
+    issue = issue if issue.isdigit() and issue.isascii() else ""
     n = 0
     for repo in repos:
         for r in _active_runs(repo, read):
-            if str(r.get("id")) != str(exclude or "") and any(AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"]):
-                n += 1
+            if str(r.get("id")) == str(exclude or ""):
+                continue
+            preps = [m for m in (AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"]) if m]
+            if not preps:
+                continue
+            if issue and any(m.group(0).rsplit("#", 1)[1] == issue for m in preps):
+                continue
+            n += 1
     return n
 
 
@@ -20043,8 +20055,8 @@ def main(argv):
         return 0
     if argv[:1] == ["capacity-gate"]:
         # #1439 C1, for autopilot.yml's prep: a start of issue NUMBER while
-        # GITHUB_REPOSITORY's autopilot runs (this one, OWN_RUN, left out)
-        # fill its cap waits: `capacity_wait` on its board, the line on
+        # GITHUB_REPOSITORY's autopilot runs (this one, OWN_RUN, and the
+        # issue's own runs left out, #1796) fill its cap waits: `capacity_wait` on its board, the line on
         # stdout; the hourly sweep starts it once a slot frees. Nothing on
         # stdout when it may start. Its token reads its repository alone:
         # the organisation's cap is the sweep's. #1788: none in the test
@@ -20053,7 +20065,7 @@ def main(argv):
             return 0
         values, raised = capacity_in_force()
         try:
-            n = autopilot_runs_in_use(repo, exclude=os.environ.get("OWN_RUN", ""))
+            n = autopilot_runs_in_use(repo, exclude=os.environ.get("OWN_RUN", ""), exclude_issue=number)
         except (RuntimeError, ValueError, TypeError, AttributeError) as err:
             print(f"::warning::{repo}'s autopilot runs could not be counted ({str(err)[:200]}): it starts, as before.", file=sys.stderr)
             return 0
