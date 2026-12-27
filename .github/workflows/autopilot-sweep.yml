@@ -651,10 +651,13 @@ jobs:
             what=${out%%$'\t'*}
             echo "$repo#$n: ${what:-nothing}: ${out#*$'\t'}"
             # #1392 C3: a check that passed the second time is named on its
-            # board, with both runs' links, whatever the step.
-            if [ "$head_steps" != null ] && jq -e 'any(.[]; .step == "passed-second")' >/dev/null <<<"$head_steps"; then
+            # board, with both runs' links, whatever the step. #1745: so are
+            # the same code-scanning alerts after its round (`scan-same`) and
+            # alerts that could not be read (an `unreadable` step of `scan`).
+            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or (.step == "unreadable" and .scan == true))]'
+            if [ "$head_steps" != null ] && jq -e "$board_only | length > 0" >/dev/null <<<"$head_steps"; then
               GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
-                <<<"$(jq -c '[.[] | select(.step == "passed-second")]' <<<"$head_steps")" || true
+                <<<"$(jq -c "$board_only" <<<"$head_steps")" || true
             fi
             # #1706: with no other step, a ready one the merge queue dropped
             # at its head and nothing answered: what `dequeued` would have

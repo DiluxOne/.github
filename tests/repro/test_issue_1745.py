@@ -115,3 +115,51 @@ def test_c1_a_red_code_scanning_check_with_alerts_starts_one_fix_round_with_each
     assert on_pr and on_pr[0]["scan_fix"] == {"sig": step["sig"], "head": "h1"}, written
     # Its round's apply step reads the issue's board: a counted round (`fix`).
     assert AP.red_checks_of(fix)[0]["check"] == "CodeQL"
+
+
+def pr_item(head="h2", checks=None):
+    """waiting.py's item: the autopilot's ready pull request, its rollup's
+    check runs (name, conclusion, App) at HEAD."""
+    nodes = [{"__typename": "CheckRun", "name": n, "status": "COMPLETED", "conclusion": c,
+              **({"checkSuite": {"app": {"slug": app}}} if app else {})}
+             for n, c, app in (checks or [("build", "SUCCESS", "github-actions"), ("CodeQL", "FAILURE", SCAN)])]
+    return {"__typename": "PullRequest", "number": 9, "url": f"https://github.com/{REPO}/pull/9", "state": "OPEN", "isDraft": False,
+            "author": {"login": AP.BOT}, "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
+            "repository": {"nameWithOwner": REPO},
+            "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {"state": "FAILURE", "contexts": {
+                "pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}]}}
+
+
+def test_c2_the_same_alerts_after_its_round_start_no_second_round_and_wait_on_a_maintainer(monkeypatch):
+    assert "board" in inspect.signature(AP.head_check_steps).parameters, "the sweep reads no round of code scanning already asked for"
+    sig = [s for s in steps_at("h1") if s.get("step") == "fix"][0]["sig"]
+    board = {"scan_fix": {"sig": sig, "head": "h1"}}
+    # At the head its round was asked for: nothing again.
+    assert [s for s in steps_at("h1", board=board) if s.get("check") == "CodeQL"] == []
+    # After the round, at a new head, the same alerts: no second round.
+    steps = steps_at("h2", board=board)
+    assert [s.get("step") for s in steps] == ["scan-same"], steps
+    what, why = AP.sweep_step(pr("h2"), head_steps=steps)
+    assert what == "" and "CodeQL" in why and "py/unused-import" in why and "maintainer" in why, (what, why)
+    # A line moved by the round is still the same alert.
+    moved = [dict(a, start_line=a["start_line"] + 3) for a in ANNOTATIONS]
+    assert [s.get("step") for s in steps_at("h2", board=board, annotations=moved)] == ["scan-same"]
+    # Other alerts after it are a new round.
+    other = [dict(ANNOTATIONS[0], message="Another sink.")]
+    assert [s.get("step") for s in steps_at("h2", board=board, annotations=other)] == ["fix"]
+    # The pull request's board names the alerts at that head.
+    written = []
+    AP.head_checks_apply(REPO, 9, 4, "h2", steps, call=lambda *a: "", state={},
+                         board=lambda repo, n, item="issue", **kw: written.append((item, n, kw)))
+    same = [kw["scan_same"] for item, n, kw in written if item == "pr" and "scan_same" in kw]
+    assert same and same[0]["head"] == "h2" and same[0]["check"] == "CodeQL" and len(same[0]["alerts"]) == 2, written
+    assert not [kw for item, n, kw in written if item == "issue"], "no round is asked for the same alerts"
+    # The board says the alerts and whom it waits on.
+    monkeypatch.setattr(WAITING, "board_of", lambda item, read_all=None: ({"scan_same": same[0], "scan_fix": board["scan_fix"]}, True))
+    what, who = WAITING.blocker(pr_item("h2"))
+    assert who == WAITING.MAINTAINER, (what, who)
+    assert "py/clear-text-logging-sensitive-data tests/test_api.py:12" in what and "py/unused-import src/app.py:40" in what, what
+    got = WAITING.waits_of(pr_item("h2"), ["boss"])
+    assert got["role"] == WAITING.MAINTAINER and "py/unused-import" in got["what"] and "next sweep" not in got["what"], got
+    # At a later head it no longer holds: the next sweep's again.
+    assert WAITING.blocker(pr_item("h3"))[1] != WAITING.MAINTAINER

@@ -5573,6 +5573,11 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
         if pr.get("isInMergeQueue"):
             return "", "a check is red at its head, and the merge queue retries it on its own"
         return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
+    # #1745 C2: the same alerts of code scanning after its round: no
+    # second round; its board names them, and it waits on a maintainer.
+    same = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "scan-same"]
+    if same:
+        return "", "; ".join(str(s.get("why") or s.get("check")) for s in same)
     return "", ""
 
 
@@ -17190,6 +17195,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
                 except RuntimeError as err:
                     print(f"::warning::{repo}#{pr}: the alerts of `{scan.get('check')}` could not be marked on its board ({str(err)[:200]}).")
                     failed.append("scan_fix")
+    failed += _scan_board_apply(repo, pr, head, steps, board)
     second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
               if isinstance(s, dict) and s.get("step") == "passed-second"]
     if second and pr:
@@ -17203,6 +17209,32 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
+
+
+def _scan_board_apply(repo, pr, head, steps, board):
+    """#1745: what the pull request's board says of a check of code
+    scanning at HEAD: `scan_same` {head, check, alerts} for the same alerts
+    after its round, `scan_unread` {head, check, why} for alerts that could
+    not be read. Written only when a step says so. Returns the marks that
+    could not be written."""
+    if not pr:
+        return []
+    marks = {}
+    same = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "scan-same"), None)
+    if same:
+        marks["scan_same"] = {"head": head, "check": one_line(same.get("check"), 120),
+                              "alerts": [{k: a.get(k) for k in ("rule", "path", "line")} for a in (same.get("alerts") or [])[:SCAN_ALERTS_MAX]]}
+    unread = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "unreadable" and s.get("scan")), None)
+    if unread:
+        marks["scan_unread"] = {"head": head, "check": one_line(unread.get("check"), 120), "why": one_line(unread.get("why"), 300)}
+    if not marks:
+        return []
+    try:
+        board(repo, pr, "pr", **marks)
+    except RuntimeError as err:
+        print(f"::warning::{repo}#{pr}: its board could not say what its code scanning waits on ({str(err)[:200]}).")
+        return list(marks)
+    return []
 
 
 def _too_old_apply(repo, pr, head, old, state, call, board, renew):
