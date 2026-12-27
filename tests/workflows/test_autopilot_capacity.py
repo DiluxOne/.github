@@ -247,6 +247,37 @@ def test_c3_infrastructure_failures_are_retried_once_the_pool_is_idle(monkeypatc
     assert any("needs-human" in a for a in calls)
 
 
+def test_c3_a_failed_label_add_keeps_the_retry_for_the_next_sweep(monkeypatch):
+    """`sweep infra-retry` adds `autopilot:continue` before it spends the
+    retry: when the label add fails, the board keeps `infra_retry` and its
+    `infra_retries`, so the next sweep tries again (review of #1776)."""
+    mod = load()
+    board = {"infra_retry": {"run": "77", "at": "2026-12-21T10:00:00Z", "why": "runner lost"}, "infra_retries": 1}
+    calls, writes = stub_engine(mod, monkeypatch, board)
+    monkeypatch.setattr(mod.subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/a")
+    monkeypatch.setenv("NUMBER", "9")
+    monkeypatch.setenv("POOL_QUEUED", "0")
+
+    def failing_gh(*a, **k):
+        calls.append(a)
+        if "--add-label" in a:
+            raise RuntimeError("gh: HTTP 502: Bad Gateway")
+        return ""
+    monkeypatch.setattr(mod, "gh", failing_gh)
+    try:
+        mod.main(["sweep", "infra-retry"])
+    except RuntimeError:
+        pass
+    assert any("autopilot:continue" in a for a in calls)
+    assert writes == [], f"the retry was spent although the label was not added: {writes}"
+    # The label added: the retry is spent, after it.
+    calls, writes = stub_engine(mod, monkeypatch, board)
+    assert mod.main(["sweep", "infra-retry"]) == 0
+    assert any("autopilot:continue" in a for a in calls)
+    assert writes == [{"infra_retry": None, "infra_retries": 2}]
+
+
 def test_c3_the_sweep_retries_by_time():
     sweep = SWEEP.read_text(encoding="utf-8")
     assert "autopilot.py sweep infra-retry" in sweep

@@ -19821,10 +19821,13 @@ def main(argv):
         what, why = infra_retry_step(st, pool_queued_env())
         print(f"#{number}: {why}")
         if what == "retry":
-            set_board(repo, number, infra_retry=None, infra_retries=infra_retries_of(st) + 1)
+            # The label first, the board after: a label add that fails
+            # leaves `infra_retry` (and the retry unspent) for the next
+            # sweep; a repeated label is harmless.
             subprocess.run(["gh", "label", "create", "autopilot:continue", "--repo", repo, "--color", "1D76DB", "--force",
                             "--description", "On an issue: the autopilot continues its draft pull request, or starts it"], capture_output=True)
             gh("issue", "edit", str(number), "--repo", repo, "--add-label", "autopilot:continue")
+            set_board(repo, number, infra_retry=None, infra_retries=infra_retries_of(st) + 1)
         elif what == "stop":
             entry = st.get("infra_retry") if isinstance(st.get("infra_retry"), dict) else {}
             url = f"{os.environ.get('GITHUB_SERVER_URL', 'https://github.com')}/{repo}/actions/runs/{entry.get('run') or ''}"
