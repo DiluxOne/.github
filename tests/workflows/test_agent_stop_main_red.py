@@ -84,6 +84,9 @@ def stand_in(ap, monkeypatch, runs, logs):
             return json.dumps({"sha": SHA})
         if args[:2] == ("api", f"repos/{REPO}/actions/runs?head_sha={SHA}&per_page=100"):
             return json.dumps({"workflow_runs": runs})
+        if args[:2] == ("api", f"repos/{REPO}/actions/runs?branch=main&status=completed&per_page=100"):
+            # #1461 C6: no completed run on main to stand in either.
+            return json.dumps({"workflow_runs": []})
         for r in runs:
             if args[:2] == ("api", f"repos/{REPO}/actions/runs/{r['id']}/jobs?per_page=100"):
                 return json.dumps([{"jobs": [{"id": r["id"] * 10, "name": "tests", "status": "completed", "conclusion": r["conclusion"],

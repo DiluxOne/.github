@@ -9927,6 +9927,41 @@ def main_red(failed, main_jobs):
     return found
 
 
+MAIN_RED_NAMES = 10
+
+
+def main_red_names(jobs):
+    """#1461 C2: the names of the inherited checks, as the board shows them:
+    `workflow / job` (the job alone when its workflow is unnamed), scrubbed,
+    on one line, with no backtick nor angle bracket (it is shown in a code
+    span), cut to 120 characters, each one once, at most MAIN_RED_NAMES.
+    Pure."""
+    out = []
+    for j in jobs or []:
+        name = " / ".join(str(p) for p in (j.get("workflow_name"), j.get("name")) if p)
+        name = re.sub(r"[`<>]", "", " ".join(scrub(name).split()))[:120].strip()
+        if name and name not in out:
+            out.append(name)
+    return out[:MAIN_RED_NAMES]
+
+
+def main_red_waits(default, url, names, stop=False):
+    """#1461 C2: the board's wait on main's failure: it names the inherited
+    checks and the issue that fixes them, and says it waits for main;
+    nobody is mentioned. `stop`, the agent's stop on a failed `make pre-pr`
+    step (stop_main_red), else failed checks (main-red). Pure."""
+    then = ("then the autopilot continues here" if stop else "then they run again here")
+    checks = ", ".join(f"`{n}`" for n in names or [])
+    if checks:
+        what = (f"waits for main: {checks} {'fails' if len(names) == 1 else 'fail'} there too; {url} fixes it, "
+                f"{then} with no person's step")
+    elif stop:
+        what = "the step of `make pre-pr` that fails on main too is fixed there, then the autopilot continues here"
+    else:
+        what = f"the checks that fail on {default} too are fixed there, then they run again here"
+    return {"role": "the failure on main", "what": what, "url": url, "step": f"main-red@{url}"}
+
+
 def main_red_comment(number, issue_url, jobs):
     """The pull request's comment when its checks fail at the head of the
     default branch too (#1068 C5): its mark, the issue it waits on and the
@@ -14392,6 +14427,38 @@ Clamp the value in Sum::add.
            [s["step"] for s in head_check_steps([], run1745(scan_alerts(ann), "h2"), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}})],
            [(s["step"], s.get("scan")) for s in head_check_steps([], run1745(None), [])]],
           [["fix"], [], ["scan-same"], [("unreadable", True)]])
+    j1461 = {"id": 2, "workflow_name": "CI", "name": "unit", "status": "completed", "conclusion": "failure"}
+    check("#1461 main_red_names, main_red_waits: the inherited checks by name, and the wait for main names them and the issue",
+          [main_red_names([j1461, dict(j1461, name="a`b<c>")]),
+           main_red_waits("main", "https://github.com/o/r/issues/5", ["CI / unit"])["what"].split(";")[0]],
+          [["CI / unit", "CI / abc"], "waits for main: `CI / unit` fails there too"])
+    check("#1461 main_red_green: green on main merges main in once per main; red, unfinished or tried waits",
+          [main_red_green(["CI / unit"], [j1461, dict(j1461, id=3, conclusion="success")], None, "b" * 40)[0],
+           main_red_green(["CI / unit"], [j1461], None, "b" * 40)[0],
+           main_red_green(["CI / unit"], [dict(j1461, id=3, conclusion="success")], "b" * 40, "b" * 40)[0]],
+          ["update", "", ""])
+    check("#1461 optional_red: a red check the base branch does not require, its latest attempt",
+          optional_red(["Gate"], [{"id": 1, "name": "Gate", "status": "completed", "conclusion": "failure"},
+                                  {"id": 2, "name": "X", "status": "completed", "conclusion": "failure"},
+                                  {"id": 3, "name": "Y", "status": "completed", "conclusion": "failure"},
+                                  {"id": 4, "name": "Y", "status": "completed", "conclusion": "success"}]), ["X"])
+    check("#1461 main_jobs_with_fallback, main_runs_with_fallback: main's last completed run stands in for an unfinished one",
+          [main_red([j1461], main_jobs_with_fallback([dict(j1461, id=9, status="in_progress", conclusion=None)], [j1461])) == [j1461],
+           [r["id"] for r in main_runs_with_fallback(
+               [{"id": 9, "name": "CI", "status": "in_progress"}],
+               [{"id": 1, "name": "CI", "status": "completed", "event": "push", "head_repository": {"full_name": "o/r"}, "repository": {"full_name": "o/r"}}])],
+           [r["id"] for r in main_runs_with_fallback(
+               [{"id": 9, "name": "CI", "status": "in_progress"}],
+               [{"id": 1, "name": "CI", "status": "completed", "event": "pull_request", "head_repository": {"full_name": "o/r"}, "repository": {"full_name": "o/r"}}])]],
+          [True, [1], [9]])
+    check("#1461 end_inherited: only a failed `make pre-pr` with an error line is compared; red waits for main",
+          [end_inherited("o/r", 7, 9, True, "fail", "##[error]tests/x.py FAILED", compare=lambda r, l, key=None: ("red", [j1461], "b" * 40),
+                         stop=lambda *a: 0),
+           end_inherited("o/r", 7, 9, True, "fail", "##[error]tests/x.py FAILED", compare=lambda r, l, key=None: ("green", [], "b" * 40),
+                         stop=lambda *a: 0),
+           end_inherited("o/r", 7, 9, True, ENGINE, "##[error]tests/x.py FAILED", compare=lambda r, l, key=None: ("red", [j1461], "b" * 40),
+                         stop=lambda *a: 0)],
+          [True, False, False])
     check("#1745 red_run_names: the red runs when they are all that is not green",
           [red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}]}}),
            red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"}]}}),
@@ -16436,6 +16503,56 @@ def failed_checks_of(repo, pr):
     return checks_failed(pipeline_jobs(repo, run), issue_comments(repo, pr), head)
 
 
+# #1461 C6: the events of a run on the default branch that stand for it
+# when its head's run has not finished: never a pull request's, whose head
+# branch may be named like the default one.
+MAIN_EVENTS = ("push", "schedule", "workflow_dispatch", "merge_group")
+
+
+def main_jobs_with_fallback(head_jobs, last_jobs):
+    """#1461 C6: the jobs at the head of the default branch, where a job
+    (by workflow and job name) whose latest attempt there has not completed
+    (or was cancelled or skipped) is stood in for by the same job of that
+    workflow's last completed run on the default branch (`last_jobs`).
+    A job not at the head at all gets none: nothing is invented. Pure."""
+    def key(j):
+        return (j.get("workflow_name"), j.get("name"))
+    done = {key(j) for j in head_jobs or [] if j.get("status") == "completed" and j.get("conclusion") not in ("skipped", "cancelled", None)}
+    there = {key(j) for j in head_jobs or []}
+    return list(head_jobs or []) + [j for j in last_jobs or [] if key(j) in there and key(j) not in done]
+
+
+def main_runs_with_fallback(head_runs, last_runs):
+    """#1461 C6: the newest run of each workflow at the head of the default
+    branch, where one that has not completed is stood in for by that
+    workflow's last completed run on the default branch (`last_runs`): one
+    of the repository's own (its head repository is the run's) from a push,
+    a schedule, a dispatch or the merge queue, never a pull request's; with
+    no run at the head at all, those last completed runs. Pure."""
+    trusted = latest_runs([r for r in last_runs or [] if r.get("status") == "completed" and r.get("event") in MAIN_EVENTS
+                           and (r.get("head_repository") or {}).get("full_name")
+                           and (r.get("head_repository") or {}).get("full_name") == (r.get("repository") or {}).get("full_name")])
+    by = {r.get("workflow_id") or r.get("name"): r for r in trusted}
+    head = latest_runs(head_runs)
+    if not head:
+        return trusted
+    return [r if r.get("status") == "completed" else by.get(r.get("workflow_id") or r.get("name"), r) for r in head]
+
+
+def last_completed_runs(repo, default):
+    """#1461 C6: the default branch's last completed runs (one page, the
+    newest 100), as main_runs_with_fallback filters them. Raises when they
+    could not be read."""
+    got = json.loads(gh("api", f"repos/{repo}/actions/runs?branch={urllib.parse.quote(default, safe='')}&status=completed&per_page=100") or "{}")
+    return got.get("workflow_runs") or [] if isinstance(got, dict) else []
+
+
+def main_run_jobs(repo, run):
+    """Every job of RUN, each with its workflow's name. Raises when unread."""
+    pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+    return [dict(j, workflow_name=j.get("workflow_name") or run.get("name")) for page in pages for j in page.get("jobs") or []]
+
+
 def default_head_jobs(repo, workflows=None):
     """(the default branch, its head's SHA, every job of every run at that
     head, each with its workflow's name), as main-red reads them (#1068 C5);
@@ -16449,8 +16566,16 @@ def default_head_jobs(repo, workflows=None):
     for r in runs:
         if workflows is not None and r.get("name") not in workflows:
             continue
-        pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
-        jobs += [dict(j, workflow_name=j.get("workflow_name") or r.get("name")) for page in pages for j in page.get("jobs") or []]
+        jobs += main_run_jobs(repo, r)
+    # #1461 C6: a workflow whose run at the head has not finished: its last
+    # completed run on the default branch stands in, job by job.
+    head = [r for r in latest_runs(runs) if workflows is None or r.get("name") in workflows]
+    if any(r.get("status") not in (None, "completed") for r in head):
+        last = []
+        for r in main_runs_with_fallback(head, last_completed_runs(repo, default)):
+            if r.get("head_sha") != sha and r.get("status") == "completed":
+                last += main_run_jobs(repo, r)
+        jobs = main_jobs_with_fallback(jobs, last)
     return default, sha, jobs
 
 
@@ -16642,8 +16767,20 @@ def mark_ready(repo, pr, number, text, agent=True):
                  if ev.get("spec") else "and this pull request's checks run it with the rest of the suite")
         where = "the agent's last commit, pushed with the ready commit" if ahead else "the pull request's head"
         text = text.rstrip() + f"\n\nThe reproduction test `{test}` at {pushed[:12]}, {where}, is the one that failed on the default branch (its SHA-256 is the sealed PRD's). The agent ran it in the sandbox (a clean copy of its commit; no network, no secrets) before finishing, {again}.\n"
+    # #1461 C4: the ready push makes a head whose checks have not run yet,
+    # so the red checks are read at the head before it. Only when nothing
+    # of the agent's goes with that push: the ready commit is then empty,
+    # the same tree, and those checks hold for it; with the agent's commits
+    # the old head's checks are of another tree, and nothing is named.
+    before = {}
+    if not ahead:
+        try:
+            before = pr_json(repo, pr, "headRefOid,baseRefName")
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}: its head could not be read for its red checks that are not required ({str(err)[:200]})")
     set_body(repo, pr, set_tested(body, text))
     gh("pr", "ready", str(pr), "--repo", repo)
+    head = ""
     try:
         if ahead:
             # One push: the agent's commits and the empty ready
@@ -16662,13 +16799,22 @@ def mark_ready(repo, pr, number, text, agent=True):
             if not wait_shown(repo, pr, head):
                 print(f"::warning::#{pr} does not show {head} after a minute.")
         else:
-            review_push(repo, pr)
+            head = review_push(repo, pr)
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         # Ready without that push is never reviewed: back to a draft,
         # so finishing again (or a continue run) redoes both.
         gh("pr", "ready", str(pr), "--repo", repo, "--undo")
         return f"Not ready: the push that starts the review failed ({str(exc)[:200]}); #{pr} is a draft again. Run finish ready again."
     print(f"#{pr} is ready for review.")
+    # #1461 C4: a red check the base branch does not require never holds
+    # it; it is named on the board, read at the head before the ready push
+    # (`before`, the same tree) and written for the head that push made.
+    if head and before.get("headRefOid") and before.get("baseRefName"):
+        named = note_optional_red(repo, pr, head, before["baseRefName"], at=before["headRefOid"])
+        if named:
+            print(f"Not required, red at {before['headRefOid'][:12]}, the head before the ready commit (named on its board): {', '.join(named)}.")
+    elif ahead:
+        print(f"#{pr}: the agent's commits went with the ready commit; their checks have not run, so no red check is named on its board.")
     refresh_board(repo, number)
     return ""
 
@@ -16745,6 +16891,13 @@ def main_head_compare(repo, line, key=None):
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
     runs = latest_runs(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs"))
+    # #1461 C6: runs not finished at the head (or none there yet) give way
+    # to the default branch's last completed ones, never a refusal; the
+    # commit compared with is then theirs.
+    if not runs or any(r.get("status") != "completed" for r in runs):
+        runs = main_runs_with_fallback(runs, last_completed_runs(repo, default))
+        older = [r.get("head_sha") for r in runs if r.get("head_sha") and r.get("head_sha") != sha]
+        sha = older[0] if older else sha
     logs = []
     for r in runs:
         if r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
@@ -16774,9 +16927,8 @@ def stop_main_red(repo, number, pr, why, line, jobs, sha):
     # The board first: a comment that says nobody is asked is posted only
     # once the board says so.
     with contextlib.redirect_stdout(sys.stderr):
-        set_board(repo, pr, "pr", main_red=url, main_red_head=head, main_red_stop=True)
-    waits = {"role": "the failure on main", "what": "the step of `make pre-pr` that fails on main too is fixed there, then the autopilot continues here",
-             "url": url, "step": f"main-red@{url}"}
+        set_board(repo, pr, "pr", main_red=url, main_red_head=head, main_red_stop=True, main_red_checks=main_red_names(jobs) or None)
+    waits = main_red_waits("main", url, main_red_names(jobs), stop=True)
     r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),
                        capture_output=True, text=True)
     if r.returncode != 0:
@@ -16915,6 +17067,96 @@ def main_red_retry_apply(repo, pr, issue, read=None):
     return what, why
 
 
+def main_red_green(board_checks, main_jobs, tried_sha, main_sha):
+    """#1461 C3: whether the sweep resumes a pull request waiting on main's
+    failure (`main_red` on its board, not a stop): `update` when every
+    check its board names (`main_red_checks`, main_red_names) has its
+    latest completed job on the default branch (`main_jobs`, main's last
+    completed runs, main_jobs_with_fallback) green, and no try was made at
+    this main (`tried_sha`, main_red_green_sha on its board). A check with
+    no completed job there, or one still red, waits. Returns (what, why).
+    Pure."""
+    names = [n for n in board_checks or [] if isinstance(n, str) and n]
+    if not names:
+        return "", "its board names no inherited check"
+    if not main_sha:
+        return "", "the head of the default branch could not be read"
+    if tried_sha and (str(main_sha).startswith(str(tried_sha)) or str(tried_sha).startswith(str(main_sha))):
+        return "", f"main was merged in at this main already ({str(main_sha)[:7]})"
+    latest = {}
+    for j in main_jobs or []:
+        if j.get("status") != "completed" or j.get("conclusion") in ("cancelled", None):
+            continue
+        got = main_red_names([j])
+        if got and int(j.get("id") or 0) >= int((latest.get(got[0]) or {}).get("id") or 0):
+            latest[got[0]] = j
+    for n in names:
+        there = latest.get(n)
+        if not there:
+            return "", f"`{n}` has no completed run on the default branch yet"
+        if str(there.get("conclusion")).lower() not in GREEN_ON_MAIN:
+            return "", f"`{n}` still fails on the default branch ({there.get('conclusion')})"
+    return "update", f"{', '.join(f'`{n}`' for n in names)} green on the default branch ({str(main_sha)[:7]}): main is merged in and its checks run again"
+
+
+def main_red_bring(repo, n, head, because):
+    """The default branch merged into pull request N (update-branch at
+    `head`, so every check runs on the fix), or, when GitHub refuses that
+    (already up to date, a conflict), its failed runs at `head` run again
+    (#1068 C5, #1461 C3); said with `because`. Never raises."""
+    try:
+        gh("api", "-X", "PUT", f"repos/{repo}/pulls/{n}/update-branch", "-f", f"expected_head_sha={head}")
+        print(f"#{n}: the default branch merged into it, {because}; its checks run on the new head.")
+        return
+    except RuntimeError as err:
+        print(f"#{n}: the branch was not updated ({str(err)[:200]}); its failed runs run again.")
+    try:
+        runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
+    except (RuntimeError, ValueError, KeyError) as err:
+        print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]})")
+        return
+    for r in runs:
+        if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
+            try:
+                # The API, not `gh run rerun`: a 404 on a required workflow's run (#1689).
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
+                print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, {because}.")
+            except RuntimeError as err:
+                print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
+
+
+def main_red_green_apply(repo, pr):
+    """#1461 C3: the sweep's resume of an open autopilot pull request of
+    the bot's that waits on main's failure (`main_red`, not `main_red_stop`,
+    which main-red-retry keeps): its board read first (one edited by hand
+    is never acted on), only at the head it waited at (`main_red_head`),
+    main's last completed jobs (default_head_jobs), and on `update`
+    main_red_green_sha written on its board before the default branch is
+    merged in (main_red_bring). No label, no mention. Returns
+    (what, why); raises when it could not be read."""
+    info = json.loads(gh("pr", "view", str(pr), "--repo", repo, "--json", "headRefOid,author,state") or "{}")
+    if (info.get("author") or {}).get("login") not in BOT_LOGINS or info.get("state", "OPEN") != "OPEN":
+        return "", "not an open pull request of the autopilot's"
+    board, intact = board_state(repo, pr, "pr")
+    if not intact:
+        return "", "its board was edited by hand"
+    if not str(board.get("main_red") or "").startswith("https://github.com/") or board.get("main_red_stop") is True:
+        return "", "it does not wait on main's failure, or it is a stop main-red-retry takes"
+    if board.get("main_red_head") != info.get("headRefOid"):
+        return "", "its head moved since it waited on main's failure"
+    names = board.get("main_red_checks") if isinstance(board.get("main_red_checks"), list) else []
+    if not names:
+        return "", "its board names no inherited check"
+    _, sha, jobs = default_head_jobs(repo)
+    what, why = main_red_green(names, jobs, board.get("main_red_green_sha"), sha)
+    if what != "update":
+        return what, why
+    with contextlib.redirect_stdout(sys.stderr):
+        set_board(repo, pr, "pr", main_red_green_sha=sha)
+    main_red_bring(repo, pr, info.get("headRefOid") or "", "the inherited checks being green on the default branch")
+    return what, why
+
+
 def question_open(repo, number, pr=None, labels=None):
     """Whether the autopilot's question on issue NUMBER still waits for an
     answer (#1709): its board's `asked` (or the label of one not migrated
@@ -17026,6 +17268,35 @@ def finish_stop(repo, number, pr, why, prepr=None):
     if number:
         refresh_board(repo, number)
     return 0
+
+
+INHERITED_WHY = "`make pre-pr` failed after the agent's step, at a step that fails on the default branch too."
+
+
+def end_inherited(repo, number, pr, held_back, prepr_verdict, tail, compare=None, stop=None):
+    """#1461 C1, C5: the end of a round whose `make pre-pr` failed after the
+    agent's step (`held_back`, the `verify` job's verdict `fail`) compares
+    its first error line (prepr_error_line of `tail`) with the default
+    branch, as finish_stop does: `red`, it is inherited, and the pull
+    request waits for main (stop_main_red: its issue, no `needs-human`,
+    nobody asked, resumed by the sweep); `green` or `unknown`, it is the
+    pull request's and today's path goes on. True when it stopped on
+    main's failure. `compare` and `stop` stand in for main_head_compare
+    and stop_main_red. Never raises: an unread comparison is today's path."""
+    if not pr or not held_back or prepr_verdict != "fail":
+        return False
+    line = prepr_error_line(tail)
+    if not line:
+        return False
+    try:
+        verdict, got, sha = (compare or main_head_compare)(repo, line)
+        if verdict != "red":
+            print(f"The failed `make pre-pr` step is the pull request's ({verdict}: {inline_text(scrub(str(got)), 200) if verdict != 'green' else 'it passes on main'}).")
+            return False
+        return (stop or stop_main_red)(repo, number, pr, INHERITED_WHY, line, got, sha) == 0
+    except (RuntimeError, ValueError, KeyError, TypeError, OSError) as err:
+        print(f"::warning::The failed `make pre-pr` could not be compared with the default branch ({str(err)[:200]}): it is the pull request's.")
+        return False
 
 
 def model_limited_end(repo, number, pr, mode, reset):
@@ -17415,14 +17686,11 @@ def _unread(notes, line):
         notes.append(line)
 
 
-def read_head_checks(repo, sha, base, read=None, notes=None):
-    """The three reads head_check_steps needs (#1392), with `read` (gh's
-    stand-in): the base branch's required checks (its rulesets and classic
-    protection; none is an empty list), the head's check runs with every
-    attempt, and the head's workflow runs, every page (#1440). Logs and time
-    limits only for a check that is red. Each read that fails gives None for
-    its part; one that could not read every page is also said, on one line
-    and in NOTES (a list) when given."""
+def required_checks_read(repo, base, read=None):
+    """The base branch's required checks (#1392, #1461 C4): its rulesets'
+    `required_status_checks` and classic protection's contexts (as the
+    branch's own read gives them, with no administration permission),
+    sorted; none is an empty list, None when they could not be read."""
     read = read or gh
     required = set()
     try:
@@ -17432,14 +17700,67 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
                 if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
                     for c in (rule.get("parameters") or {}).get("required_status_checks") or []:
                         required.add(str(c.get("context") or ""))
-        # Classic protection's, as the branch's own read gives it (no
-        # administration permission needed).
         branch = json.loads(read("api", f"repos/{repo}/branches/{base}") or "{}")
         prot = ((branch.get("protection") or {}).get("required_status_checks") or {}) if isinstance(branch, dict) else {}
         required.update(str(c) for c in prot.get("contexts") or [])
-        required = sorted(r for r in required if r)
+        return sorted(r for r in required if r)
     except (RuntimeError, ValueError, TypeError, AttributeError):
-        required = None
+        return None
+
+
+def optional_red(required, runs):
+    """#1461 C4: the red checks at a head that the base branch does not
+    require: each check run's latest attempt (by id) completed in failure
+    or a time-out, its name not in `required`; made plain for the board as
+    main_red_names makes them, at most MAIN_RED_NAMES. Never holds `finish
+    ready` (G7 and the merge still require every required check green).
+    [] when either is unread. Pure."""
+    if required is None or runs is None:
+        return []
+    latest = {}
+    for r in runs:
+        name = str(r.get("name") or "")
+        if name and int(r.get("id") or 0) >= int((latest.get(name) or {}).get("id") or 0):
+            latest[name] = r
+    out = []
+    for name, r in latest.items():
+        if name in required or r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
+            continue
+        got = main_red_names([{"name": name}])
+        if got and got[0] not in out:
+            out.append(got[0])
+    return out[:MAIN_RED_NAMES]
+
+
+def note_optional_red(repo, pr, head, base, read=None, at=None):
+    """#1461 C4: the red checks the base branch does not require, read at
+    AT (HEAD when none: `finish ready` passes the head before its empty
+    ready commit, whose checks have not run yet but hold for the same
+    tree), written on the pull request's board for HEAD (`optional_red` at
+    `optional_red_head`, waiting.py's "not required, red" line), cleared
+    when none. Returns them; never raises (said as a warning)."""
+    read = read or gh
+    try:
+        runs = all_pages(read, f"repos/{repo}/commits/{at or head}/check-runs?filter=latest&per_page=100", "check_runs")
+        names = optional_red(required_checks_read(repo, base, read), runs)
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", optional_red=names or None, optional_red_head=head if names else None)
+        return names
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::#{pr}: the red checks that are not required could not be read or written ({str(err)[:200]})")
+        return []
+
+
+def read_head_checks(repo, sha, base, read=None, notes=None):
+    """The three reads head_check_steps needs (#1392), with `read` (gh's
+    stand-in): the base branch's required checks (its rulesets and classic
+    protection; none is an empty list), the head's check runs with every
+    attempt, and the head's workflow runs, every page (#1440). Logs and time
+    limits only for a check that is red. Each read that fails gives None for
+    its part; one that could not read every page is also said, on one line
+    and in NOTES (a list) when given."""
+    read = read or gh
+    required = required_checks_read(repo, base, read)
     runs = None
     try:
         runs = []
@@ -19289,9 +19610,8 @@ def main(argv):
             # The board first: a comment that says no round runs is posted
             # only once the board says so.
             with contextlib.redirect_stdout(sys.stderr):
-                set_board(repo, pr, "pr", main_red=url, main_red_head=head)
-            waits = {"role": "the failure on main", "what": f"the checks that fail on {default} too are fixed there, then they run again here",
-                     "url": url, "step": f"main-red@{url}"}
+                set_board(repo, pr, "pr", main_red=url, main_red_head=head, main_red_checks=main_red_names(red) or None)
+            waits = main_red_waits(default, url, main_red_names(red))
             r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),
                                capture_output=True, text=True)
             if r.returncode != 0:
@@ -19331,26 +19651,20 @@ def main(argv):
             # makes a new head whose checks all run on it. A re-run would
             # test the old merge commit again, so it is only the way when
             # the branch cannot be updated (already up to date, a conflict).
-            try:
-                gh("api", "-X", "PUT", f"repos/{repo}/pulls/{n}/update-branch", "-f", f"expected_head_sha={head}")
-                print(f"#{n}: the default branch merged into it, #{closed} being closed; its checks run on the new head.")
-                continue
-            except RuntimeError as err:
-                print(f"#{n}: the branch was not updated ({str(err)[:200]}); its failed runs run again.")
-            try:
-                runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
-            except (RuntimeError, ValueError, KeyError) as err:
-                print(f"::warning::#{n}: its runs could not be read ({str(err)[:200]})")
-                continue
-            for r in runs:
-                if r.get("status") == "completed" and r.get("conclusion") in ("failure", "timed_out"):
-                    try:
-                        # The API, not `gh run rerun`: a 404 on a required workflow's run (#1689).
-                        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
-                        print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again, #{closed} being closed.")
-                    except RuntimeError as err:
-                        print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
+            main_red_bring(repo, n, head, f"#{closed} being closed")
         return 0
+    if argv[:1] == ["main-red-green"]:
+        # #1461 C3: exit 0 when pull request PR waited on main's failure and
+        # its inherited checks are green on the default branch: main merged
+        # in (or its failed runs run again), with no person's step; 1 when
+        # it still waits or is not one; 2 when it could not be read.
+        try:
+            what, why = main_red_green_apply(repo, pr)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}: whether its inherited checks are green on main could not be read ({str(err)[:200]})")
+            return 2
+        print(f"#{pr}: {why}")
+        return 0 if what == "update" else 1
     if argv[:1] == ["checks-stop"]:
         # #1047, #1056: exit 0, printing the stop comment, when the failed
         # checks at the head leave nothing in the change to fix (a test that
@@ -21201,6 +21515,10 @@ def main(argv):
         # failed the same way stops instead of starting another.
         before = previous_signature(comments, started) if held_back and prepr_verdict in ("fail", TIMEOUT) else ""
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
+        # #1461 C1, C5: a failed `make pre-pr` compared with the default
+        # branch: inherited, the pull request waits for main (no round
+        # spent, no `needs-human`); the pull request's own, as before.
+        inherited = end_inherited(repo, number, pr, held_back, prepr_verdict, tail)
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
                         prepr_passed, conflict_left, silent_streak=streak, rounds_left=rounds_ok,
                         lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0, green=green,
@@ -21209,6 +21527,10 @@ def main(argv):
         if merged_lost:
             # #1377: the pull request merged while the round worked: no
             # round follows; the issue says what was left out.
+            v = "stopped"
+        if inherited:
+            # #1461 C1: stopped on main's failure (stop_main_red wrote its
+            # stop, board and wait): no fix round, nobody asked.
             v = "stopped"
         if pr and number and question_verdict(v, True, stopped, asked) != v:
             # #1709: a round that started while the question waited (or one
@@ -21244,7 +21566,7 @@ def main(argv):
             print("The sweep started it and it changed nothing of the pull request's: the run does not count towards the cap (#1519).")
         if pr and free and not lost and not held_back and refused:
             print("Its commits do not build on the branch as GitHub has it: the run does not count towards the cap (#856).")
-        if held_back:
+        if held_back and not inherited:
             print(f"`make pre-pr` after the agent's step: {prepr_verdict}. The run does not count towards the cap (#673).")
             if repeated:
                 print("It failed with the same failure as the round before: the autopilot stops (#682).")
@@ -21363,7 +21685,7 @@ def main(argv):
                         set_board(repo, number, core_started=None)
                 except RuntimeError as err:
                     print(f"::warning::{err}")
-        elif lost_entry and (merged_lost or v in ("continue", "stopped")) and not stopped and not asked:
+        elif lost_entry and (merged_lost or v in ("continue", "stopped")) and not stopped and not asked and not inherited:
             # #1377: said where it happened, with the link to the work: on
             # the issue when the pull request merged meanwhile; else on the
             # pull request, and the second loss in a row goes to a person.
@@ -21376,7 +21698,7 @@ def main(argv):
                     if kind == "pr":
                         record_stop(repo, where, "other", info["headRefOid"])
                     gh(kind, "edit", where, "--repo", repo, "--add-label", "needs-human")
-        elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated:
+        elif v == "stopped" and conflict_left and not stopped and not asked and not engine and not repeated and not inherited:
             # #1292 C2: the engine's own stop, naming the files and hunks.
             default = os.environ.get("DEFAULT") or "main"
             left = conflicts_left(os.environ.get("CONFLICTS_FILE", ""), info["headRefOid"], default)

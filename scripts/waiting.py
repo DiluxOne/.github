@@ -388,6 +388,19 @@ QUEUE_SELF = "the autopilot took it out of the merge queue to push a fix"
 # too waits on the issue of that failure (autopilot.py main-red, `main_red`
 # on its board), a role too: nobody is mentioned.
 MAIN_RED, MAIN_ISSUE = "the failure on main", "the issue of the failure on main"
+
+
+def main_red_checks(board):
+    """#1461 C2: the inherited checks a board names (`main_red_checks`,
+    autopilot.py main_red_names): strings alone, on one line, with no
+    backtick nor angle bracket, at most 10 of 120 characters. Pure."""
+    got = board.get("main_red_checks") if isinstance(board, dict) else None
+    out = []
+    for n in got if isinstance(got, list) else []:
+        n = re.sub(r"[`<>]", "", " ".join(n.split()))[:120].strip() if isinstance(n, str) else ""
+        if n and n not in out:
+            out.append(n)
+    return out[:10]
 # #1641: its decision found a criterion the sealed Spec places in another
 # repository whose issue is still open (the board's `elsewhere_wait`, written
 # by autopilot.py elsewhere-wait at the head decided): no fix round, that issue.
@@ -957,8 +970,10 @@ def waits_of(item, maintainers):
     url = item.get("url") or ""
     if what == QUEUE_BUG:
         url = str(board_of(item)[0].get("queue_bug") or url)
+    red_checks = []
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
+        red_checks = main_red_checks(board_of(item)[0])
     wait = {}
     if what == ELSEWHERE and is_pr(item):
         # #1641: the first issue it waits on, and every one in what.
@@ -976,6 +991,11 @@ def waits_of(item, maintainers):
         if m and (m.group(1) or repo):
             url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if red_checks:
+        # #1461 C2: the inherited checks by name, and the issue that fixes them.
+        out["what"] = (f"waits for main: {', '.join(f'`{n}`' for n in red_checks)} {'fails' if len(red_checks) == 1 else 'fail'} "
+                       f"there too; {url} fixes it, then {'the autopilot continues here' if board_of(item)[0].get('main_red_stop') is True else 'they run again here'} "
+                       "with no person's step")
     if wait:
         out["what"] = f"{', '.join(wait['urls'])}: {out['what']}"
     if what == CLOSED_HOLD:
@@ -992,7 +1012,8 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        for note in (verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item)):
+        for note in (verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item),
+                     optional_red_note(item)):
             if note:
                 out["what"] += f"; {note}"
     if logins:
@@ -1012,6 +1033,20 @@ def verdict_refused_note(item):
     if not head or board.get("verdict_refused_head") != head or not why:
         return ""
     return f"`Merge verdict` refused it at this head: {why}"
+
+
+def optional_red_note(item):
+    """#1461 C4: the red checks at its head that the base branch does not
+    require (`optional_red` on the pull request's board, at
+    `optional_red_head`, written by autopilot.py's finish ready): they hold
+    nothing, and are named; "" when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    names = main_red_checks({"main_red_checks": board.get("optional_red")})
+    if not head or board.get("optional_red_head") != head or not names:
+        return ""
+    return "not required, red: " + ", ".join(f"`{n}`" for n in names)
 
 
 def passed_second_note(item):
@@ -1785,6 +1820,10 @@ def self_test():
     check("#1745 uncounted_red: GitHub Actions' and code scanning's are counted, an App unnamed is Actions', another App or a status is not",
           uncounted_red({"contexts": {"nodes": [run("a", "github-actions"), run("b", "github-advanced-security"), run("c", None), run("d", "sonar"),
                                                 {"context": "e", "state": "ERROR"}]}}), (["a", "b", "c"], ["d", "e"]))
+    check("#1461 main_red_checks: the board's inherited checks, plain, each once, at most 10",
+          [main_red_checks({"main_red_checks": ["CI / unit", "a`b", "CI / unit", 3]}), main_red_checks({"main_red_checks": "x"}),
+           len(main_red_checks({"main_red_checks": [f"c{i}" for i in range(20)]}))],
+          [["CI / unit", "ab"], [], 10])
     check("#1745 scan_wait: the same alerts or alerts unread at its head; another head is none",
           [scan_wait({"scan_same": {"head": "h1", "alerts": [{"rule": "py/x", "path": "a.py", "line": 3}]}}, "h1"),
            scan_wait({"scan_unread": {"head": "h1", "check": "CodeQL"}}, "h1"), scan_wait({"scan_same": {"head": "h0", "alerts": []}}, "h1")],
