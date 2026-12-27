@@ -23,7 +23,8 @@ name: Issues
 # pull requests a merge leaves behind or in conflict back in step, and an
 # issue waiting on the core that the close frees started. Most of this repository is a protected path
 # of policy/autonomy.yml, and an autopilot pull request that touches one is
-# never merged by policy.
+# never merged by policy. Its one job of its own, `verdict-again` (#1749):
+# a person's `accepted` decides again the `Merge verdict` that asked for it.
 
 on:
   issues:
@@ -102,6 +103,34 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN_9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
       CLAUDE_CODE_OAUTH_TOKEN_10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+
+  # This repository's own (#1749 C2): a person's `accepted` on an issue
+  # whose open pull request's `Merge verdict` refused it with "accept
+  # asked: …" runs that head's merge decision again (autopilot.py
+  # verdict-again), with no push: once it ends, the verdict decides the
+  # head again, by who added `accepted` last (person_accepted). A bot's
+  # `accepted` starts nothing here. main's files, no secret, and only the
+  # run's token, whose one write re-runs a job (`actions: write`).
+  verdict-again:
+    if: github.event_name == 'issues' && github.event.action == 'labeled' && github.event.label.name == 'accepted' && github.event.sender.type != 'Bot'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write # the decision of the head, run again
+      checks: read # its verdict
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: The verdict, decided again
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUMBER: ${{ github.event.issue.number }}
+        run: python3 scripts/autopilot.py verdict-again
 
   # A person claims an issue (#488): `/claim`, the form's checkbox, and the
   # daily reminders and releases; every release starts the autopilot. With

@@ -45,7 +45,7 @@ class Fake:
         monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: dict(self.info))
         monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": (dict(self.board), True))
         monkeypatch.setattr(ap, "board_rounds_cap", lambda: cap)
-        monkeypatch.setattr(ap, "record_stop", lambda repo, pr, kind, head="": self.record(kind))
+        monkeypatch.setattr(ap, "record_stop", lambda repo, pr, kind, head="", refusal="": self.record(kind))
 
     def gh(self, *args, **kw):
         self.calls.append(args)

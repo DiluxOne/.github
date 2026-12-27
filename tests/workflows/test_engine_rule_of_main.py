@@ -254,8 +254,9 @@ def test_c6_the_verdict_job_runs_from_main_only():
         assert job["runs-on"] == "ubuntu-latest", name
         env = job.get("environment")
         env = env if isinstance(env, str) else (env or {}).get("name")
-        # #1738: engine-merge only on the job that holds dilux-gate's key;
-        # every other job (`asks`) holds no environment and no DX_GATE_*.
+        # #1738, #1749: engine-merge only on the job that holds dilux-gate's
+        # key; every other job (`asks`, `follow`) holds no environment and
+        # no DX_GATE_*.
         if "DX_GATE_" in yaml.safe_dump(job):
             assert env == "engine-merge", name
         else:
@@ -319,7 +320,10 @@ def test_c6_the_second_review_runs_once_the_engine_has_reviewed():
     assert names.index("Second review") < overlay < names.index("dilux-gate's token"), names
     rule = job["steps"][overlay]
     assert rule["env"]["ENGINE_RUN"] == "${{ github.event.workflow.name == 'Pull request engine' }}"
-    last = job["steps"][-1]
+    # #1749: after the publish, only what was published, for `follow`.
+    assert names[-2:] == ["The verdict, on the head", "What was published"], names
+    assert names.count("The verdict, on the head") == 1, names
+    last = job["steps"][-2]
     assert last["env"]["SHA"] == "${{ steps.head.outputs.sha }}", last
 
 
