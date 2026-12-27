@@ -12,6 +12,7 @@ import datetime
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import urllib.parse
@@ -63,9 +64,11 @@ def fake_actions(runs_by_repo):
     return read
 
 
-def autopilot_run(rid, n, status="in_progress"):
-    return {"id": rid, "status": status, "jobs": [{"name": f"Autopilot (start) · may it run · #{n}", "status": "completed", "labels": ["ubuntu-latest"]},
-                                                  {"name": "Autopilot (start) · the work", "status": "in_progress", "labels": ["diluxone"]}]}
+def autopilot_run(rid, n, status="in_progress", caller="autopilot-start / "):
+    # autopilot.yml is a reusable workflow: in a real run its jobs' names
+    # carry the caller's job first (CALLER); "" for a bare name.
+    return {"id": rid, "status": status, "jobs": [{"name": f"{caller}Autopilot (start) · may it run · #{n}", "status": "completed", "labels": ["ubuntu-latest"]},
+                                                  {"name": f"{caller}Autopilot (start) · the work", "status": "in_progress", "labels": ["diluxone"]}]}
 
 
 # C1: a repository with 2 autopilot runs in progress and a cap of 2: a third
@@ -99,6 +102,31 @@ def test_c1_third_start_waits_with_its_board_line():
     assert mod.autopilot_runs_in_use("o/a", read=read, exclude="1") == 1
     assert mod.autopilot_runs_in_use("o", read=read, org=True) == 3
     assert mod.pool_snapshot("o", read=read)[1] == 3
+    # A bare name (no caller's job before it) counts too; a name that only
+    # ends like one, with no `/ ` before it, does not.
+    bare = fake_actions({"o/a": [autopilot_run(1, 7, caller=""), autopilot_run(2, 8, caller="x")]})
+    assert mod.autopilot_runs_in_use("o/a", read=bare) == 1
+
+
+def test_c1_runs_in_use_reads_every_page():
+    # A capped read is not taken as complete: a full page of runs, or of a
+    # run's jobs, reads the next one.
+    mod = load()
+    runs = [{"id": i, "status": "in_progress"} for i in range(150)]
+    def read(path):
+        q = urllib.parse.parse_qs(urllib.parse.urlsplit(path).query)
+        page = int(q["page"][0])
+        if path.startswith("repos/o/a/actions/runs?"):
+            got = runs if q["status"][0] == "in_progress" else []
+            return {"workflow_runs": got[(page - 1) * 100:page * 100]}
+        rid = int(re.search(r"/runs/(\d+)/jobs", path).group(1))
+        if rid == 149:
+            jobs = [{"name": f"j{i}", "status": "completed", "labels": []} for i in range(100)]
+            jobs.append({"name": "autopilot-fix / Autopilot (fix) · may it run · #8", "status": "completed", "labels": []})
+        else:
+            jobs = [{"name": "CI / test", "status": "completed", "labels": []}]
+        return {"jobs": jobs[(page - 1) * 100:page * 100]}
+    assert mod.autopilot_runs_in_use("o/a", read=read) == 1
 
 
 def test_c1_sweep_and_start_read_the_cap():

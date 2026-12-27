@@ -5281,7 +5281,10 @@ CAPACITY_DEFAULTS = {"per-repo": 2, "org": 6, "busy-queue": 5, "verify-timeout-m
 # pool's queue (#1439).
 POOL_LABEL = "diluxone"
 # A run of autopilot.yml: its prep job is named for its item (claim.py).
-AUTOPILOT_PREP = re.compile(r"^Autopilot \((?:start|continue|fix)\) · may it run · #\d+$")
+# autopilot.yml is a reusable workflow, so in a real run the name carries
+# its caller's job first (`<caller-job> / Autopilot (fix) · may it run ·
+# #8`); a bare name is matched too. Use .search, as claim.py does.
+AUTOPILOT_PREP = re.compile(r"(?:^|/ )Autopilot \((?:start|continue|fix)\) · may it run · #\d+$")
 
 
 def _capacity_value(key, value):
@@ -5360,14 +5363,29 @@ def _org_repos(owner, read):
         page += 1
 
 
+def _all_pages(read, path, key):
+    """Every item under KEY of the paginated GET PATH (100 a page), read
+    to its last page, so a count is never taken from a partial one."""
+    out, page = [], 1
+    while True:
+        got = read(f"{path}&page={page}")
+        items = (got or {}).get(key) or []
+        if not isinstance(items, list):
+            raise ValueError(f"{key} is not a list")
+        out += items
+        if len(items) < 100:
+            return out
+        page += 1
+
+
 def _active_runs(repo, read):
-    """REPO's workflow runs queued or in progress, each with its jobs."""
+    """REPO's workflow runs queued or in progress, each with its jobs,
+    every page of both read."""
     runs = []
     for status in ("in_progress", "queued"):
-        got = read(f"repos/{repo}/actions/runs?status={status}&per_page=100")
-        for r in (got or {}).get("workflow_runs") or []:
-            jobs = read(f"repos/{repo}/actions/runs/{r.get('id')}/jobs?filter=latest&per_page=100")
-            runs.append(dict(r, jobs=(jobs or {}).get("jobs") or []))
+        for r in _all_pages(read, f"repos/{repo}/actions/runs?status={status}&per_page=100", "workflow_runs"):
+            jobs = _all_pages(read, f"repos/{repo}/actions/runs/{r.get('id')}/jobs?filter=latest&per_page=100", "jobs")
+            runs.append(dict(r, jobs=jobs))
     return runs
 
 
@@ -5388,7 +5406,7 @@ def autopilot_runs_in_use(where, read=None, org=False, exclude=""):
     n = 0
     for repo in repos:
         for r in _active_runs(repo, read):
-            if str(r.get("id")) != str(exclude or "") and any(AUTOPILOT_PREP.match(str(j.get("name") or "")) for j in r["jobs"]):
+            if str(r.get("id")) != str(exclude or "") and any(AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"]):
                 n += 1
     return n
 
@@ -5425,7 +5443,7 @@ def pool_snapshot(owner, read=None, label=POOL_LABEL):
     for repo in _org_repos(owner, read):
         for r in _active_runs(repo, read):
             queued += sum(1 for j in r["jobs"] if j.get("status") == "queued" and label in (j.get("labels") or []))
-            in_use += any(AUTOPILOT_PREP.match(str(j.get("name") or "")) for j in r["jobs"])
+            in_use += any(AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"])
     return queued, in_use
 
 
