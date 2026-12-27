@@ -312,6 +312,7 @@ def end_world(tmp_path, monkeypatch, queued):
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from test_autopilot_infra_rerun import FAILED_TEST, World
     w = World(tmp_path, monkeypatch, 1, log=FAILED_TEST)
+    need(w.ap, "queued_jobs", "agent_timed_out")
     monkeypatch.setenv("AGENT_OUTCOME", "failure")
     monkeypatch.setenv("AGENT_TIMED_OUT", "true")
     monkeypatch.setenv("ORG_TOKEN", "t")
