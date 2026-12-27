@@ -16767,8 +16767,20 @@ def mark_ready(repo, pr, number, text, agent=True):
                  if ev.get("spec") else "and this pull request's checks run it with the rest of the suite")
         where = "the agent's last commit, pushed with the ready commit" if ahead else "the pull request's head"
         text = text.rstrip() + f"\n\nThe reproduction test `{test}` at {pushed[:12]}, {where}, is the one that failed on the default branch (its SHA-256 is the sealed PRD's). The agent ran it in the sandbox (a clean copy of its commit; no network, no secrets) before finishing, {again}.\n"
+    # #1461 C4: the ready push makes a head whose checks have not run yet,
+    # so the red checks are read at the head before it. Only when nothing
+    # of the agent's goes with that push: the ready commit is then empty,
+    # the same tree, and those checks hold for it; with the agent's commits
+    # the old head's checks are of another tree, and nothing is named.
+    before = {}
+    if not ahead:
+        try:
+            before = pr_json(repo, pr, "headRefOid,baseRefName")
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}: its head could not be read for its red checks that are not required ({str(err)[:200]})")
     set_body(repo, pr, set_tested(body, text))
     gh("pr", "ready", str(pr), "--repo", repo)
+    head = ""
     try:
         if ahead:
             # One push: the agent's commits and the empty ready
@@ -16787,7 +16799,7 @@ def mark_ready(repo, pr, number, text, agent=True):
             if not wait_shown(repo, pr, head):
                 print(f"::warning::#{pr} does not show {head} after a minute.")
         else:
-            review_push(repo, pr)
+            head = review_push(repo, pr)
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         # Ready without that push is never reviewed: back to a draft,
         # so finishing again (or a continue run) redoes both.
@@ -16795,16 +16807,14 @@ def mark_ready(repo, pr, number, text, agent=True):
         return f"Not ready: the push that starts the review failed ({str(exc)[:200]}); #{pr} is a draft again. Run finish ready again."
     print(f"#{pr} is ready for review.")
     # #1461 C4: a red check the base branch does not require never holds
-    # it; it is named on the board.
-    try:
-        info = pr_json(repo, pr, "headRefOid,baseRefName")
-    except (RuntimeError, ValueError, KeyError, TypeError) as err:
-        print(f"::warning::#{pr}: its head could not be read for its red checks that are not required ({str(err)[:200]})")
-        info = {}
-    if info.get("headRefOid") and info.get("baseRefName"):
-        named = note_optional_red(repo, pr, info["headRefOid"], info["baseRefName"])
+    # it; it is named on the board, read at the head before the ready push
+    # (`before`, the same tree) and written for the head that push made.
+    if head and before.get("headRefOid") and before.get("baseRefName"):
+        named = note_optional_red(repo, pr, head, before["baseRefName"], at=before["headRefOid"])
         if named:
-            print(f"Not required, red at its head (named on its board): {', '.join(named)}.")
+            print(f"Not required, red at {before['headRefOid'][:12]}, the head before the ready commit (named on its board): {', '.join(named)}.")
+    elif ahead:
+        print(f"#{pr}: the agent's commits went with the ready commit; their checks have not run, so no red check is named on its board.")
     refresh_board(repo, number)
     return ""
 
@@ -17722,14 +17732,16 @@ def optional_red(required, runs):
     return out[:MAIN_RED_NAMES]
 
 
-def note_optional_red(repo, pr, head, base, read=None):
-    """#1461 C4: the red checks at HEAD the base branch does not require,
-    written on the pull request's board (`optional_red` at
+def note_optional_red(repo, pr, head, base, read=None, at=None):
+    """#1461 C4: the red checks the base branch does not require, read at
+    AT (HEAD when none: `finish ready` passes the head before its empty
+    ready commit, whose checks have not run yet but hold for the same
+    tree), written on the pull request's board for HEAD (`optional_red` at
     `optional_red_head`, waiting.py's "not required, red" line), cleared
     when none. Returns them; never raises (said as a warning)."""
     read = read or gh
     try:
-        runs = all_pages(read, f"repos/{repo}/commits/{head}/check-runs?filter=latest&per_page=100", "check_runs")
+        runs = all_pages(read, f"repos/{repo}/commits/{at or head}/check-runs?filter=latest&per_page=100", "check_runs")
         names = optional_red(required_checks_read(repo, base, read), runs)
         with contextlib.redirect_stdout(sys.stderr):
             set_board(repo, pr, "pr", optional_red=names or None, optional_red_head=head if names else None)

@@ -282,6 +282,8 @@ def test_c4_mark_ready_names_them_once_ready_and_never_refuses_for_them(monkeypa
         return json.dumps({"body": "", "labels": []}) if args[:2] == ("issue", "view") else ""
 
     def pr_json(repo, pr, fields):
+        if "headRefOid" in fields:
+            calls.append(("head",))
         return {"body": "- [x] one", "headRefOid": "h9", "baseRefName": "main"}
 
     monkeypatch.setattr(ap, "question_open", lambda *a, **k: False)
@@ -293,12 +295,65 @@ def test_c4_mark_ready_names_them_once_ready_and_never_refuses_for_them(monkeypa
     monkeypatch.setattr(ap, "repro_needed", lambda *a: ("", ""))
     monkeypatch.setattr(ap, "unpushed", lambda branch: [])
     monkeypatch.setattr(ap, "set_body", lambda *a: calls.append(("set_body",)))
-    monkeypatch.setattr(ap, "review_push", lambda repo, pr: calls.append(("push",)))
-    monkeypatch.setattr(ap, "note_optional_red", lambda repo, pr, head, base: calls.append(("note", head, base)) or ["Plugin Check"])
+    monkeypatch.setattr(ap, "review_push", lambda repo, pr: calls.append(("push",)) or "h10")
+    monkeypatch.setattr(ap, "note_optional_red",
+                        lambda repo, pr, head, base, at=None: calls.append(("note", head, base, at)) or ["Plugin Check"])
     monkeypatch.setattr(ap, "refresh_board", lambda repo, number: calls.append(("board",)))
     assert ap.mark_ready("o/r", 9, 7, "Tested it.", agent=False) == ""
     order = [c[:3] if c[0] == "gh" else c for c in calls if c[0] != "gh" or c[1] == "pr"]
-    assert order == [("set_body",), ("gh", "pr", "ready"), ("push",), ("note", "h9", "main"), ("board",)]
+    # The head is read before the ready push; its checks are named for
+    # the head that push made (h10), whose own checks have not run yet.
+    assert order == [("head",), ("set_body",), ("gh", "pr", "ready"), ("push",), ("note", "h10", "main", "h9"), ("board",)]
+
+
+def test_c4_the_red_checks_are_read_at_the_head_before_the_ready_commit(monkeypatch):
+    """The review's finding (#1787): the ready push makes a head whose
+    checks have not run; the red checks are those of the head before it,
+    the same tree, and the board names them for the new head."""
+    ap = autopilot()
+    written = []
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", **k: written.append((n, item, k)))
+
+    def read(*args):
+        if "rules/branches/main" in args[1]:
+            return json.dumps([[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Gate"}]}}]])
+        if args[1] == "repos/o/r/branches/main":
+            return json.dumps({"protection": {}})
+        if "commits/h10/check-runs" in args[1]:
+            return json.dumps({"total_count": 1, "check_runs": [
+                {"id": 3, "name": "Plugin Check", "status": "queued", "conclusion": None, "app": {"slug": "github-actions"}}]})
+        if "commits/h9/check-runs" in args[1]:
+            return json.dumps({"total_count": 2, "check_runs": [
+                {"id": 1, "name": "Gate", "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"}},
+                {"id": 2, "name": "Plugin Check", "status": "completed", "conclusion": "failure", "app": {"slug": "github-actions"}}]})
+        raise AssertionError(args)
+
+    # At the fresh head alone nothing has completed: nothing to name.
+    assert ap.note_optional_red("o/r", 9, "h10", "main", read=read) == []
+    written.clear()
+    assert ap.note_optional_red("o/r", 9, "h10", "main", read=read, at="h9") == ["Plugin Check"]
+    assert written == [(9, "pr", {"optional_red": ["Plugin Check"], "optional_red_head": "h10"})]
+
+
+def test_c4_with_the_agents_commits_in_the_ready_push_nothing_stale_is_named(monkeypatch):
+    ap = autopilot()
+    calls = []
+    monkeypatch.setattr(ap, "question_open", lambda *a, **k: False)
+    monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: calls.append(("read", fields)) or {"body": "- [x] one"})
+    monkeypatch.setattr(ap, "progress", lambda body: (1, 1))
+    monkeypatch.setattr(ap.credits, "has_block", lambda body: True)
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: json.dumps({"body": "", "labels": []}) if a[:2] == ("issue", "view") else "")
+    monkeypatch.setattr(ap.subprocess, "run", lambda *a, **k: ap.subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(ap, "repro_needed", lambda *a: ("", ""))
+    monkeypatch.setattr(ap, "unpushed", lambda branch: [("c1", "fix: x")])
+    monkeypatch.setattr(ap, "set_body", lambda *a: None)
+    monkeypatch.setattr(ap, "push_branch", lambda *a: 0)
+    monkeypatch.setattr(ap, "git_out", lambda *a: "h11")
+    monkeypatch.setattr(ap, "wait_shown", lambda *a: True)
+    monkeypatch.setattr(ap, "note_optional_red", lambda *a, **k: calls.append(("note",)) or [])
+    monkeypatch.setattr(ap, "refresh_board", lambda repo, number: None)
+    assert ap.mark_ready("o/r", 9, 7, "Tested it.", agent=False) == ""
+    assert ("note",) not in calls
 
 
 def test_c4_the_board_says_which_red_checks_are_not_required(monkeypatch):
