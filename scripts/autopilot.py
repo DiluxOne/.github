@@ -9728,6 +9728,12 @@ def widening_stop_apply(repo, pr, issue, why):
     return True
 
 
+# #1738: the refusals of main's rule `Merge verdict` asks about, the two the
+# issue names (its C1 "widening not asked", its C3 "evidence missing"); the
+# other kinds fixable_refusal reads are G7's own, which auto-merge.yml asks.
+VERDICT_ASK_KINDS = ("widening", "evidence")
+
+
 def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None):
     """#1738: what merge-verdict.yml's `asks` job writes once main's rule
     failed `Merge verdict` of the bot's own autopilot pull request PR at
@@ -9740,7 +9746,7 @@ def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None)
     head, or a stop is already written there). Raises when a write fails."""
     board = board if isinstance(board, dict) else {}
     kind = fixable_refusal(why)
-    if not kind or not head:
+    if kind not in VERDICT_ASK_KINDS or not head:
         return ""
     said = one_line(why, 500)
     if board.get("verdict_refused_head") != head or board.get("verdict_refused_why") != said:
@@ -9762,8 +9768,8 @@ def verdict_ask(repo, pr, head, why):
     Nothing when WHY is not a refusal a round fixes, PR is not the bot's
     own ready `autopilot` pull request, its head is no longer HEAD, or its
     board was edited by hand. Raises when a read or a write fails."""
-    if not fixable_refusal(why):
-        return "", f"not a refusal a round fixes: {one_line(why, 200)}"
+    if fixable_refusal(why) not in VERDICT_ASK_KINDS:
+        return "", f"not a refusal of main's rule a round fixes: {one_line(why, 200)}"
     if not pr or not head:
         return "", "no pull request or head"
     info = pr_json(repo, pr, "headRefOid,isDraft,author,labels,closingIssuesReferences")

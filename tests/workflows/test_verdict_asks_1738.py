@@ -170,7 +170,10 @@ def test_c4_a_head_that_moved_or_a_pull_request_not_the_autopilots_asks_nothing(
 
 
 def test_c4_a_refusal_no_round_fixes_asks_nothing(monkeypatch):
-    for why in ("a required check is red: Lint", "accept asked: x", "second review missing", ""):
+    # #1738: only the two refusals of main's rule the issue names; G7's own
+    # (a description that does not match, a criterion unmet) are auto-merge.yml's.
+    for why in ("a required check is red: Lint", "accept asked: x", "second review missing", "",
+                "the description does not match the code"):
         fake = Fake(monkeypatch, board={"rounds": 0})
         assert fake.ask(why=why)[0] == "", why
         assert not fake.calls and fake.board == {"rounds": 0}, (why, fake.calls)

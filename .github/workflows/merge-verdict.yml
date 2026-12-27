@@ -75,7 +75,10 @@ jobs:
     environment: engine-merge
     timeout-minutes: 40 # the second review (#1421) runs inside
     # #1738: what the engine's rule refused, for the job `asks`, which
-    # writes; this job gains no permission and no token for it.
+    # writes; this job gains no permission and no token for it. Asked by
+    # #1738's Spec (approach): "The `verdict` job gives it `pr`, `head`,
+    # `issue`, `state` and `why` as job outputs, and gains no permission
+    # and no token."
     outputs:
       pr: ${{ steps.pr.outputs.pr }}
       head: ${{ steps.pr.outputs.head }}
@@ -326,6 +329,15 @@ jobs:
   # key: no environment, so that key is out of its reach. verdict-ask asks
   # nothing for a pull request that is not the bot's own ready autopilot
   # one, a head that moved, or a board edited by hand.
+  # Each widening here is asked by #1738: its criteria C1 and C3 (when the
+  # verdict fails for "widening not asked" or "evidence missing", one fix
+  # round is asked for) and C2 (with the rounds spent, its issue asks in
+  # words, and nobody is asked to merge); its Spec (approach): "A second
+  # job in `merge-verdict.yml`, `asks`, runs after `verdict`", "It checks
+  # out main alone (`persist-credentials: false`). Its GITHUB_TOKEN has
+  # `contents: read` and nothing more. It writes with a dilux-bot App
+  # token of its own (`DILUX_BOT_PRIVATE_KEY`, `permission-issues: write`,
+  # `permission-pull-requests: write`)", and its option A: no environment.
   asks:
     name: Merge verdict · asks
     needs: verdict
