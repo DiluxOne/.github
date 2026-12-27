@@ -256,7 +256,10 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
         {"permission-contents": "write", "permission-workflows": "write"}]
     bot = {"permission-actions": "read", "permission-checks": "read", "permission-contents": "write",
            "permission-issues": "write", "permission-pull-requests": "write"}
-    assert jobs["apply"]["apps"] == [{**bot, "permission-workflows": ENGINE_ONLY}, bot]
+    # #1439 C5: and, for an agent's step that ran out of time, the runner
+    # pool's queue read across the organisation: runs and jobs alone.
+    assert jobs["apply"]["apps"] == [{**bot, "permission-workflows": ENGINE_ONLY}, bot,
+                                     {"permission-actions": "read", "permission-metadata": "read"}]
     for name in ("where", "prep", "draft", "apply", "workflows", "rate-limited"):
         assert jobs[name]["permissions"] == {} and jobs[name]["secrets"] == ["DILUX_BOT_PRIVATE_KEY"], name
     # #1357: the split's model reads the code, and the issue's body the draft

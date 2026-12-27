@@ -3085,6 +3085,8 @@ jobs:
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
       outcome: ${{ needs.prep.outputs.fixed == 'true' && steps.fixed.outcome || steps.work.outcome }}
+      # #1439 C5: `true` when the agent's step ran into its own limit.
+      timed-out: ${{ steps.timed.outputs.out }}
       # #1400: the model's limit with more tokens loaded: the end writes a
       # wait that has already passed.
       token-short: ${{ steps.work-switch.outputs.short }}
@@ -3332,6 +3334,17 @@ jobs:
             --allowedTools "Bash,Read,Edit,MultiEdit,Write,Glob,Grep"
             --permission-mode dontAsk
             --disallowedTools "Monitor"
+
+      # #1439 C5: whether "Claude works" ran into its own limit (it failed
+      # at its deadline plus the margin): the end then reads the runner
+      # pool's queue, and a step cut on a busy pool is a free run, retried.
+      - name: Whether the agent ran out of time (#1439)
+        id: timed
+        if: ${{ always() && (steps.work.outcome == 'failure' || steps.work.outcome == 'cancelled') }}
+        env:
+          OUTCOME: ${{ steps.work.outcome }}
+          DEADLINE: ${{ steps.task.outputs.deadline }}
+        run: echo "out=$(python3 .dx-central/scripts/autopilot.py agent-timed-out)" >> "$GITHUB_OUTPUT"
 
       # #1400 C3: the model refused this step for its usage limit and more
       # tokens are loaded: `short`, the run ends as a wait that has already
@@ -4162,11 +4175,31 @@ jobs:
           permission-checks: read
           permission-actions: read # the run's failed jobs and their logs (#1062 C4)
 
+      # #1439 C5: the runner pool's queue, read once by the end across the
+      # organisation's repositories (their runs and jobs, nothing else),
+      # for an agent's step that ran out of time. Not minted, the pool
+      # counts as not busy.
+      - name: App token (the runner pool, read)
+        id: pool
+        if: ${{ always() && needs.work.outputs.timed-out == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.DILUX_BOT_CLIENT_ID }}
+          private-key: ${{ secrets.DILUX_BOT_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: read # the workflow runs queued or in progress, and their jobs
+          permission-metadata: read
+
       - name: The end rule
         id: end
         if: always()
         env:
           GH_TOKEN: ${{ steps.bot-end.outputs.token }}
+          # #1439 C5: the agent's step ran out of time, and the token that
+          # reads the runner pool's queue.
+          AGENT_TIMED_OUT: ${{ needs.work.outputs.timed-out }}
+          ORG_TOKEN: ${{ steps.pool.outputs.token }}
           MODE: ${{ needs.prep.outputs.mode }}
           NUMBER: ${{ needs.prep.outputs.issue }}
           PR: ${{ needs.draft.outputs.pr || needs.prep.outputs.pr }}

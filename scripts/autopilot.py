@@ -1579,7 +1579,26 @@ def with_run(state, entry):
     return sorted(runs, key=lambda r: r["n"])
 
 
-def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False, swept_idle=False):
+# #1439 C5: the agent's step (autopilot.yml "Claude works", 120 minutes) ran
+# into its own limit when it failed at least this long after its deadline
+# (DX_DEADLINE: its start plus 120 less a margin of 10 minutes).
+AGENT_LIMIT_AFTER_DEADLINE = 8 * 60
+
+
+def agent_timed_out(outcome, deadline, now=None):
+    """Whether the agent's step timed out (#1439 C5): it failed or was
+    cancelled (OUTCOME) at or after its DEADLINE (epoch seconds) plus
+    AGENT_LIMIT_AFTER_DEADLINE, as its own limit cuts it. A deadline that
+    cannot be read is not. Pure."""
+    try:
+        deadline = int(deadline)
+    except (TypeError, ValueError):
+        return False
+    now = time.time() if now is None else now
+    return str(outcome or "") in ("failure", "cancelled") and now >= deadline + AGENT_LIMIT_AFTER_DEADLINE
+
+
+def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False, swept_idle=False, timed_out_busy=False):
     """Whether the run that ends is free on the pull request's board: its
     runner was lost (#479), its `make pre-pr` held `ready` back (#673), or
     apply-and-end refused its commits because they do not build on the
@@ -1589,10 +1608,12 @@ def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False
     refused for its usage limit (#1330, `model_limited`) is free whatever
     its mode: the agent never ran (a continue's fix round counts a run).
     One the sweep started that changed nothing of the pull request's
-    (#1519, `swept_idle`) is free as well. Pure."""
+    (#1519, `swept_idle`) is free as well, and so is one whose agent's step
+    timed out while the runner pool was busy (#1439 C5, `timed_out_busy`),
+    as a lost runner is. Pure."""
     if model_limited:
         return True
-    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused or swept_idle)
+    return mode != "fix" and not stopped and not asked and bool(lost or held_back or refused or swept_idle or timed_out_busy)
 
 
 # #1377: a lost round. apply-and-end refused the round's commits because the
@@ -2493,7 +2514,8 @@ def infra_retry_step(state, pool_queued, now=None):
 def infra_retry_comment(why, line, run_url, spent):
     """What the pull request or issue says when the infrastructure failed
     its run past its free rounds and it waits for a retry (#1439 C3). Pure."""
-    return (f"{why} {quoted_line(line)}\n\nIt is not the work's failure: nobody is asked. The hourly sweep starts it again once the runner pool "
+    quoted = quoted_line(line)
+    return (f"{why}{f' {quoted}' if quoted else ''}\n\nIt is not the work's failure: nobody is asked. The hourly sweep starts it again once the runner pool "
             f"is idle (infrastructure retry {spent + 1} of {INFRA_RETRIES}); after {INFRA_RETRIES}, a person has it. Run: {run_url}\n\n{AI_LINE}")
 
 
@@ -4806,7 +4828,7 @@ def question_verdict(v, open_, stopped=False, asked=False):
 
 def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed=False, asked=False, nudged=False, lost=False, frees=0,
                 prepr_failed=False, engine=False, repeated=False, prepr_passed=False, conflict_left=False, model_limited=False,
-                silent_streak=None, rounds_left=True, lost_round=0, green=False):
+                silent_streak=None, rounds_left=True, lost_round=0, green=False, timed_out_busy=False, infra_retries=0):
     """model_limited | ready | stopped | asked | continue | retry | silent. A run never ends without
     one of the first four: silent is the workflow saying so for the agent.
     A draft with every box ticked that ended without `finish` continues once
@@ -4836,9 +4858,15 @@ def end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pu
     end wrote) continues, uncounted, the first time, after the agent's own
     question or stop; the second in a row stops, and a person is told. The
     one continue of a draft with every box ticked is not held by the cap
-    when no check of its head is red (#1519, `green`)."""
+    when no check of its head is red (#1519, `green`). A run whose agent's
+    step timed out while the runner pool was busy (#1439 C5,
+    `timed_out_busy`) is `retry` while fewer than INFRA_RETRIES were spent
+    (`infra_retries`, the issue's board): the hourly sweep starts it again
+    once the pool is idle, whatever its caps; never a person's."""
     if lost_round and pr and not model_limited and not stopped and not asked:
         return "continue" if lost_round == 1 else "stopped"
+    if timed_out_busy and not model_limited and not stopped and not asked and infra_retries < INFRA_RETRIES:
+        return "retry"
     v = _end_verdict(mode, pr, draft_, stopped, done, total, limit_hit, runs, cap, pushed, asked, nudged, lost, frees, prepr_failed, engine,
                      repeated, prepr_passed, conflict_left, model_limited, green)
     if v == "silent" and pr and not lost and not prepr_failed and silent_streak is not None and silent_streak < SILENT_RETRIES and runs < cap \
@@ -19607,6 +19635,11 @@ def main(argv):
                 out["org"] = None
         print(json.dumps(out))
         return 0
+    if argv[:1] == ["agent-timed-out"]:
+        # #1439 C5, for autopilot.yml's work job: `true` when the agent's
+        # step (OUTCOME) timed out at its DEADLINE's limit, else `false`.
+        print("true" if agent_timed_out(os.environ.get("OUTCOME", ""), os.environ.get("DEADLINE", "")) else "false")
+        return 0
     if argv[:1] == ["queued-jobs"]:
         # #1439 C2, for autopilot-sweep.yml: the jobs queued for the
         # organisation's self-hosted runners (queued_jobs), read with
@@ -20966,6 +20999,27 @@ def main(argv):
         network_line = ""
         if not stopped and not asked and never_started(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
             network_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["work"], network_failure)
+        # #1439 C5: the agent's step timed out (the work job's `timed-out`)
+        # while more than `busy-queue` jobs waited for the runner pool, read
+        # once here with ORG_TOKEN (unread, not busy): a free run, retried.
+        timed_busy, infra_spent = False, 0
+        if os.environ.get("AGENT_TIMED_OUT") == "true" and not stopped and not asked:
+            queued = None
+            if os.environ.get("ORG_TOKEN"):
+                try:
+                    queued = queued_jobs(repo.split("/")[0], read=_token_read(os.environ["ORG_TOKEN"]))
+                except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                    print(f"::warning::{POOL_UNREAD} ({str(err)[:200]}): it counts as not busy.")
+            timed_busy, pool_note = pool_busy(queued, capacity_in_force()[0]["busy-queue"])
+            print(f"The agent's step ran out of time with {'an unknown number of' if queued is None else queued} jobs queued for the runner pool: "
+                  f"{'busy, so the run is free and retried (#1439)' if timed_busy else (pool_note or 'not busy')}.")
+            if timed_busy and number:
+                try:
+                    board, intact = board_state(repo, number)
+                    infra_spent = infra_retries_of(board) if intact else INFRA_RETRIES
+                except RuntimeError as err:
+                    print(f"::warning::#{number}'s board could not be read ({str(err)[:200]}): no infrastructure retry.")
+                    infra_spent = INFRA_RETRIES
         if pr:
             info = pr_json(repo, pr, "body,isDraft,headRefOid")
             draft_ = info["isDraft"]
@@ -20992,7 +21046,7 @@ def main(argv):
             # #856 C1: apply-and-end refused the agent's commits, which do
             # not build on the branch as GitHub has it: free, and it stops.
             refused = bool(os.environ.get("REFUSED"))
-            free = free_end(mode, stopped, asked, lost, held_back, refused)
+            free = free_end(mode, stopped, asked, lost, held_back, refused, timed_out_busy=timed_busy)
             st, intact = board_state(repo, pr, "pr")
             if not intact:
                 # Edited by hand: the most restrictive count, no continue.
@@ -21033,7 +21087,7 @@ def main(argv):
                 # (HEAD_BEFORE is a fix round's); without it, it counts.
                 began = os.environ.get("HEAD_START", "")
                 swept_idle = swept_run(st, runs) and bool(began) and (info["headRefOid"] == began or merged_main_only(repo, began, info["headRefOid"]))
-                free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle)
+                free = free or free_end(mode, stopped, asked, lost, held_back, refused, swept_idle=swept_idle, timed_out_busy=timed_busy)
                 freed = freed_runs(st, runs, free)
                 if freed is not None:
                     st = dict(st, runs=freed)
@@ -21080,7 +21134,8 @@ def main(argv):
         repeated = bool(before) and before == failure_signature(shown_tail(tail))
         v = end_verdict(mode, pr, draft_, stopped, done, total, limit, runs, cap, pushed, asked, nudged, lost, frees, held_back, engine, repeated,
                         prepr_passed, conflict_left, silent_streak=streak, rounds_left=rounds_ok,
-                        lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0, green=green)
+                        lost_round=lost_count(lost_entry) if os.environ.get("REFUSED") == "diverged" else 0, green=green,
+                        timed_out_busy=timed_busy and bool(number), infra_retries=infra_spent)
         merged_lost = bool(lost_entry) and os.environ.get("REFUSED") == "merged" and not stopped and not asked
         if merged_lost:
             # #1377: the pull request merged while the round worked: no
@@ -21187,6 +21242,17 @@ def main(argv):
             line, is_check = silent_log_line(line, tail, last_check_line(check_log) if check_log and not line else None)
         if in_queue:
             pass
+        elif v == "retry" and timed_busy and number:
+            # #1439 C5: the agent's step timed out on a busy runner pool:
+            # free, and retried as an infrastructure failure (C3): the
+            # hourly sweep starts it again once the pool is idle.
+            set_board(repo, number, infra_retry={"run": os.environ.get("GITHUB_RUN_ID", ""),
+                                                 "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                                                 "why": "step timeout"})
+            gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
+               infra_retry_comment("The agent's step ran out of time while the runner pool was busy: the run does not count.",
+                                   "", run_url, infra_spent))
+            said()
         elif v == "retry":
             # #1345: another round, from this run's log: the failed job's
             # failed steps, else `verify`'s output, else the agent's check.

@@ -74,7 +74,8 @@ def test_its_entry_on_the_board_no_longer_counts():
 def test_the_end_uses_it():
     src = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
     assert 'os.environ.get("REFUSED")' in src
-    assert "free_end(mode, stopped, asked, lost, held_back, refused)" in src
+    # #1439 C5: with the agent's step timed out on a busy runner pool.
+    assert "free_end(mode, stopped, asked, lost, held_back, refused, timed_out_busy=timed_busy)" in src
 
 
 def test_a_refused_run_continues_once():
