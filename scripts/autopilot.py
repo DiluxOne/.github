@@ -8551,6 +8551,11 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     reason's test, run green by a required check (evidence_missing).
     What is missing is refused as "evidence missing: …", which
     fixable_refusal sends back to the autopilot as a round.
+    #1623: in a product, when the criteria's refusal and the evidence
+    missing are only required checks still queued or in progress at the
+    head (merge-method.py pending_names), it is refused as merge-method.py
+    CHECK_WAIT with their names and the head, a wait no person is asked
+    about (merge-method.py wait); any other mix is refused as before.
     #1421 C6: MAIN_GUARD (engine_guard) is whether main's rules require its
     own verdict (engine_merge_ready);
     without it, the engine's change that touches a control or widens is
@@ -8705,7 +8710,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     absent = [i for i, why in unmet if why.startswith("no test at the head")]
     if absent:
         return False, "no test at the head for " + ", ".join(absent) + " (G6)"
-    if unmet:
+    if unmet and not product:
         return False, "; ".join(why for _, why in unmet) + " (G6)"
     if product:
         missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
@@ -8721,8 +8726,16 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             state = head_checks.get(TEST_FIRST_CHECK)
             said = "did not run" if state is None else ("is pending" if state == "pending" else f"concluded {state}")
             missing.insert(0, f"`{TEST_FIRST_CHECK}` {said}{at}: each criterion's test must fail at the base and pass at the head")
-        if missing:
-            return False, EVIDENCE_MISSING + "; ".join(missing)
+        refused = ("; ".join(why for _, why in unmet) + " (G6)") if unmet else (EVIDENCE_MISSING + "; ".join(missing) if missing else "")
+        if refused:
+            # #1623: when all that is missing is a required check still
+            # queued or in progress at the head, the merge waits for it:
+            # no person, no round; any other mix is refused as before.
+            mm = _merge_method()
+            waits = mm.pending_names("; ".join([why for _, why in unmet] + missing))
+            if waits:
+                return False, f"{mm.CHECK_WAIT}{', '.join(f'`{n}`' for n in waits)} at {head_sha or 'the head'}"
+            return False, refused
     if engine:
         refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
         if refused:

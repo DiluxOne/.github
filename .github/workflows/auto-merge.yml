@@ -44,7 +44,12 @@ name: Auto-merge
 # anything else, is a person's merge. A criterion the sealed Spec places in
 # another repository whose issue is still open (#1641) is no round and no
 # person: autopilot.py elsewhere-wait writes that wait on the board, and the
-# hourly sweep decides it again. That issue's state is read with a token of
+# hourly sweep decides it again. A product's pull request that misses only
+# a required check still queued or in progress at its head (#1623, G7's
+# `waits for a required check: `) is no round and no person either:
+# merge-method.py wait writes `check_wait` on the board, which names the
+# check, and the hourly sweep decides it again once that head's checks are
+# green, once per head. That issue's state is read with a token of
 # its own (issues and pull requests: read, across the organisation), minted
 # only when the Spec places such a criterion and given to elsewhere-read
 # alone. The repository's .github/autonomy.yml and a reproduction
@@ -823,6 +828,15 @@ jobs:
             case $why in
               "waits on another repository's issue: "*)
                 if WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" elsewhere-wait; then exit 0; fi ;;
+              # #1623: a product's pull request that misses only a required
+              # check still queued or in progress waits for it, on the board
+              # (merge-method.py wait): no merge, no person, no round, no
+              # `needs-human`; the hourly sweep decides it again once that
+              # head's checks are green. Ahead of evidence-stop, which would
+              # stop on a pending `Test first`.
+              "waits for a required check: "*)
+                WHY="$why" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" wait || true
+                exit 0 ;;
             esac
             # #1345 C3, C4: a finding a round can fix (a criterion the review
             # does not find met, a description that does not match, a test
