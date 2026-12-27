@@ -1781,6 +1781,14 @@ def self_test():
           [bool(elsewhere_wait({"elsewhere_wait": {"head": h, "urls": [u]}, "decision": d}, "h1"))
            for h, u, d in (("h1", url1641, "elsewhere"), ("h0", url1641, "elsewhere"), ("h1", "javascript:x", "elsewhere"), ("h1", url1641, "person"))],
           [True, False, False, False])
+    run = lambda name, app: {"__typename": "CheckRun", "name": name, "conclusion": "FAILURE", **({"checkSuite": {"app": {"slug": app}}} if app else {})}
+    check("#1745 uncounted_red: GitHub Actions' and code scanning's are counted, an App unnamed is Actions', another App or a status is not",
+          uncounted_red({"contexts": {"nodes": [run("a", "github-actions"), run("b", "github-advanced-security"), run("c", None), run("d", "sonar"),
+                                                {"context": "e", "state": "ERROR"}]}}), (["a", "b", "c"], ["d", "e"]))
+    check("#1745 scan_wait: the same alerts or alerts unread at its head; another head is none",
+          [scan_wait({"scan_same": {"head": "h1", "alerts": [{"rule": "py/x", "path": "a.py", "line": 3}]}}, "h1"),
+           scan_wait({"scan_unread": {"head": "h1", "check": "CodeQL"}}, "h1"), scan_wait({"scan_same": {"head": "h0", "alerts": []}}, "h1")],
+          [f"{SCAN_SAME}: py/x a.py:3", SCAN_UNREAD.format(check="CodeQL"), ""])
     print("all tests passed" if not fails else f"{len(fails)} failed")
     return 1 if fails else 0
 

@@ -13921,6 +13921,25 @@ Clamp the value in Sum::add.
           [evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", no_answer)[0][:40],
            evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", dict(no_answer, summary="a hole"))],
           ["a second review, by another model, has n", ["the second review blocks it"]])
+    ann = [{"title": "py/x", "path": "a.py", "start_line": 3, "message": "bad `sink`"}]
+    run1745 = lambda alerts, head="h1": [{"id": 1, "name": "CodeQL", "status": "completed", "conclusion": "failure", "app": SCAN_APP,
+                                          "head": head, "alerts": alerts}]
+    sig1745 = scan_sig(scan_alerts(ann))
+    check("#1745 code scanning: only its App; alerts on one line, backticks off; the line left out of the signature",
+          [code_scanning(SCAN_APP), code_scanning("github-actions"), code_scanning(""), scan_alerts(ann)[0]["message"], scan_alerts([]),
+           sig1745 == scan_sig(scan_alerts([dict(ann[0], start_line=9)]))],
+          [True, False, False, "bad 'sink'", None, True])
+    check("#1745 a red check of code scanning: a fix round with its alerts, nothing again at its head, the same after it waits, unread starts nothing",
+          [[s["step"] for s in head_check_steps([], run1745(scan_alerts(ann)), [])],
+           head_check_steps([], run1745(scan_alerts(ann)), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}}),
+           [s["step"] for s in head_check_steps([], run1745(scan_alerts(ann), "h2"), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}})],
+           [(s["step"], s.get("scan")) for s in head_check_steps([], run1745(None), [])]],
+          [["fix"], [], ["scan-same"], [("unreadable", True)]])
+    check("#1745 red_run_names: the red runs when they are all that is not green",
+          [red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}]}}),
+           red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"}]}}),
+           red_run_names({"contexts": {"nodes": [{"name": "b", "status": "COMPLETED", "conclusion": "SUCCESS"}]}})],
+          [["CodeQL"], None, None])
     if not failed:
         print("all tests passed")
     return failed
