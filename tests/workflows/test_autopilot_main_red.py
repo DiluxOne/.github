@@ -158,7 +158,9 @@ def test_main_red_links_the_issue_of_main_and_the_board_waits_on_it(ap, monkeypa
     assert len(comments) == 1
     body = comments[0][-1]
     assert body.startswith("body=" + ap.MAIN_RED_MARK.format(number=12)) and "https://github.com/o/r/issues/12" in body
-    assert board == {"main_red": "https://github.com/o/r/issues/12", "main_red_head": "h9"}
+    # #1461 C2: and the inherited checks by name.
+    assert board == {"main_red": "https://github.com/o/r/issues/12", "main_red_head": "h9",
+                     "main_red_checks": ["Pull request / test-first / Test first"]}
     waits = next(c[2] for c in calls if c[0] == "receipts")
     assert waits["url"] == "https://github.com/o/r/issues/12" and "who" not in waits
     # No label, and nobody is asked.

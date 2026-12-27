@@ -388,6 +388,19 @@ QUEUE_SELF = "the autopilot took it out of the merge queue to push a fix"
 # too waits on the issue of that failure (autopilot.py main-red, `main_red`
 # on its board), a role too: nobody is mentioned.
 MAIN_RED, MAIN_ISSUE = "the failure on main", "the issue of the failure on main"
+
+
+def main_red_checks(board):
+    """#1461 C2: the inherited checks a board names (`main_red_checks`,
+    autopilot.py main_red_names): strings alone, on one line, with no
+    backtick nor angle bracket, at most 10 of 120 characters. Pure."""
+    got = board.get("main_red_checks") if isinstance(board, dict) else None
+    out = []
+    for n in got if isinstance(got, list) else []:
+        n = re.sub(r"[`<>]", "", " ".join(n.split()))[:120].strip() if isinstance(n, str) else ""
+        if n and n not in out:
+            out.append(n)
+    return out[:10]
 # #1641: its decision found a criterion the sealed Spec places in another
 # repository whose issue is still open (the board's `elsewhere_wait`, written
 # by autopilot.py elsewhere-wait at the head decided): no fix round, that issue.
@@ -957,8 +970,10 @@ def waits_of(item, maintainers):
     url = item.get("url") or ""
     if what == QUEUE_BUG:
         url = str(board_of(item)[0].get("queue_bug") or url)
+    red_checks = []
     if what == MAIN_RED:
         url = str(board_of(item)[0].get("main_red") or url)
+        red_checks = main_red_checks(board_of(item)[0])
     wait = {}
     if what == ELSEWHERE and is_pr(item):
         # #1641: the first issue it waits on, and every one in what.
@@ -976,6 +991,11 @@ def waits_of(item, maintainers):
         if m and (m.group(1) or repo):
             url = f"https://github.com/{m.group(1) or repo}/issues/{m.group(2)}"
     out = {"role": role, "what": action(what), "url": url, "step": step_of(item, what)}
+    if red_checks:
+        # #1461 C2: the inherited checks by name, and the issue that fixes them.
+        out["what"] = (f"waits for main: {', '.join(f'`{n}`' for n in red_checks)} {'fails' if len(red_checks) == 1 else 'fail'} "
+                       f"there too; {url} fixes it, then {'the autopilot continues here' if board_of(item)[0].get('main_red_stop') is True else 'they run again here'} "
+                       "with no person's step")
     if wait:
         out["what"] = f"{', '.join(wait['urls'])}: {out['what']}"
     if what == CLOSED_HOLD:

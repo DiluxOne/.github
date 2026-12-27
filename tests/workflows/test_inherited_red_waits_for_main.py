@@ -84,3 +84,67 @@ def test_c1_nothing_is_compared_when_the_round_did_not_fail_its_check():
     # A tail with no error line: nothing to compare.
     assert f("o/r", 7, 9, True, "fail", "make: *** [x] Error 1\n", compare=compare, stop=stop) is False
     assert compared == []
+
+
+BOT = "dilux-bot[bot]"
+ISSUE = "https://github.com/o/r/issues/12"
+
+
+def test_c2_the_wait_names_the_inherited_checks_and_the_issue_and_says_it_waits_for_main():
+    ap = autopilot()
+    names = getattr(ap, "main_red_names", None)
+    waits = getattr(ap, "main_red_waits", None)
+    assert callable(names) and callable(waits), "the wait on main's failure does not name its checks (main_red_names, main_red_waits)"
+    jobs = [JOB, dict(JOB, id=22, name="lint `x` <!-- y -->", workflow_name=None)]
+    got = names(jobs)
+    assert got[0] == "CI / unit" and "<!--" not in got[1] and "`" not in got[1]
+    # At most 10, each one once.
+    assert len(names([dict(JOB, id=i, name=f"j{i}") for i in range(30)] + [JOB, JOB])) == 10
+    w = waits("main", ISSUE, ["CI / unit"])
+    assert w["url"] == ISSUE and w["step"] == f"main-red@{ISSUE}" and "who" not in w
+    assert w["what"].startswith("waits for main: `CI / unit` fails there too; ") and ISSUE in w["what"]
+
+
+def test_c2_the_stop_on_mains_failure_writes_the_checks_on_the_board(monkeypatch):
+    ap = autopilot()
+    boards, waited, posted = [], [], []
+
+    class Done:
+        def __init__(self, out):
+            self.returncode, self.stdout, self.stderr = 0, out, ""
+
+    def run(argv, env=None, **kw):
+        if argv[-1] == "find":
+            return Done("12\n")
+        waited.append(json.loads(env["WAITS_JSON"]))
+        return Done("")
+
+    monkeypatch.setattr(ap.subprocess, "run", run)
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", **k: boards.append(k))
+    monkeypatch.setattr(ap, "pr_json", lambda repo, pr, fields: {"headRefOid": "h"})
+    monkeypatch.setattr(ap, "_board_env", lambda repo, n, item: {})
+    monkeypatch.setattr(ap, "gh", lambda *a: posted.append(a) or "")
+    monkeypatch.setattr(ap, "refresh_board", lambda repo, n: None)
+    assert ap.stop_main_red("o/r", 7, 9, "why", LINE, [JOB], MAIN) == 0
+    assert boards and boards[0].get("main_red_checks") == ["CI / unit"] and boards[0].get("main_red") == ISSUE
+    assert waited and waited[0]["what"].startswith("waits for main: `CI / unit`") and ISSUE in waited[0]["what"]
+    # Nobody is asked: no `needs-human`, no mention.
+    assert not any("needs-human" in a for a in posted)
+
+
+def test_c2_the_board_names_the_checks_and_the_issue(monkeypatch):
+    w = waiting()
+    pr = {"__typename": "PullRequest", "number": 9, "url": "https://github.com/o/r/pull/9", "state": "OPEN", "isDraft": False,
+          "author": {"login": BOT}, "labels": {"nodes": [{"name": "autopilot"}]}, "closingIssuesReferences": {"nodes": []},
+          "commits": {"nodes": [{"commit": {"oid": "h", "statusCheckRollup": {"state": "FAILURE"}}}]}}
+    monkeypatch.setattr(w, "BOT_LOGINS", (BOT,))
+    monkeypatch.setattr(w, "bug_open", lambda url: True)
+    red = {"main_red": ISSUE, "main_red_head": "h", "main_red_checks": ["CI / unit", "Plugin checks / Plugin Check"]}
+    monkeypatch.setattr(w, "board_of", lambda item, read_all=None: (red, True))
+    got = w.waits_of(pr, ["boss"])
+    assert got["url"] == ISSUE and "who" not in got
+    assert got["what"].startswith("waits for main: `CI / unit`, `Plugin checks / Plugin Check` fail there too; ")
+    assert f"{ISSUE} fixes it" in got["what"]
+    # A board written before #1461 keeps today's words.
+    monkeypatch.setattr(w, "board_of", lambda item, read_all=None: ({"main_red": ISSUE, "main_red_head": "h"}, True))
+    assert w.waits_of(pr, ["boss"])["what"] == w.action(w.MAIN_RED)

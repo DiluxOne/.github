@@ -9927,6 +9927,41 @@ def main_red(failed, main_jobs):
     return found
 
 
+MAIN_RED_NAMES = 10
+
+
+def main_red_names(jobs):
+    """#1461 C2: the names of the inherited checks, as the board shows them:
+    `workflow / job` (the job alone when its workflow is unnamed), scrubbed,
+    on one line, with no backtick nor angle bracket (it is shown in a code
+    span), cut to 120 characters, each one once, at most MAIN_RED_NAMES.
+    Pure."""
+    out = []
+    for j in jobs or []:
+        name = " / ".join(str(p) for p in (j.get("workflow_name"), j.get("name")) if p)
+        name = re.sub(r"[`<>]", "", " ".join(scrub(name).split()))[:120].strip()
+        if name and name not in out:
+            out.append(name)
+    return out[:MAIN_RED_NAMES]
+
+
+def main_red_waits(default, url, names, stop=False):
+    """#1461 C2: the board's wait on main's failure: it names the inherited
+    checks and the issue that fixes them, and says it waits for main;
+    nobody is mentioned. `stop`, the agent's stop on a failed `make pre-pr`
+    step (stop_main_red), else failed checks (main-red). Pure."""
+    then = ("then the autopilot continues here" if stop else "then they run again here")
+    checks = ", ".join(f"`{n}`" for n in names or [])
+    if checks:
+        what = (f"waits for main: {checks} {'fails' if len(names) == 1 else 'fail'} there too; {url} fixes it, "
+                f"{then} with no person's step")
+    elif stop:
+        what = "the step of `make pre-pr` that fails on main too is fixed there, then the autopilot continues here"
+    else:
+        what = f"the checks that fail on {default} too are fixed there, then they run again here"
+    return {"role": "the failure on main", "what": what, "url": url, "step": f"main-red@{url}"}
+
+
 def main_red_comment(number, issue_url, jobs):
     """The pull request's comment when its checks fail at the head of the
     default branch too (#1068 C5): its mark, the issue it waits on and the
@@ -16774,9 +16809,8 @@ def stop_main_red(repo, number, pr, why, line, jobs, sha):
     # The board first: a comment that says nobody is asked is posted only
     # once the board says so.
     with contextlib.redirect_stdout(sys.stderr):
-        set_board(repo, pr, "pr", main_red=url, main_red_head=head, main_red_stop=True)
-    waits = {"role": "the failure on main", "what": "the step of `make pre-pr` that fails on main too is fixed there, then the autopilot continues here",
-             "url": url, "step": f"main-red@{url}"}
+        set_board(repo, pr, "pr", main_red=url, main_red_head=head, main_red_stop=True, main_red_checks=main_red_names(jobs) or None)
+    waits = main_red_waits("main", url, main_red_names(jobs), stop=True)
     r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),
                        capture_output=True, text=True)
     if r.returncode != 0:
@@ -19318,9 +19352,8 @@ def main(argv):
             # The board first: a comment that says no round runs is posted
             # only once the board says so.
             with contextlib.redirect_stdout(sys.stderr):
-                set_board(repo, pr, "pr", main_red=url, main_red_head=head)
-            waits = {"role": "the failure on main", "what": f"the checks that fail on {default} too are fixed there, then they run again here",
-                     "url": url, "step": f"main-red@{url}"}
+                set_board(repo, pr, "pr", main_red=url, main_red_head=head, main_red_checks=main_red_names(red) or None)
+            waits = main_red_waits(default, url, main_red_names(red))
             r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=dict(_board_env(repo, pr, "pr"), WAITS_JSON=json.dumps(waits)),
                                capture_output=True, text=True)
             if r.returncode != 0:
