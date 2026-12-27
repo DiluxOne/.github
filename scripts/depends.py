@@ -643,7 +643,9 @@ class Reader:
         out = []
         for e in got:
             if e.get("event") in ("blocked_by_added", "blocked_by_removed"):
-                other = e.get("blocking_issue") or e.get("blocked_by_issue") or e.get("issue") or {}
+                # GitHub's REST timeline names the other issue `blocked_by`
+                # (#1766); the other keys stay as fallbacks.
+                other = e.get("blocked_by") or e.get("blocking_issue") or e.get("blocked_by_issue") or e.get("issue") or {}
                 r = ref(repo_of(other, repo), other["number"]) if other.get("number") else ""
                 r = self.key({"ref": r, "id": other.get("id")}) if r else ""
                 out.append({"event": e["event"], "ref": r, "actor": (e.get("actor") or {}).get("login") or ""})
@@ -776,6 +778,15 @@ def self_test():
            guard(["o/r#1", "o/r#2"], ["o/r#2", "o/r#9"], [{"event": "blocked_by_removed", "ref": "o/r#1", "actor": "eve"},
                                                           {"event": "blocked_by_added", "ref": "o/r#9", "actor": "boss"}], lambda w: w == "boss"),
            {"seal": ["o/r#1", "o/r#2", "o/r#9"], "undo": [{"op": "add", "ref": "o/r#1", "actor": "eve"}]})
+    import tempfile
+    with tempfile.TemporaryDirectory() as tmp:
+        fx = os.path.join(tmp, "api.json")
+        with open(fx, "w", encoding="utf-8") as fh:
+            json.dump({"repos/o/r": {"private": False}, "repos/o/r/issues/5/timeline?per_page=100": [
+                {"event": "blocked_by_added", "actor": {"login": "boss"},
+                 "blocked_by": {"id": 42, "number": 42, "repository_url": "https://api.github.com/repos/o/r"}}]}, fh)
+        check_("#1766 timeline: the REST shape's `blocked_by` names the blocker",
+               Reader(h, fixture=fx).timeline(h, 5), [{"event": "blocked_by_added", "ref": "o/r#42", "actor": "boss"}])
     check_("private: unnamed on a public issue", (label("o/p#1", True, True), label("o/p#1", False, True), ask_key("o/p#1", True, True).startswith("private:")),
            (PRIVATE, "o/p#1", True))
     check_("wait words: a #1347 board's number and a ref", (wait_words([7], h)[0], wait_words(["#7"], h)[0], "https://github.com/o/r/issues/7" in wait_words(["o/r#7"], h)[1]),
