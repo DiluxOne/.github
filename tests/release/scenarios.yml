@@ -581,6 +581,10 @@ scenarios:
     steps: [{until: {labels: [awaiting-acceptance]}}, {label: accepted}, {until: {comments: ["<!-- dx-prd-seal -->"]}},
             {until: {pull: {closes: true}}}, {push: conflict}]
     expect: {pull: {closes: true}, absent: [needs-human]}
+  # #1799: its issue is accepted by a person, so its draft, ready once its
+  # criteria are ticked, may merge on its own before this row is read: the
+  # row still reads it (the pull request it saw, by its number, once the
+  # issue lists it no more).
   - id: ready-behind-main
     covers: [next_step:merge-main:clean, sweep_step:update]
     minutes: 15
