@@ -281,3 +281,24 @@ def test_c4_the_board_says_which_red_checks_are_not_required(monkeypatch):
     assert note(item) == "not required, red: `Plugin Check`"
     monkeypatch.setattr(w, "board_of", lambda item, read_all=None: ({"optional_red": ["Plugin Check"], "optional_red_head": "old"}, True))
     assert note(item) == ""
+
+
+def test_c5_a_failure_main_passes_is_the_pull_requests_and_handled_as_today():
+    ap = autopilot()
+    f = end_inherited(ap)
+    for verdict in ("green", "unknown"):
+        compared, stopped, compare, stop = stand_ins(verdict)
+        assert f("o/r", 7, 9, True, "fail", LINE, compare=compare, stop=stop) is False
+        assert compared == [LINE] and stopped == []
+    # A comparison that cannot be read is today's path too, never a stop on main.
+    def broken(repo, line, key=None):
+        raise RuntimeError("HTTP 502")
+    assert f("o/r", 7, 9, True, "fail", LINE, compare=broken, stop=stand_ins("red")[3]) is False
+    # Today's path: the held-back fix round, its `make pre-pr` comment, and
+    # `needs-human` only on an engine failure or the same failure twice.
+    src = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
+    held = src[src.index("        if held_back and not inherited:"):]
+    held = held[:held.index("        done_keys = ")]
+    assert "prepr_comment(prepr_verdict" in held and "if engine or repeated:" in held
+    # And main_red with a check main passes leaves it the pull request's.
+    assert ap.main_red([JOB], [dict(JOB, id=40, conclusion="success")]) == []
