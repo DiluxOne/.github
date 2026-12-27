@@ -1820,6 +1820,10 @@ def self_test():
     check("#1745 uncounted_red: GitHub Actions' and code scanning's are counted, an App unnamed is Actions', another App or a status is not",
           uncounted_red({"contexts": {"nodes": [run("a", "github-actions"), run("b", "github-advanced-security"), run("c", None), run("d", "sonar"),
                                                 {"context": "e", "state": "ERROR"}]}}), (["a", "b", "c"], ["d", "e"]))
+    check("#1461 main_red_checks: the board's inherited checks, plain, each once, at most 10",
+          [main_red_checks({"main_red_checks": ["CI / unit", "a`b", "CI / unit", 3]}), main_red_checks({"main_red_checks": "x"}),
+           len(main_red_checks({"main_red_checks": [f"c{i}" for i in range(20)]}))],
+          [["CI / unit", "ab"], [], 10])
     check("#1745 scan_wait: the same alerts or alerts unread at its head; another head is none",
           [scan_wait({"scan_same": {"head": "h1", "alerts": [{"rule": "py/x", "path": "a.py", "line": 3}]}}, "h1"),
            scan_wait({"scan_unread": {"head": "h1", "check": "CodeQL"}}, "h1"), scan_wait({"scan_same": {"head": "h0", "alerts": []}}, "h1")],

@@ -243,7 +243,15 @@ name: Autopilot
 #                   pull request waits on the one `ci:weekly` issue of that
 #                   failure (opened when there is none), marked on it, and
 #                   the default branch is merged into it when that issue
-#                   closes, so its checks run on the fix.
+#                   closes, so its checks run on the fix, or once those
+#                   checks are green on the default branch (#1461 C3, the
+#                   sweep's `autopilot.py main-red-green`). Its board names
+#                   the inherited checks and that issue (#1461 C2); a run
+#                   at main's head that has not finished gives way to that
+#                   workflow's last completed run on the default branch
+#                   (#1461 C6). A `make pre-pr` that failed after the
+#                   agent's step at a step main fails too waits the same
+#                   way at the end of the round (#1461 C1, end_inherited).
 #                   A run a newer one superseded (the pull request's head
 #                   moved past what it checked, or its review was cancelled
 #                   by a newer run, #820, `autopilot.py superseded`) runs no

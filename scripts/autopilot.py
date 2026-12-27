@@ -14427,6 +14427,38 @@ Clamp the value in Sum::add.
            [s["step"] for s in head_check_steps([], run1745(scan_alerts(ann), "h2"), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}})],
            [(s["step"], s.get("scan")) for s in head_check_steps([], run1745(None), [])]],
           [["fix"], [], ["scan-same"], [("unreadable", True)]])
+    j1461 = {"id": 2, "workflow_name": "CI", "name": "unit", "status": "completed", "conclusion": "failure"}
+    check("#1461 main_red_names, main_red_waits: the inherited checks by name, and the wait for main names them and the issue",
+          [main_red_names([j1461, dict(j1461, name="a`b<c>")]),
+           main_red_waits("main", "https://github.com/o/r/issues/5", ["CI / unit"])["what"].split(";")[0]],
+          [["CI / unit", "CI / abc"], "waits for main: `CI / unit` fails there too"])
+    check("#1461 main_red_green: green on main merges main in once per main; red, unfinished or tried waits",
+          [main_red_green(["CI / unit"], [j1461, dict(j1461, id=3, conclusion="success")], None, "b" * 40)[0],
+           main_red_green(["CI / unit"], [j1461], None, "b" * 40)[0],
+           main_red_green(["CI / unit"], [dict(j1461, id=3, conclusion="success")], "b" * 40, "b" * 40)[0]],
+          ["update", "", ""])
+    check("#1461 optional_red: a red check the base branch does not require, its latest attempt",
+          optional_red(["Gate"], [{"id": 1, "name": "Gate", "status": "completed", "conclusion": "failure"},
+                                  {"id": 2, "name": "X", "status": "completed", "conclusion": "failure"},
+                                  {"id": 3, "name": "Y", "status": "completed", "conclusion": "failure"},
+                                  {"id": 4, "name": "Y", "status": "completed", "conclusion": "success"}]), ["X"])
+    check("#1461 main_jobs_with_fallback, main_runs_with_fallback: main's last completed run stands in for an unfinished one",
+          [main_red([j1461], main_jobs_with_fallback([dict(j1461, id=9, status="in_progress", conclusion=None)], [j1461])) == [j1461],
+           [r["id"] for r in main_runs_with_fallback(
+               [{"id": 9, "name": "CI", "status": "in_progress"}],
+               [{"id": 1, "name": "CI", "status": "completed", "event": "push", "head_repository": {"full_name": "o/r"}, "repository": {"full_name": "o/r"}}])],
+           [r["id"] for r in main_runs_with_fallback(
+               [{"id": 9, "name": "CI", "status": "in_progress"}],
+               [{"id": 1, "name": "CI", "status": "completed", "event": "pull_request", "head_repository": {"full_name": "o/r"}, "repository": {"full_name": "o/r"}}])]],
+          [True, [1], [9]])
+    check("#1461 end_inherited: only a failed `make pre-pr` with an error line is compared; red waits for main",
+          [end_inherited("o/r", 7, 9, True, "fail", "##[error]tests/x.py FAILED", compare=lambda r, l, key=None: ("red", [j1461], "b" * 40),
+                         stop=lambda *a: 0),
+           end_inherited("o/r", 7, 9, True, "fail", "##[error]tests/x.py FAILED", compare=lambda r, l, key=None: ("green", [], "b" * 40),
+                         stop=lambda *a: 0),
+           end_inherited("o/r", 7, 9, True, ENGINE, "##[error]tests/x.py FAILED", compare=lambda r, l, key=None: ("red", [j1461], "b" * 40),
+                         stop=lambda *a: 0)],
+          [True, False, False])
     check("#1745 red_run_names: the red runs when they are all that is not green",
           [red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}]}}),
            red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"}]}}),
