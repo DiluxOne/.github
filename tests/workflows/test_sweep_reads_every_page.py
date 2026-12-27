@@ -190,6 +190,9 @@ def decision_sweep(monkeypatch, rest):
                 cursor = next((a.removeprefix("after=") for a in args if a.startswith("after=")), None)
                 return json.dumps(rest(cursor))
             return json.dumps(graphql_pages([red_rollup_node(5)]))
+        if "/check-runs" in args[1]:
+            # #1745: the apps of its red checks (none of code scanning).
+            return json.dumps([{"total_count": 0, "check_runs": []}])
         raise AssertionError(args)
 
     monkeypatch.setattr(ap, "gh", gh)

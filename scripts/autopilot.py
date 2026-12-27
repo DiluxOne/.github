@@ -3255,6 +3255,40 @@ def decision_redo(repo, pr, head, latest_ref=None, whole=False, done=None, ran=N
     return status, detail
 
 
+def red_run_names(rollup):
+    """#1745: the names of the head's check runs that ended red, when they
+    are all that is not green (every status green, every run completed,
+    every check read); None otherwise. Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict) or (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return None
+    names = []
+    for c in contexts.get("nodes") or []:
+        if not isinstance(c, dict):
+            return None
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            if str(c.get("state") or "").upper() != "SUCCESS":
+                return None
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            return None
+        elif str(c.get("conclusion") or "").upper() not in GREEN_RUN:
+            names.append(str(c.get("name") or ""))
+    return names or None
+
+
+def scan_only_red(repo, head, names, read=None):
+    """#1745: whether every check of NAMES (the red ones at HEAD) is code
+    scanning's (code_scanning: its newest check run of that name is of
+    SCAN_APP), from one read of the head's check runs. Raises when they
+    cannot be read."""
+    latest = {}
+    for c in all_pages(read or gh, f"repos/{repo}/commits/{head}/check-runs?filter=latest&per_page=100", "check_runs"):
+        name = str((c or {}).get("name") or "")
+        if name and (name not in latest or int(c.get("id") or 0) > int(latest[name].get("id") or 0)):
+            latest[name] = c
+    return bool(names) and all(n in latest and code_scanning((latest[n].get("app") or {}).get("slug")) for n in names)
+
+
 def sweep_decision_rerun(repo, latest_ref):
     """`sweep decision-rerun` (#1274): for each open, non-draft pull
     request of REPO, decision_rerun on its board; for `rerun`, the decision
@@ -3288,6 +3322,24 @@ def sweep_decision_rerun(repo, latest_ref):
         if not checks_done_green(rollup, but_decision=True):
             # Named, never passed over in silence (#1282).
             print(f"#{n}: nothing: checks not green: {', '.join(not_green(rollup)) or 'its checks could not be read'}")
+            # #1745 C3: only checks of code scanning red: the review asked
+            # for at its head still runs, once per ask; no decision does.
+            reds = red_run_names(rollup)
+            try:
+                only_scan = bool(reds) and scan_only_red(repo, head, reds, gh)
+            except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                print(f"::warning::#{n}: the apps of its red checks could not be read ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+                continue
+            if not only_scan:
+                continue
+            try:
+                st, intact = board_state(repo, n, "pr")
+                if intact and rereview_run(repo, node, st, latest_ref):
+                    print(f"#{n}: only code scanning is red: the review asked for at its head runs.")
+            except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+                print(f"::warning::#{n}: the review asked for at its head could not be run ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
             continue
         try:
             st, intact = board_state(repo, n, "pr")
@@ -5573,6 +5625,11 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
         if pr.get("isInMergeQueue"):
             return "", "a check is red at its head, and the merge queue retries it on its own"
         return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
+    # #1745 C2: the same alerts of code scanning after its round: no
+    # second round; its board names them, and it waits on a maintainer.
+    same = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "scan-same"]
+    if same:
+        return "", "; ".join(str(s.get("why") or s.get("check")) for s in same)
     return "", ""
 
 
@@ -9502,6 +9559,48 @@ GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
 CANCELLED_CONCLUSIONS = ("cancelled", "timed_out")
 FAILED_CONCLUSIONS = ("failure", "startup_failure")
 ACTIONS_APP = "github-actions"
+# #1745: the App that publishes a check of code scanning (`CodeQL`): its
+# red check is counted from its alerts (the check run's annotations), never
+# re-run (an analysis gives the same answer at the same head).
+SCAN_APP = "github-advanced-security"
+SCAN_ALERTS_MAX = 50
+
+
+def code_scanning(app):
+    """Whether APP, a check run's App slug, is code scanning's (#1745):
+    exactly SCAN_APP, never a check of another App that bears its name. Pure."""
+    return str(app or "") == SCAN_APP
+
+
+def scan_alerts(annotations):
+    """The alerts of a red check of code scanning (#1745), from its check
+    run's annotations: {rule, path, line, message} each, on one line and cut
+    short (one_line: untrusted text of the change), at most SCAN_ALERTS_MAX;
+    None when there is none (nothing a round could fix from). Pure."""
+    out = []
+    for a in annotations or []:
+        if not isinstance(a, dict):
+            continue
+        line = a.get("start_line")
+        out.append({"rule": one_line(a.get("title") or "?", 120), "path": one_line(a.get("path") or "?", 200),
+                    "line": line if isinstance(line, int) else None, "message": one_line(a.get("message") or "", 300)})
+        if len(out) >= SCAN_ALERTS_MAX:
+            break
+    return out or None
+
+
+def scan_sig(alerts):
+    """The signature of a check's alerts (#1745): SHA-256 of their sorted
+    `rule|path|message`, the line left out, so an alert an unrelated edit
+    moved is still the same one. Pure."""
+    keys = sorted(f"{a.get('rule')}|{a.get('path')}|{a.get('message')}" for a in alerts or [] if isinstance(a, dict))
+    return hashlib.sha256("\n".join(keys).encode()).hexdigest()
+
+
+def scan_line(a):
+    """One alert on one line: `rule path:line message`. Pure."""
+    where = f"{a.get('path')}:{a.get('line')}" if a.get("line") is not None else str(a.get("path"))
+    return f"{a.get('rule')} {where} {a.get('message')}".strip()
 
 
 def verdict_identity(conf=None):
@@ -9526,7 +9625,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy, notes=None):
+def head_check_steps(required, runs, busy, notes=None, board=None):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -9556,7 +9655,10 @@ def head_check_steps(required, runs, busy, notes=None):
     left out, red or absent (#1651): no re-run and no round of the pull
     request brings it, and the branch may require it. `notes`:
     read_head_checks' lines on a read it could not finish (#1440), which
-    the `unreadable` why carries. Pure but for org.yml."""
+    the `unreadable` why carries. A red check of code scanning (#1745,
+    code_scanning: its App is SCAN_APP) is never re-run: it gives one step
+    marked `scan` (scan_check_step), read against BOARD, the pull request's
+    (`scan_fix`; None when unread). Pure but for org.yml."""
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
@@ -9572,6 +9674,11 @@ def head_check_steps(required, runs, busy, notes=None):
         by.setdefault(str(r["name"]), []).append(r)
     steps = []
     for name, tries in by.items():
+        if all(code_scanning(t.get("app")) for t in tries):
+            step = scan_check_step(name, tries, board)
+            if step:
+                steps.append(step)
+            continue
         if any(str(t.get("app") or "") != ACTIONS_APP for t in tries):
             if name in required:
                 return [{"step": "unreadable", "check": name,
@@ -9663,6 +9770,36 @@ def head_check_steps(required, runs, busy, notes=None):
         if s["step"] == "rerun" and s.get("target") == "job" and s.get("run_id") in left:
             s["alone"] = True
     return steps
+
+
+def scan_check_step(name, tries, board=None):
+    """The step of a check of code scanning (#1745), from its newest attempt
+    at the head (TRIES: dicts with id, status, conclusion, url, head and
+    `alerts`, scan_alerts' list or None when unread); None when it is not
+    red, or when its round was already asked for at this head (BOARD's
+    `scan_fix` {sig, head}: the round is never started twice). `unreadable`
+    when its alerts could not be read; `scan-same` when its round ran and
+    the same alerts (scan_sig) are still there at a new head; else `fix`,
+    with `alerts`, `sig` and as `output` one line per alert. Pure."""
+    last = max(tries, key=lambda t: int(t.get("id") or 0))
+    concl = str(last.get("conclusion") or "")
+    if str(last.get("status") or "") != "completed" or concl in GREEN_CONCLUSIONS:
+        return None
+    base = {"check": name, "url": last.get("url") or "", "conclusion": concl, "attempts": len(tries), "scan": True}
+    alerts = last.get("alerts")
+    if not isinstance(alerts, list) or not alerts:
+        return dict(base, step="unreadable", why=f"`{name}`'s alerts could not be read: nothing starts for it")
+    sig, head = scan_sig(alerts), str(last.get("head") or "")
+    done = board.get("scan_fix") if isinstance(board, dict) else None
+    if isinstance(done, dict) and done.get("sig") == sig:
+        if head and done.get("head") == head:
+            return None
+        listed = "; ".join(scan_line(a) for a in alerts[:5]) + ("; …" if len(alerts) > 5 else "")
+        return dict(base, step="scan-same", alerts=alerts, sig=sig,
+                    why=f"the same alerts of `{name}` after its round: {listed}; it waits on a maintainer")
+    return dict(base, step="fix", alerts=alerts, sig=sig, limit=None, minutes=None,
+                output="\n".join(([str(last["summary"])] if last.get("summary") else []) + [scan_line(a) for a in alerts]),
+                why=f"`{name}` (code scanning) found {len(alerts)} alert{'s' if len(alerts) != 1 else ''} at the head: a fix round with each alert")
 
 
 EXIT_LINE = re.compile(r"^##\[error\]Process completed with exit code \d+\.?[ \t]*$", re.M)
@@ -13784,6 +13921,25 @@ Clamp the value in Sum::add.
           [evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", no_answer)[0][:40],
            evidence_missing(critical, "", set(), set(), {}, [], {}, "", "h", dict(no_answer, summary="a hole"))],
           ["a second review, by another model, has n", ["the second review blocks it"]])
+    ann = [{"title": "py/x", "path": "a.py", "start_line": 3, "message": "bad `sink`"}]
+    run1745 = lambda alerts, head="h1": [{"id": 1, "name": "CodeQL", "status": "completed", "conclusion": "failure", "app": SCAN_APP,
+                                          "head": head, "alerts": alerts}]
+    sig1745 = scan_sig(scan_alerts(ann))
+    check("#1745 code scanning: only its App; alerts on one line, backticks off; the line left out of the signature",
+          [code_scanning(SCAN_APP), code_scanning("github-actions"), code_scanning(""), scan_alerts(ann)[0]["message"], scan_alerts([]),
+           sig1745 == scan_sig(scan_alerts([dict(ann[0], start_line=9)]))],
+          [True, False, False, "bad 'sink'", None, True])
+    check("#1745 a red check of code scanning: a fix round with its alerts, nothing again at its head, the same after it waits, unread starts nothing",
+          [[s["step"] for s in head_check_steps([], run1745(scan_alerts(ann)), [])],
+           head_check_steps([], run1745(scan_alerts(ann)), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}}),
+           [s["step"] for s in head_check_steps([], run1745(scan_alerts(ann), "h2"), [], board={"scan_fix": {"sig": sig1745, "head": "h1"}})],
+           [(s["step"], s.get("scan")) for s in head_check_steps([], run1745(None), [])]],
+          [["fix"], [], ["scan-same"], [("unreadable", True)]])
+    check("#1745 red_run_names: the red runs when they are all that is not green",
+          [red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}]}}),
+           red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"}]}}),
+           red_run_names({"contexts": {"nodes": [{"name": "b", "status": "COMPLETED", "conclusion": "SUCCESS"}]}})],
+          [["CodeQL"], None, None])
     if not failed:
         print("all tests passed")
     return failed
@@ -16809,7 +16965,10 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
             m = re.search(r"/actions/runs/(\d+)", str(c.get("details_url") or ""))
             runs.append({"id": c.get("id"), "name": c.get("name"), "status": c.get("status"), "conclusion": c.get("conclusion"),
                          "app": ((c.get("app") or {}).get("slug") or ""), "run_id": int(m.group(1)) if m else None,
-                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at")})
+                         "url": c.get("html_url") or "", "started_at": c.get("started_at"), "completed_at": c.get("completed_at"),
+                         "head": c.get("head_sha") or sha,
+                         **({"summary": one_line(" ".join(str((c.get("output") or {}).get(k) or "") for k in ("title", "summary")), 300)}
+                            if code_scanning((c.get("app") or {}).get("slug")) else {})})
     except Incomplete as err:
         # #1440 C3: said, never judged on part of them.
         runs = None
@@ -16861,6 +17020,20 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
                     r["limit"] = job_limit(text, r["name"])
                 except RuntimeError:
                     r["limit"] = None
+        # #1745: a red check of code scanning, its alerts from its own
+        # annotations (every page), with the `checks: read` it already has.
+        scans = {}
+        for r in runs:
+            if code_scanning(r.get("app")) and (r["name"] not in scans or int(r.get("id") or 0) > int(scans[r["name"]].get("id") or 0)):
+                scans[r["name"]] = r
+        for r in scans.values():
+            if r.get("status") != "completed" or r.get("conclusion") in GREEN_CONCLUSIONS:
+                continue
+            try:
+                r["alerts"] = scan_alerts(all_pages(read, f"repos/{repo}/check-runs/{r['id']}/annotations?per_page=100"))
+            except (Incomplete, RuntimeError, ValueError, TypeError, AttributeError) as err:
+                r["alerts"] = None
+                print(f"`{one_line(r.get('name'), 120)}`'s alerts could not be read ({str(err)[:200]})")
     return required, runs, busy
 
 
@@ -17084,6 +17257,18 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             print(f"::warning::{repo}#{issue}: its red checks could not be written on its board ({str(err)[:200]}).")
             failed.append("red_checks")
+        else:
+            # #1745: the alerts a round of code scanning was asked for, by
+            # their signature at this head: the round is asked once, and the
+            # same alerts at a later head wait on a person (scan-same).
+            scan = next((s for s in steps if isinstance(s, dict) and s.get("step") == "fix" and s.get("scan")), None)
+            if scan and pr:
+                try:
+                    board(repo, pr, "pr", scan_fix={"sig": scan.get("sig"), "head": head}, scan_same=None, scan_unread=None)
+                except RuntimeError as err:
+                    print(f"::warning::{repo}#{pr}: the alerts of `{scan.get('check')}` could not be marked on its board ({str(err)[:200]}).")
+                    failed.append("scan_fix")
+    failed += _scan_board_apply(repo, pr, head, steps, board)
     second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
               if isinstance(s, dict) and s.get("step") == "passed-second"]
     if second and pr:
@@ -17097,6 +17282,35 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
+
+
+def _scan_board_apply(repo, pr, head, steps, board):
+    """#1745: what the pull request's board says of a check of code
+    scanning at HEAD: `scan_same` {head, check, alerts} for the same alerts
+    after its round, `scan_unread` {head, check, why} for alerts that could
+    not be read, each taking the other off (a round asked for takes both
+    off). Written only when a step says so. Returns the marks that could
+    not be written."""
+    if not pr:
+        return []
+    marks = {}
+    same = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "scan-same"), None)
+    if same:
+        marks["scan_unread"] = None
+        marks["scan_same"] = {"head": head, "check": one_line(same.get("check"), 120),
+                              "alerts": [{k: a.get(k) for k in ("rule", "path", "line")} for a in (same.get("alerts") or [])[:SCAN_ALERTS_MAX]]}
+    unread = next((s for s in steps or [] if isinstance(s, dict) and s.get("step") == "unreadable" and s.get("scan")), None)
+    if unread:
+        marks.setdefault("scan_same", None)
+        marks["scan_unread"] = {"head": head, "check": one_line(unread.get("check"), 120), "why": one_line(unread.get("why"), 300)}
+    if not marks:
+        return []
+    try:
+        board(repo, pr, "pr", **marks)
+    except RuntimeError as err:
+        print(f"::warning::{repo}#{pr}: its board could not say what its code scanning waits on ({str(err)[:200]}).")
+        return list(marks)
+    return []
 
 
 def _too_old_apply(repo, pr, head, old, state, call, board, renew):
@@ -19246,7 +19460,16 @@ def main(argv):
         notes = []
         with contextlib.redirect_stdout(sys.stderr):
             required, runs, busy = read_head_checks(repo, sha, os.environ.get("BASE") or "main", notes=notes)
-        steps = head_check_steps(required, runs, busy, notes)
+            # #1745: the pull request's board, for a round of code scanning
+            # already asked for (`scan_fix`); unread or edited, none.
+            pr_board = None
+            if pr and any(code_scanning((r or {}).get("app")) for r in runs or []):
+                try:
+                    pr_board, intact = board_state(repo, pr, "pr")
+                    pr_board = pr_board if intact else None
+                except RuntimeError as err:
+                    print(f"{repo}#{pr}: its board could not be read ({str(err)[:200]})")
+        steps = head_check_steps(required, runs, busy, notes, board=pr_board)
         for s in steps:
             print(f"{repo}#{pr}: {s.get('step')}: {s.get('why')}", file=sys.stderr)
         print(json.dumps(steps))
