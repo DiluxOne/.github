@@ -1012,7 +1012,8 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        for note in (verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item)):
+        for note in (verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item),
+                     optional_red_note(item)):
             if note:
                 out["what"] += f"; {note}"
     if logins:
@@ -1032,6 +1033,20 @@ def verdict_refused_note(item):
     if not head or board.get("verdict_refused_head") != head or not why:
         return ""
     return f"`Merge verdict` refused it at this head: {why}"
+
+
+def optional_red_note(item):
+    """#1461 C4: the red checks at its head that the base branch does not
+    require (`optional_red` on the pull request's board, at
+    `optional_red_head`, written by autopilot.py's finish ready): they hold
+    nothing, and are named; "" when none, or at another head. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    names = main_red_checks({"main_red_checks": board.get("optional_red")})
+    if not head or board.get("optional_red_head") != head or not names:
+        return ""
+    return "not required, red: " + ", ".join(f"`{n}`" for n in names)
 
 
 def passed_second_note(item):

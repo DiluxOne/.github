@@ -224,3 +224,60 @@ def test_c3_the_sweep_asks_for_it():
     run = step("autopilot-sweep.yml", "Bring each one in step")["run"]
     m = re.search(r"\.main_red_stop != true.*\n(?:.*\n){0,6}?.*autopilot\.py main-red-green", run)
     assert m and "main_red" in m.group(0), "the sweep does not call main-red-green for a pull request waiting on main"
+
+
+def run_(i, name, conclusion, status="completed"):
+    return {"id": i, "name": name, "status": status, "conclusion": conclusion, "app": "github-actions"}
+
+
+def test_c4_a_red_check_the_ruleset_does_not_require_is_named_not_held():
+    ap = autopilot()
+    f = getattr(ap, "optional_red", None)
+    note = getattr(ap, "note_optional_red", None)
+    assert callable(f) and callable(note), "finish ready does not name a red check the ruleset does not require (optional_red)"
+    runs = [run_(1, "Gate", "success"), run_(2, "Plugin Check", "failure"), run_(3, "Lint `x`", "timed_out"),
+            run_(4, "Flaky", "failure"), run_(5, "Flaky", "success"), run_(6, "Slow", None, "in_progress")]
+    assert f(["Gate"], runs) == ["Plugin Check", "Lint x"]
+    # A red required check is not optional: today's handling.
+    assert f(["Gate", "Plugin Check"], runs) == ["Lint x"]
+    assert f(["Gate"], [run_(1, "Gate", "failure")]) == []
+    # Unread: nothing is named.
+    assert f(None, runs) == [] and f(["Gate"], None) == []
+
+
+def test_c4_finish_ready_writes_it_on_the_board(monkeypatch):
+    ap = autopilot()
+    note = getattr(ap, "note_optional_red", None)
+    assert callable(note), "finish ready does not write the red checks that are not required on the board (note_optional_red)"
+    written = []
+    monkeypatch.setattr(ap, "set_board", lambda repo, n, item="issue", **k: written.append((n, item, k)))
+
+    def read(*args):
+        if "rules/branches/main" in args[1]:
+            return json.dumps([[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Gate"}]}}]])
+        if args[1] == "repos/o/r/branches/main":
+            return json.dumps({"protection": {}})
+        if "check-runs" in args[1]:
+            return json.dumps({"total_count": 2, "check_runs": [
+                {"id": 1, "name": "Gate", "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"}},
+                {"id": 2, "name": "Plugin Check", "status": "completed", "conclusion": "failure", "app": {"slug": "github-actions"}}]})
+        raise AssertionError(args)
+
+    assert note("o/r", 9, "h9", "main", read=read) == ["Plugin Check"]
+    assert written == [(9, "pr", {"optional_red": ["Plugin Check"], "optional_red_head": "h9"})]
+    # mark_ready names them once ready; it never refuses for them.
+    src = (ROOT / "scripts/autopilot.py").read_text(encoding="utf-8")
+    body = src[src.index("def mark_ready("):src.index("OUTBOX_FILE = ")]
+    assert "note_optional_red(repo, pr" in body
+    assert body.index('gh("pr", "ready", str(pr), "--repo", repo)') < body.index("note_optional_red(repo, pr")
+
+
+def test_c4_the_board_says_which_red_checks_are_not_required(monkeypatch):
+    w = waiting()
+    note = getattr(w, "optional_red_note", None)
+    assert callable(note), "the board does not name a red check that is not required (optional_red_note)"
+    item = {"commits": {"nodes": [{"commit": {"oid": "h9"}}]}}
+    monkeypatch.setattr(w, "board_of", lambda item, read_all=None: ({"optional_red": ["Plugin Check"], "optional_red_head": "h9"}, True))
+    assert note(item) == "not required, red: `Plugin Check`"
+    monkeypatch.setattr(w, "board_of", lambda item, read_all=None: ({"optional_red": ["Plugin Check"], "optional_red_head": "old"}, True))
+    assert note(item) == ""

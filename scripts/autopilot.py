@@ -16704,6 +16704,17 @@ def mark_ready(repo, pr, number, text, agent=True):
         gh("pr", "ready", str(pr), "--repo", repo, "--undo")
         return f"Not ready: the push that starts the review failed ({str(exc)[:200]}); #{pr} is a draft again. Run finish ready again."
     print(f"#{pr} is ready for review.")
+    # #1461 C4: a red check the base branch does not require never holds
+    # it; it is named on the board.
+    try:
+        info = pr_json(repo, pr, "headRefOid,baseRefName")
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::#{pr}: its head could not be read for its red checks that are not required ({str(err)[:200]})")
+        info = {}
+    if info.get("headRefOid") and info.get("baseRefName"):
+        named = note_optional_red(repo, pr, info["headRefOid"], info["baseRefName"])
+        if named:
+            print(f"Not required, red at its head (named on its board): {', '.join(named)}.")
     refresh_board(repo, number)
     return ""
 
@@ -17565,14 +17576,11 @@ def _unread(notes, line):
         notes.append(line)
 
 
-def read_head_checks(repo, sha, base, read=None, notes=None):
-    """The three reads head_check_steps needs (#1392), with `read` (gh's
-    stand-in): the base branch's required checks (its rulesets and classic
-    protection; none is an empty list), the head's check runs with every
-    attempt, and the head's workflow runs, every page (#1440). Logs and time
-    limits only for a check that is red. Each read that fails gives None for
-    its part; one that could not read every page is also said, on one line
-    and in NOTES (a list) when given."""
+def required_checks_read(repo, base, read=None):
+    """The base branch's required checks (#1392, #1461 C4): its rulesets'
+    `required_status_checks` and classic protection's contexts (as the
+    branch's own read gives them, with no administration permission),
+    sorted; none is an empty list, None when they could not be read."""
     read = read or gh
     required = set()
     try:
@@ -17582,14 +17590,65 @@ def read_head_checks(repo, sha, base, read=None, notes=None):
                 if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
                     for c in (rule.get("parameters") or {}).get("required_status_checks") or []:
                         required.add(str(c.get("context") or ""))
-        # Classic protection's, as the branch's own read gives it (no
-        # administration permission needed).
         branch = json.loads(read("api", f"repos/{repo}/branches/{base}") or "{}")
         prot = ((branch.get("protection") or {}).get("required_status_checks") or {}) if isinstance(branch, dict) else {}
         required.update(str(c) for c in prot.get("contexts") or [])
-        required = sorted(r for r in required if r)
+        return sorted(r for r in required if r)
     except (RuntimeError, ValueError, TypeError, AttributeError):
-        required = None
+        return None
+
+
+def optional_red(required, runs):
+    """#1461 C4: the red checks at a head that the base branch does not
+    require: each check run's latest attempt (by id) completed in failure
+    or a time-out, its name not in `required`; made plain for the board as
+    main_red_names makes them, at most MAIN_RED_NAMES. Never holds `finish
+    ready` (G7 and the merge still require every required check green).
+    [] when either is unread. Pure."""
+    if required is None or runs is None:
+        return []
+    latest = {}
+    for r in runs:
+        name = str(r.get("name") or "")
+        if name and int(r.get("id") or 0) >= int((latest.get(name) or {}).get("id") or 0):
+            latest[name] = r
+    out = []
+    for name, r in latest.items():
+        if name in required or r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
+            continue
+        got = main_red_names([{"name": name}])
+        if got and got[0] not in out:
+            out.append(got[0])
+    return out[:MAIN_RED_NAMES]
+
+
+def note_optional_red(repo, pr, head, base, read=None):
+    """#1461 C4: the red checks at HEAD the base branch does not require,
+    written on the pull request's board (`optional_red` at
+    `optional_red_head`, waiting.py's "not required, red" line), cleared
+    when none. Returns them; never raises (said as a warning)."""
+    read = read or gh
+    try:
+        runs = all_pages(read, f"repos/{repo}/commits/{head}/check-runs?filter=latest&per_page=100", "check_runs")
+        names = optional_red(required_checks_read(repo, base, read), runs)
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, pr, "pr", optional_red=names or None, optional_red_head=head if names else None)
+        return names
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::#{pr}: the red checks that are not required could not be read or written ({str(err)[:200]})")
+        return []
+
+
+def read_head_checks(repo, sha, base, read=None, notes=None):
+    """The three reads head_check_steps needs (#1392), with `read` (gh's
+    stand-in): the base branch's required checks (its rulesets and classic
+    protection; none is an empty list), the head's check runs with every
+    attempt, and the head's workflow runs, every page (#1440). Logs and time
+    limits only for a check that is red. Each read that fails gives None for
+    its part; one that could not read every page is also said, on one line
+    and in NOTES (a list) when given."""
+    read = read or gh
+    required = required_checks_read(repo, base, read)
     runs = None
     try:
         runs = []
