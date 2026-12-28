@@ -7555,8 +7555,11 @@ def silent_comment(verdict_why, run_url, log_line="", check=False, tried=None):
     retried before it (#1345 C2, TRIED), what each round tried. Pure."""
     quote = " The line below is the run's last failing check." if check and quoted_line(log_line) else ""
     rounds = tried_list(tried, verdict_why, run_url, log_line) if tried else ""
+    # #1486 C3: the retries already made, so nobody reads it as the first.
+    retried = (f" The engine already retried it {len(tried)} time{'s' if len(tried) != 1 else ''} ({SILENT_RETRIES} at most), "
+               "so no other retry starts.") if tried and len(tried) >= SILENT_RETRIES else ""
     return stop_body(f"{verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here. "
-                     f"The run's summary says what it did, and its transcript is an artifact.{quote}{rounds}", log_line, STOP_NEXT, run_url,
+                     f"The run's summary says what it did, and its transcript is an artifact.{retried}{quote}{rounds}", log_line, STOP_NEXT, run_url,
                      mark=SILENT, lead="**The autopilot ended without a result.**")
 
 
@@ -7582,12 +7585,21 @@ RETRY_RUN = re.compile(r"\[The run\]\((https?://[^)\s]+)\)")
 RETRY_LINE = re.compile(r"^> Log: `(.*)`$", re.M)
 
 
+# #1486 C3: the ends of a run that go to a person, which start the count
+# of retried silent ends again; an unfinished draft's or a pre-pr round's
+# end does not.
+STREAK_ENDS = (STOP, SILENT, CAP, ASK)
+
+
 def retries_tried(comments, n=SILENT_RETRIES):
     """The last N retried silent ends of the streak (#1345 C2): dilux-bot's
-    RETRY comments after its last other end of a run (RUN_ENDS), oldest
-    first, each {run, why, line} as retry_comment wrote them. Pure."""
+    RETRY comments after its last end of a run that went to a person
+    (STREAK_ENDS, #1486 C3: never PREPR_MARK nor UNFINISHED, so rounds that
+    make a little progress are not retried without limit), oldest first,
+    each {run, why, line} as retry_comment wrote them. Anyone else's
+    comment never counts. Pure."""
     own = sorted(((i, c) for i, c in enumerate(comments or []) if isinstance(c, dict) and _login(c) in BOT_LOGINS
-                  and str(c.get("body", "")).startswith(RUN_ENDS)), key=lambda ic: (_at(ic[1]), ic[0]))
+                  and str(c.get("body", "")).startswith((RETRY,) + STREAK_ENDS)), key=lambda ic: (_at(ic[1]), ic[0]))
     streak = []
     for _, c in own:
         body = str(c.get("body") or "")
@@ -7597,6 +7609,13 @@ def retries_tried(comments, n=SILENT_RETRIES):
         why, run, line = RETRY_WHY.search(body), RETRY_RUN.search(body), RETRY_LINE.search(body)
         streak.append({"why": why.group(1).strip() if why else "", "run": run.group(1) if run else "", "line": line.group(1) if line else ""})
     return streak[-n:] if n else []
+
+
+def silent_tried(comments, streak):
+    """The retried rounds a silent end's comment lists (#1345 C2, #1486
+    C3): the last STREAK of retries_tried, every one even past
+    SILENT_RETRIES (older RETRY comments), [] with no streak. Pure."""
+    return retries_tried(comments, streak) if streak and streak > 0 else []
 
 
 # #1345: the causes flow-numbers.py counts the autopilot's ends by, in order.
@@ -7641,6 +7660,15 @@ def silent_streak_of(board):
     if n in (None, "", 0, False):
         return 0
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else SILENT_RETRIES
+
+
+def silent_streak(board, comments):
+    """The silent ends in a row a run end weighs (#1486 C3): the board's
+    count (silent_streak_of) or the retries already made on the pull
+    request (retries_tried, its comments), whichever is higher, so a board
+    that was cleared, cannot be read or was rewritten never allows more
+    retries. Pure."""
+    return max(silent_streak_of(board), len(retries_tried(comments, SILENT_RETRIES + 1)))
 
 
 def retry_note(comments):
@@ -14373,6 +14401,12 @@ Clamp the value in Sum::add.
                                                                                               "body": STOP + "\nx"}] + rc_, 2)],
            "What each round tried" in silent_comment("w", "u", tried=retries_tried(rc_, 1)), "What each round tried" in silent_comment("w", "u")),
           (["why"], True, False))
+    rc1486 = [{"author": {"login": BOT}, "createdAt": f"2026-12-21T0{i}:00:00Z", "body": b}
+              for i, b in enumerate([retry_comment("a", "u1"), UNFINISHED + "\nx", retry_comment("b", "u2"), PREPR_MARK + "\nx"])]
+    check("#1486 C3 silent_streak: retries past an unfinished or pre-pr end count; a person's end starts again; the higher count wins",
+          (silent_streak({}, rc1486), silent_streak({}, rc1486 + [{"author": {"login": BOT}, "createdAt": "2026-12-21T09:00:00Z", "body": STOP + "\nx"}]),
+           silent_streak({"silent_streak": 2}, rc1486[:1]), "already retried it 2 times" in silent_comment("w", "u", tried=retries_tried(rc1486))),
+          (2, 0, 2, True))
     check("#1345 C3 fixable_refusal: G6's criteria, the description, an untested criterion; anything else a person's",
           [fixable_refusal(w) for w in ("the review does not find C1 met (G6)", "the description does not match the code",
                                         "C1: no required check runs `t/x.py` (G6)", "the review is blocking", "C1: `u` concluded failure at the head (G6)")],
@@ -14484,6 +14518,14 @@ Clamp the value in Sum::add.
     check("#1392 main_red_retry: main moved and green once; not at the same main, not still red",
           [main_red_retry("a" * 40, "b" * 40, "success", None)[0], main_red_retry("a" * 40, "b" * 40, "success", "b" * 40)[0],
            main_red_retry("a" * 40, "a" * 40, None, None)[0], main_red_retry("a" * 40, "b" * 40, "red", None)[0]], ["retry", "", "", ""])
+    _o1486 = lambda draft, plabels, ilabels: core_others(
+        "o/r", [{"number": 5, "isDraft": draft, "files": [{"path": "README.md"}], "labels": [{"name": l} for l in plabels],
+                 "closingIssuesReferences": [{"number": 4}]}],
+        read=lambda *a: json.dumps({"labels": [{"name": l} for l in ilabels], "state": "OPEN"}), blocked_of=lambda r, n: [],
+        board_of=lambda r, n: ({"core_released": True}, True), write=lambda r, n, **k: None, lanes=[])[0]["holds"]
+    check("#1486 core_others: needs-human holds nothing, draft or ready; a ready one holds whatever its issue's labels",
+          [_o1486(True, ["needs-human"], ["accepted"]), _o1486(False, ["needs-human"], ["accepted"]), _o1486(False, [], []),
+           _o1486(False, [], ["accepted"]), _o1486(True, [], ["accepted"])], [False, False, True, True, True])
     check("#1392 red_checks_line: every red check, named, in a stop",
           red_checks_line([{"check": "e2e", "conclusion": "timed_out", "limit": 30, "minutes": 30, "url": "https://github.com/o/r/actions/runs/1"}]),
           "Red at its head: `e2e` (timed out, its limit 30 min, it ran 30 min, https://github.com/o/r/actions/runs/1).")
@@ -17767,7 +17809,9 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
     not accepted (nor a lane's) or is blocked by an open issue holds
     nothing: it lets go of the core, keeps its branch, and `core_released`
     goes on its issue's board once, so it waits its turn after the others
-    when it can move again. A pull request whose issue is closed, draft or
+    when it can move again. One labelled `needs-human` (#1486 C2), draft
+    or ready, holds nothing and writes nothing, so it keeps its place once
+    a person answers. A pull request whose issue is closed, draft or
     ready, holds nothing and writes nothing on that board (#1812). A read
     that fails keeps it holding. With CORE
     (#1512), its `entries` are its issue's Spec entries and the functions
@@ -17789,6 +17833,13 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
         issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
         holds, released = True, False
         body = None
+        if n != int(mine or 0) and "needs-human" in {l.get("name") for l in p.get("labels") or [] if isinstance(l, dict)}:
+            # #1486 C2: one that waits on a person holds nothing, and its
+            # board gets no core_released: once needs-human comes off, it
+            # takes its old place in the queue again.
+            print(f"{repo}#{n}: it holds nothing of the core (it waits on a person: needs-human).", file=sys.stderr)
+            out.append({"number": n, "files": files, "entries": list(files), "holds": False, "released": False})
+            continue
         if issues and n != int(mine or 0):
             # One read of its issue, draft or ready (#1812): a closed issue's
             # pull request holds nothing, and its board gets no core_released.
@@ -20150,7 +20201,7 @@ def main(argv):
                     files = diff_entries(files, fh.read(), core)
         else:
             body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") and os.path.exists(os.environ["BODY"]) else ""
-        listed = open_prs(gh, repo, "--label", "autopilot", fields="number,isDraft,files,author,closingIssuesReferences")
+        listed = open_prs(gh, repo, "--label", "autopilot", fields="number,isDraft,files,author,labels,closingIssuesReferences")
         bots = [p for p in listed if ((p.get("author") or {}).get("login") or "") in BOT_LOGINS + (f"app/{org.APP}",)]
         mine = int(pr or 0)
         if not mine and number:
@@ -21747,7 +21798,9 @@ def main(argv):
             elif not refused and not spent:
                 # #856's refused run stops as before, and one that spent its
                 # budget (C7): never retried.
-                streak = silent_streak_of(st)
+                # #1486 C3: the retries already made on the pull request
+                # count too, whatever the board says.
+                streak = silent_streak(st, comments)
                 # #856: the cap with this pull request's extensions.
                 cap = runs_cap(cap, st)
                 # #1519: the sweep started it and it changed nothing: free.
@@ -21949,7 +22002,7 @@ def main(argv):
             said()
         elif v == "silent":
             # #1345 C2: after silent ends the engine retried, what each tried.
-            tried = retries_tried(comments, streak) if pr and 0 < streak <= SILENT_RETRIES else []
+            tried = silent_tried(comments, streak) if pr else []
             gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check, tried))
             said()
             if pr:
