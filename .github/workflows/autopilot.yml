@@ -2458,6 +2458,10 @@ jobs:
             if ! dep=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py dependabot-start); then
               echo "why=Dependabot's update could not be the branch's start ($(printf '%s' "$dep" | tr '\r\n' '  ' | cut -c1-200)); the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
             fi
+            # The lane's round never falls back to starting from main.
+            if [ -z "$dep" ]; then
+              echo "why=The issue's body names no Dependabot pull request to start from (its lane mark); the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
+            fi
           fi
           # A release lane's bug (#699 C6) has no reproduction branch: its
           # draft starts as any other.

@@ -316,3 +316,91 @@ def test_an_issue_opened_before_says_the_round_follows_its_start_not_the_old_sen
     assert ap.dependabot_of("### Problem\n") is None
     assert "overrides" not in work_prompt(ap, ap.schema.part_text(lane_body(ap), "prd"), dependabot=(41, "b" * 12)), \
         "a PRD in the new wording needs nothing overridden"
+
+
+# The review of #1853: with the branch starting at Dependabot's head, the
+# draft changes Dependabot's files before the agent wrote anything, so its
+# `changedFiles` alone (#1654) would supersede Dependabot's pull request at
+# once. The autopilot's own commits, after its start commit, decide.
+START = {"oid": "s" * 40, "messageHeadline": "chore(autopilot): start on #30"}
+UPDATE = {"oid": "b" * 40, "messageHeadline": "Bump the composer group with 2 updates"}
+WORK = {"oid": "w" * 40, "messageHeadline": "fix(deps): work with the new version"}
+MERGE = {"oid": "m" * 40, "messageHeadline": "Merge origin/main"}
+MINE_URL = f"https://github.com/{REPO}/pull/31"
+
+
+def lane_issue(mine, **kw):
+    issue = {"number": 30, "state": "OPEN", "labels": ["lane:dependabot-red"], "prs": [mine],
+             "url": f"https://github.com/{REPO}/issues/30"}
+    issue.update(kw)
+    return issue
+
+
+def test_the_autopilots_own_commits_count_only_after_its_start():
+    ap = load("autopilot_1853_own")
+    assert ap.dependabot_red_own([UPDATE, START], 30) == 0
+    assert ap.dependabot_red_own([UPDATE, START, MERGE], 30) == 0
+    assert ap.dependabot_red_own([UPDATE, START, WORK], 30) == 1
+    # A start of another issue is not this one's; no start at all: not known.
+    assert ap.dependabot_red_own([UPDATE, dict(START, messageHeadline="chore(autopilot): start on #3"), WORK], 30) is None
+    assert ap.dependabot_red_own([], 30) is None
+    assert ap.dependabot_red_own(None, 30) == -1
+    assert ap.dependabot_red_own("x", 30) == -1
+
+
+def test_a_draft_that_holds_only_dependabots_files_supersedes_nothing():
+    ap = load("autopilot_1853_step")
+    pr = dependabot_pr()
+    fix = [{"step": "fix", "check": "unit", "why": "`unit` is red"}]
+    only_update = {"number": 31, "url": MINE_URL, "state": "OPEN", "changedFiles": 2, "own": 0}
+    what, why = ap.dependabot_red_step("DiluxOne/p", pr, fix, lane_issue(only_update))
+    assert what == "" and MINE_URL in why and "no commit of its own" in why
+    unread = dict(only_update, own=-1)
+    what, why = ap.dependabot_red_step("DiluxOne/p", pr, fix, lane_issue(unread))
+    assert what == "" and "could not be read" in why
+    worked = dict(only_update, own=1)
+    assert ap.dependabot_red_step("DiluxOne/p", pr, fix, lane_issue(worked)) == ("supersede", MINE_URL)
+    # A merged one carries the work whatever its commits say.
+    merged = dict(only_update, state="MERGED")
+    done = lane_issue(merged, state="CLOSED", stateReason="COMPLETED")
+    assert ap.dependabot_red_step("DiluxOne/p", pr, fix, done) == ("supersede", MINE_URL)
+    # The stop still closes both.
+    stopped = lane_issue(only_update, labels=["lane:dependabot-red", "needs-human"], stop="pin it")
+    assert ap.dependabot_red_step("DiluxOne/p", pr, fix, stopped)[0] == "close"
+
+
+def test_the_sweep_reads_the_commits_of_each_open_autopilot_pull_request():
+    import json
+    ap = load("autopilot_1853_items")
+    body = ap.dependabot_red_issue(REPO, dependabot_pr(), [])["body"]
+    issue = {"number": 30, "state": "OPEN", "labels": [{"name": "lane:dependabot-red"}], "url": lane_issue({})["url"], "body": body}
+    mine = {"number": 31, "url": MINE_URL, "state": "OPEN", "changedFiles": 2, "closingIssuesReferences": [{"number": 30}]}
+
+    def read_with(commits):
+        def read(*args):
+            if args[:2] == ("pr", "list") and "app/dependabot" in args:
+                return json.dumps([dependabot_pr()])
+            if args[:2] == ("issue", "list"):
+                return json.dumps([issue])
+            if args[:2] == ("pr", "list"):
+                return json.dumps([mine])
+            if args[:3] == ("pr", "view", "31") and "commits" in args:
+                if commits is None:
+                    raise RuntimeError("HTTP 502")
+                return json.dumps({"commits": commits})
+            return "[]"
+        return read
+
+    for commits, own in (([UPDATE, START], 0), ([UPDATE, START, WORK], 1), (None, -1)):
+        pairs = ap.dependabot_red_items(REPO, read_with(commits))
+        assert pairs[0][1]["prs"][0]["own"] == own, commits
+
+
+def test_a_lane_round_whose_helper_says_nothing_opens_no_draft(tmp_path):
+    # The review of #1853 (minor): the lane said, but no start printed
+    # (a body without the mark), never falls back to starting from main.
+    origin_with_update(tmp_path)
+    ran = draft(tmp_path, "", said="")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "no Dependabot pull request" in ran.output["why"]
+    assert not ran.of("api-commit.py")

@@ -18637,6 +18637,24 @@ def dependabot_red_files(pr):
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else -1
 
 
+def dependabot_red_own(commits, issue_number):
+    """The number of the autopilot's own commits on its pull request of a
+    lane issue (the review of #1853): COMMITS, gh's `commits` of it, oldest
+    first; those after its last start commit (`chore(autopilot): start on
+    #ISSUE_NUMBER`), merges of the default branch not counted. Its branch
+    starts at Dependabot's head (#1494), so its files alone (#1654) say
+    nothing of the work. None when no start commit is found, -1 when
+    COMMITS is not a list. Pure."""
+    if not isinstance(commits, list):
+        return -1
+    start = f"chore(autopilot): start on #{issue_number}"
+    heads = [str((c or {}).get("messageHeadline") or "") if isinstance(c, dict) else "" for c in commits]
+    at = [i for i, h in enumerate(heads) if h.strip() == start]
+    if not at:
+        return None
+    return sum(1 for h in heads[at[-1] + 1:] if not h.startswith("Merge "))
+
+
 def dependabot_red_step(repo, pr, head_steps, issue):
     """(what, why) for a Dependabot pull request PR of REPO (#1392 C8):
     `rerun` while its red checks have re-runs left (HEAD_STEPS,
@@ -18646,9 +18664,11 @@ def dependabot_red_step(repo, pr, head_steps, issue):
     `supersede` it (closed with a link) once the
     autopilot's own pull request of that issue (ISSUE, the open or closed
     one that names it: number, url, state, stateReason, labels, prs, stop)
-    is open or merged and changes files (its `changedFiles`, #1654): while
-    it changes none, or they could not be read, "" and the next sweep looks
-    again; `close` it with the issue when the autopilot cannot
+    is open or merged and changes files (its `changedFiles`, #1654), and,
+    when open, holds a commit of its own after its start (its `own`,
+    dependabot_red_own, as its branch starts at Dependabot's head, #1494):
+    while it changes none, holds none, or they could not be read, "" and
+    the next sweep looks again; `close` it with the issue when the autopilot cannot
     (its stop, `needs-human`, or the issue closed unfinished); "" for
     nothing, with why. Never in the organisation's own repository, never a
     pull request Dependabot did not open. Pure."""
@@ -18670,8 +18690,19 @@ def dependabot_red_step(repo, pr, head_steps, issue):
             # update; an empty draft, or one whose files could not be read,
             # leaves Dependabot's open, and the next sweep looks again.
             carries = [p for p in mine if dependabot_red_files(p) > 0]
+            # The review of #1853: an open one whose branch holds only
+            # Dependabot's update (`own`, dependabot_red_own, set by
+            # dependabot_red_items; None or absent when there is no start
+            # commit to count from) carries no work of its own yet.
+            done = [p for p in carries if str(p.get("state") or "").upper() != "OPEN" or p.get("own") is None
+                    or (isinstance(p.get("own"), int) and not isinstance(p.get("own"), bool) and p["own"] > 0)]
+            if done:
+                return "supersede", done[0].get("url") or where
+            bare = [p for p in carries if p.get("own") == 0 and not isinstance(p.get("own"), bool)]
+            if bare:
+                return "", f"its pull request {bare[0].get('url') or where} holds Dependabot's update and no commit of its own yet"
             if carries:
-                return "supersede", carries[0].get("url") or where
+                return "", f"the commits of its pull request {carries[0].get('url') or where} could not be read"
             empty = [p for p in mine if dependabot_red_files(p) == 0]
             if empty:
                 return "", f"its pull request {empty[0].get('url') or where} changes no files yet"
@@ -18794,6 +18825,16 @@ def dependabot_red_items(repo, read=None):
         group = groups.get(dependabot_group_key(p.get("headRefName"))) if i is None else None
         if group:
             p["group_issue"] = group
+    for _, i in out:
+        # The review of #1853: the own commits of its open pull requests, as
+        # their files count Dependabot's too (the branch starts at its head, #1494).
+        for p in (i or {}).get("prs") or []:
+            if str(p.get("state") or "").upper() == "OPEN" and "own" not in p:
+                try:
+                    view = json.loads(read("pr", "view", str(p["number"]), "--repo", repo, "--json", "commits") or "{}")
+                    p["own"] = dependabot_red_own(view.get("commits") if isinstance(view, dict) else None, i["number"])
+                except (RuntimeError, OSError, ValueError, KeyError):
+                    p["own"] = -1
     for _, i in out:
         # #1429: the open lane issue the autopilot has not taken yet, with
         # its seal and board, for its hand-off (dependabot_red_accept_step).
