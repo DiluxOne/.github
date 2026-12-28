@@ -60,6 +60,13 @@ catalogs:
 # does; `on` requires it and fails where it cannot be; `off` never. A
 # repository's exception is repos.yml `merge-queue`.
 merge-queue: auto
+# The most jobs one workflow run may have at once (#1809, scripts/run-jobs.py
+# counts its worst case): the daily drift check reports a workflow that can
+# go over it, or whose count cannot be told (a matrix computed at run time
+# with no `max-parallel`), and `sync-repos.py merge-queue` does not turn the
+# queue on while a workflow that runs on `merge_group` can. A repository's
+# exception is repos.yml `max-jobs-per-run`.
+max-jobs-per-run: 100
 # `make pre-pr`, the one check before a pull request in every repository
 # (#479, scripts/pre-pr.py): `optional` lists a repository without one in
 # the daily drift check; `required` also fails its pull requests in the

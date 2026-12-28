@@ -177,7 +177,14 @@ archived and not excluded in repos.yml:
             of its latest pull request (#562): one that does not, or that no
             workflow can be found for, keeps it off, and the drift check
             names the check and the workflow; else the queue would wait for
-            checks that never run.
+            checks that never run. Nor (#1809) while a workflow that runs on
+            `merge_group` can run more jobs at once than org.yml
+            `max-jobs-per-run` (100; a repository's exception in repos.yml),
+            each file counted whole by scripts/run-jobs.py, or its count
+            cannot be told (a matrix computed at run time with no
+            `max-parallel`, a called workflow that cannot be read): it names
+            the workflow, its count and the limit, keeps the queue off and
+            ends normally. A queue already on is never turned off for this.
   environments  the environments of this repository that hold a key
             (#1529, org.yml `environments`: `engine-merge`, dilux-gate's,
             and `release`, dilux-release's): each limited to its branches
@@ -231,6 +238,15 @@ archived and not excluded in repos.yml:
             still in "org: main", "org: required workflow" covering the test
             repository, an organisation ruleset with no `ref_name`, and a
             required workflow at a ref other than the current major.
+            And (#1809), from the rules that apply to the default branch
+            (`repos/{repo}/rules/branches/{branch}`, read access alone,
+            which the organisation's rulesets' HTTP 403 does not hide): a
+            repository that is to have a merge queue and has none, with the
+            command that turns it on, and each check its repos.yml
+            `required-checks` names that the branch does not require; and
+            each workflow that can run more jobs at once than its limit
+            (org.yml `max-jobs-per-run`, its repos.yml exception), or whose
+            count cannot be told. It only reports.
 
   retire-labels  the reproduction's retired labels (#801: `bug:unconfirmed`,
             `layer:*`, `could-not-reproduce`, `repro:no-way`) off every
@@ -3995,6 +4011,127 @@ def queue_wanted(repo, conf):
     return mode == "on" or (mode == "auto" and bool(allowed))
 
 
+def branch_rules(full, branch):
+    """#1809: the rules that apply to a branch, the organisation's rulesets
+    included, read with the repository read access the drift token has
+    (never `orgs/{org}/rulesets`, which answers it HTTP 403). Raises
+    RuntimeError when it cannot be read."""
+    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{full}/rules/branches/{branch}?per_page=100").stdout or "[]")
+    return [r for page in pages for r in (page if isinstance(page, list) else [page]) if isinstance(r, dict)]
+
+
+def has_queue(rules):
+    """Whether the rules of a branch (branch_rules()) hold a merge queue."""
+    return any(r.get("type") == "merge_queue" for r in rules)
+
+
+def required_from_rules(rules):
+    """The check contexts every `required_status_checks` rule of a branch
+    (branch_rules()) requires."""
+    return {c.get("context") for r in rules if r.get("type") == "required_status_checks"
+            for c in (r.get("parameters") or {}).get("required_status_checks") or [] if isinstance(c, dict) and c.get("context")}
+
+
+def branch_drift(repo, conf, default):
+    """#1809: the drift check's lines for the standard read from the rules
+    of the default branch: a repository repos.yml lists that is to have a
+    merge queue (queue_wanted()) and has none, and each check its entry's
+    `required-checks` names that the branch does not require (none for an
+    entry with none). A read that fails is said, never taken for missing.
+    Nothing read for what is not asked."""
+    if listed(repo["name"]) is None:
+        return []
+    queue = queue_wanted(repo, conf)
+    wanted = required_checks_of(repo["name"]) or []
+    if not queue and not wanted:
+        return []
+    full = f"{ORG}/{repo['name']}"
+    try:
+        rules = branch_rules(full, default)
+    except (RuntimeError, ValueError) as exc:
+        what = " and ".join(w for w, on in (("its merge queue", queue), ("its required checks", wanted)) if on)
+        return [f"the rules of its default branch `{default}` could not be read, so {what} could not be checked: {str(exc)[:160]}"]
+    found = []
+    if queue and not has_queue(rules):
+        found.append(f"has no merge queue on `{default}`: turn it on with `python3 scripts/sync-repos.py merge-queue --repo {repo['name']}` (org.yml `merge-queue`)")
+    have = required_from_rules(rules)
+    lacking = [c for c in wanted if c not in have]
+    if lacking:
+        found.append(f"its default branch `{default}` does not require {', '.join(f'`{c}`' for c in lacking)} (repos.yml `required-checks`; `sync-repos.py own-checks`)")
+    return found
+
+
+_RUN_JOBS = []
+
+
+def run_jobs():
+    """scripts/run-jobs.py, loaded once: how many jobs a workflow run can
+    have at once (#1809)."""
+    if not _RUN_JOBS:
+        spec = importlib.util.spec_from_file_location("run_jobs", os.path.join(HERE, "run-jobs.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _RUN_JOBS.append(mod)
+    return _RUN_JOBS[0]
+
+
+def job_limit(name, conf, org_conf):
+    """#1809: the most jobs one workflow run of repository NAME may have at
+    once: its repos.yml `max-jobs-per-run`, else org.yml's; None when
+    neither says one (nothing is held to a limit)."""
+    got = repos_conf.value(conf, name, "max-jobs-per-run")
+    got = org_conf.get("max-jobs-per-run") if got is None else got
+    return got if isinstance(got, int) and not isinstance(got, bool) and got > 0 else None
+
+
+CALLED = {}
+
+
+def workflow_reader(files):
+    """read(repo, path, ref) for run-jobs.py's count(): a workflow of the
+    repository itself from FILES (its default branch's, already read), one
+    of another repository at the ref it names through the API, with the
+    token the run has, each read once a run; None when it cannot be."""
+    def read(repo, path, ref):
+        if repo is None:
+            return files.get(path)
+        key = (repo, path, ref)
+        if key not in CALLED:
+            out = gh("api", f"repos/{repo}/contents/{path}?ref={ref}", "-H", "Accept: application/vnd.github.raw", check=False)
+            CALLED[key] = out.stdout if out.returncode == 0 else None
+        return CALLED[key]
+    return read
+
+
+def job_lines(files, read, limit):
+    """#1809: the drift check's lines for the workflows (FILES, {path:
+    text}) that can run more jobs at once than LIMIT, or whose count cannot
+    be told. It only reports: no pull request fails on it."""
+    out = []
+    for path in sorted(files):
+        n, why = run_jobs().count(files[path], read)
+        if n is None:
+            out.append(f"`{path}`: how many jobs it can run at once cannot be told ({why}), so it cannot be held to the limit of {limit} (`max-jobs-per-run`)")
+        elif n > limit:
+            out.append(f"`{path}` can run {n} jobs at once, over the limit of {limit} (`max-jobs-per-run`)")
+    return out
+
+
+def queue_job_blockers(files, read, limit):
+    """#1809: [(path, n or None, why)] of the workflows (FILES, {path:
+    text}) that run on `merge_group` and can run more jobs at once than
+    LIMIT, each counted whole, or whose count cannot be told: while any is
+    there, the merge queue is not turned on. Pure but for READ."""
+    out = []
+    for path in sorted(files):
+        if runs_on_merge_group(files[path]) is False:
+            continue
+        n, why = run_jobs().count(files[path], read)
+        if n is None or n > limit:
+            out.append((path, n, why))
+    return out
+
+
 def sync_merge_queue(repo, conf, dry):
     """Turns the merge queue on or off for one repository (see `merge-queue`
     above): its ruleset and DX_MERGE_QUEUE."""
@@ -4009,7 +4146,8 @@ def sync_merge_queue(repo, conf, dry):
         raise ValueError(f"merge-queue is `on` but GitHub gives a {str(repo.get('visibility')).lower()} repository on this plan ({org_plan() or 'unknown'}) no merge queue")
     want = mode == "on" or (mode == "auto" and allowed)
     own = rulesets(full)
-    late = blockers_of(repo, workflow_files(full), own) if want else []
+    files = workflow_files(full) if want else {}
+    late = blockers_of(repo, files, own) if want else []
     mine = [r for r in own if r.get("name") == QUEUE]
     if late:
         # Every check the rules require must report in the queue, or it
@@ -4022,6 +4160,17 @@ def sync_merge_queue(repo, conf, dry):
             print(f"  \"{QUEUE}\" exists and nothing shows it cannot work: left as it is")
             return
         want = False
+    limit = job_limit(repo["name"], conf, sys.modules["org"].load())
+    if want and not mine and limit:
+        # #1809: a run in the queue takes no more jobs at once than the
+        # limit; a queue already on is never turned off for this.
+        held = queue_job_blockers(files, workflow_reader(files), limit)
+        for path, n, why in held:
+            if n is None:
+                print(f"  the merge queue stays off: how many jobs `{path}` can run at once in it cannot be told ({why}), against the limit of {limit} (`max-jobs-per-run`)")
+            else:
+                print(f"  the merge queue stays off: `{path}` can run {n} jobs at once in it, over the limit of {limit} (`max-jobs-per-run`)")
+        want = want and not held
     value = "on" if want else "off"
     # The variable is never `on` without the queue: when turning it on the
     # ruleset comes first, when turning it off the variable does, so a write
@@ -4668,6 +4817,10 @@ def drift(repo, conf, labels, block, current=0):
                 raise RuntimeError(f"could not read {pre_pr.FRAGMENT}: {out.stderr.strip()[:200]}")
             if out.returncode != 0 or out.stdout != fragment:
                 found.append(f"`{pre_pr.FRAGMENT}` {'is missing' if out.returncode != 0 else 'differs'}: it is its kind's `pre-pr-make`, the `make pre-pr` its Makefile includes (`sync-repos.py pre-pr`)")
+    # #1809: its merge queue and the checks its entry names, from the rules
+    # of its default branch, which the token reads even where the
+    # organisation's rulesets answer it HTTP 403 (below).
+    found += branch_drift(repo, conf, default)
     if current:
         files = workflow_files(full)
         texts = list(files.values())
@@ -4709,6 +4862,10 @@ def drift(repo, conf, labels, block, current=0):
                 found.append(f"its workflow callers could not be compared: {str(exc)[:200]}")
         for w, r in pinned_calls(texts):
             found.append(f"calls `{w}` at `@{r}` instead of `@v{current}`: nothing is pinned to a commit in any repository (docs/workflows.md, #136)")
+        # #1809: the most jobs one of its workflow runs may have at once.
+        limit = job_limit(repo["name"], conf, sys.modules["org"].load())
+        if limit:
+            found += job_lines(files, workflow_reader(files), limit)
         # Said, never guessed: a ruleset that cannot be read is reported as
         # such, not as nothing to report.
         try:
@@ -6263,6 +6420,23 @@ def _said(fn):
     return out.getvalue()
 
 
+def central_workflow(joined):
+    """A stand-in's answer (an Out, or None when JOINED is another call) to
+    a read of one of the shared workflows at a ref (#1809, run-jobs.py
+    follows a caller into them): this checkout's file."""
+    prefix = f"api repos/{org.CENTRAL}/contents/.github/workflows/"
+    if not joined.startswith(prefix):
+        return None
+    path = os.path.join(CENTRAL, ".github", "workflows", joined[len(prefix):].split("?", 1)[0])
+    out = type("Out", (), {})()
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            out.stdout, out.returncode, out.stderr = fh.read(), 0, ""
+    else:
+        out.stdout, out.returncode, out.stderr = "", 1, "HTTP 404"
+    return out
+
+
 def ai_plugin_drift_test(check, conf, labels, block):
     """#552, C9: the daily drift check against a stand-in for gh lists
     nothing for the three repositories #552 adopts once they are in step:
@@ -6316,9 +6490,16 @@ def ai_plugin_drift_test(check, conf, labels, block):
         if joined.startswith(f"api --paginate --slurp repos/o/{name}/rulesets"):
             return Out(json.dumps([[{"id": 1, "source_type": "Repository"}]]))
         if joined == f"{base}/rulesets/1":
-            return Out(json.dumps(owned))
+            # #1809: one whose entry names `required-checks` requires them.
+            wanted = required_checks_of(name)
+            return Out(json.dumps({**owned, **own_checks_body(wanted, required_verdict(name)), "id": 1} if wanted else owned))
         if joined.startswith("api --paginate --slurp orgs/o/rulesets"):
             return Out("[[]]")
+        if joined.startswith(f"api --paginate --slurp repos/o/{name}/rules/branches/main"):
+            # #1809: in step, its queue and the checks its entry names.
+            need = [{"context": c} for c in repos_conf.value(conf, name, "required-checks") or []]
+            return Out(json.dumps([[{"type": "merge_queue", "parameters": {}},
+                                    {"type": "required_status_checks", "parameters": {"required_status_checks": need}}]]))
         if joined.startswith(f"{base}/actions/permissions/fork-pr-contributor-approval"):
             return Out(FORK_APPROVAL + "\n")
         if joined == f"{base}/automated-security-fixes":
@@ -6327,7 +6508,21 @@ def ai_plugin_drift_test(check, conf, labels, block):
             return Out(json.dumps([{"name": str(l["name"]), "color": str(l["color"]), "description": str(l.get("description", ""))} for l in labels]))
         if joined == base:
             return Out(json.dumps(settings))
+        central = central_workflow(joined)
+        if central is not None:
+            return central
+        # #1809: its required checks come from a workflow that runs in the
+        # queue, seen on its last pull request.
+        wanted = required_checks_of(name) or []
+        if args[:2] == ("pr", "list") and wanted:
+            return Out(json.dumps([{"headRefOid": "s"}]))
+        if joined.startswith(f"api --paginate --slurp repos/o/{name}/actions/runs?head_sha=s") and wanted:
+            return Out(json.dumps([{"workflow_runs": [{"check_suite_id": 9, "path": OWN_SUITE}]}]))
+        if joined.startswith(f"api --paginate --slurp repos/o/{name}/commits/s/check-runs") and wanted:
+            return Out(json.dumps([{"check_runs": [{"name": c, "check_suite": {"id": 9}} for c in wanted]}]))
         return Out("", 1, "HTTP 404")
+
+    OWN_SUITE = ".github/workflows/own-suite.yml"
 
     def lines_for(name, cfg, dx=True, drop=None, policy=None, edit=None):
         global ORG, ORG_RULESETS
@@ -6335,16 +6530,24 @@ def ai_plugin_drift_test(check, conf, labels, block):
         repo = {"name": name, "defaultBranchRef": {"name": "main"}, "visibility": "PUBLIC"}
         callers = {p: t for p, t in new_callers({}, cfg, tree["kind"], "main", name=name).items() if p != drop}
         callers.update(edit(callers) if edit else {})
+        if required_checks_of(name):
+            callers[OWN_SUITE] = "on: [pull_request, merge_group]\njobs:\n  suite:\n    runs-on: ubuntu-latest\n    steps: [{run: 'true'}]\n"
         state.update(name=name, files=callers, policy=policy, makefile=makefile if tree["kind"] else ".PHONY: pre-pr\npre-pr:\n\ttrue\n",
                      **{"dx.mk": pre_pr.render_kind(tree["kind"]) if dx else None})
         saved_gh, saved_org, saved_rs = globals()["gh"], ORG, ORG_RULESETS
         globals()["gh"], ORG, ORG_RULESETS = fake, "o", None
+        CALLED.clear()
         try:
             state["dependabot"] = dependabot_wanted(repo, cfg, "main")[1]
             import contextlib
             import io
             with contextlib.redirect_stderr(io.StringIO()):  # the stack proposal's warning
-                return drift_or_reason(repo, cfg, labels, block, current)
+                got = drift_or_reason(repo, cfg, labels, block, current)
+            # #1809: the job limit's lines, checked on their own below (the
+            # shared workflows' matrices computed at run time say "cannot
+            # be told" in every repository whose callers reach them).
+            state["jobs"] = [l for l in got if l.endswith("(`max-jobs-per-run`)")]
+            return [l for l in got if l not in state["jobs"]]
         finally:
             globals()["gh"], ORG, ORG_RULESETS = saved_gh, saved_org, saved_rs
     adopted = {**conf, "repro": {"dilux-agentic-workflow": {"ways": {"pytest": way}}, "diluxone-mermaid": {"ways": {"pytest": way}}},
@@ -6359,6 +6562,10 @@ def ai_plugin_drift_test(check, conf, labels, block):
     for name in trees:
         got = lines_for(name, adopted)
         check(f"C9 (#552): the drift check lists nothing for {name}, in step", got == [], got)
+        # #1809: none of its callers goes over the limit; only those that
+        # reach a shared workflow's matrix computed at run time cannot be told.
+        check(f"#1809: {name}'s callers go over no limit, and cannot be told only through a shared workflow",
+              all("cannot be told (job `" in l and "calls `DiluxOne/.github/" in l for l in state["jobs"]), state["jobs"])
     check("C9 (#552): repos.yml keeps the catalog's no way by design, and needs no pre-pr exception for it",
           (repos_conf.value(conf, "diluxone-plugins-ai", "repro"), "pre-pr" in repos_conf.entry(conf, "diluxone-plugins-ai")), (False, False))
     got = lines_for("diluxone-mermaid", {**adopted, "repro": {}})
