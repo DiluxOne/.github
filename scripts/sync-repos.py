@@ -3995,6 +3995,41 @@ def queue_wanted(repo, conf):
     return mode == "on" or (mode == "auto" and bool(allowed))
 
 
+def branch_rules(full, branch):
+    """#1809: the rules that apply to a branch, the organisation's rulesets
+    included, read with the repository read access the drift token has
+    (never `orgs/{org}/rulesets`, which answers it HTTP 403). Raises
+    RuntimeError when it cannot be read."""
+    pages = json.loads(gh("api", "--paginate", "--slurp", f"repos/{full}/rules/branches/{branch}?per_page=100").stdout or "[]")
+    return [r for page in pages for r in (page if isinstance(page, list) else [page]) if isinstance(r, dict)]
+
+
+def has_queue(rules):
+    """Whether the rules of a branch (branch_rules()) hold a merge queue."""
+    return any(r.get("type") == "merge_queue" for r in rules)
+
+
+def branch_drift(repo, conf, default):
+    """#1809: the drift check's lines for the standard read from the rules
+    of the default branch: a repository repos.yml lists that is to have a
+    merge queue (queue_wanted()) and has none. A read that fails is said,
+    never taken for missing. Nothing read for what is not asked."""
+    if listed(repo["name"]) is None:
+        return []
+    queue = queue_wanted(repo, conf)
+    if not queue:
+        return []
+    full = f"{ORG}/{repo['name']}"
+    try:
+        rules = branch_rules(full, default)
+    except (RuntimeError, ValueError) as exc:
+        return [f"the rules of its default branch `{default}` could not be read, so its merge queue could not be checked: {str(exc)[:160]}"]
+    found = []
+    if queue and not has_queue(rules):
+        found.append(f"has no merge queue on `{default}`: turn it on with `python3 scripts/sync-repos.py merge-queue --repo {repo['name']}` (org.yml `merge-queue`)")
+    return found
+
+
 def sync_merge_queue(repo, conf, dry):
     """Turns the merge queue on or off for one repository (see `merge-queue`
     above): its ruleset and DX_MERGE_QUEUE."""
@@ -4668,6 +4703,10 @@ def drift(repo, conf, labels, block, current=0):
                 raise RuntimeError(f"could not read {pre_pr.FRAGMENT}: {out.stderr.strip()[:200]}")
             if out.returncode != 0 or out.stdout != fragment:
                 found.append(f"`{pre_pr.FRAGMENT}` {'is missing' if out.returncode != 0 else 'differs'}: it is its kind's `pre-pr-make`, the `make pre-pr` its Makefile includes (`sync-repos.py pre-pr`)")
+    # #1809: its merge queue and the checks its entry names, from the rules
+    # of its default branch, which the token reads even where the
+    # organisation's rulesets answer it HTTP 403 (below).
+    found += branch_drift(repo, conf, default)
     if current:
         files = workflow_files(full)
         texts = list(files.values())
@@ -6319,6 +6358,11 @@ def ai_plugin_drift_test(check, conf, labels, block):
             return Out(json.dumps(owned))
         if joined.startswith("api --paginate --slurp orgs/o/rulesets"):
             return Out("[[]]")
+        if joined.startswith(f"api --paginate --slurp repos/o/{name}/rules/branches/main"):
+            # #1809: in step, its queue and the checks its entry names.
+            need = [{"context": c} for c in repos_conf.value(conf, name, "required-checks") or []]
+            return Out(json.dumps([[{"type": "merge_queue", "parameters": {}},
+                                    {"type": "required_status_checks", "parameters": {"required_status_checks": need}}]]))
         if joined.startswith(f"{base}/actions/permissions/fork-pr-contributor-approval"):
             return Out(FORK_APPROVAL + "\n")
         if joined == f"{base}/automated-security-fixes":

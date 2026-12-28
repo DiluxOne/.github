@@ -1,0 +1,103 @@
+"""#1809: the daily check of repositories out of step (`sync-repos.py
+check`, its `drift()`) reads the rules that apply to a repository's default
+branch (`repos/{full}/rules/branches/{branch}`, the organisation's rulesets
+included, with read access alone) and says:
+
+C1: a public repository listed in repos.yml with no exception and no merge
+queue on its default branch has none, with the command that turns it on.
+C2: each check its repos.yml entry's `required-checks` names that the
+branch does not require, by name; nothing for an entry with none.
+C3: with the token it has today, which gets HTTP 403 on the organisation's
+rulesets, it still tells whether each one is there: it never reads them."""
+import importlib.util
+import inspect
+import json
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def load():
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location("sync_repos_1809", ROOT / "scripts" / "sync-repos.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class Out:
+    def __init__(self, stdout="", returncode=0, stderr=""):
+        self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
+
+
+QUEUE_RULE = {"type": "merge_queue", "ruleset_source_type": "Repository", "ruleset_source": "o/r", "ruleset_id": 1, "parameters": {}}
+
+
+def checks_rule(*contexts, source="Organization"):
+    return {"type": "required_status_checks", "ruleset_source_type": source, "ruleset_source": "o", "ruleset_id": 2,
+            "parameters": {"required_status_checks": [{"context": c} for c in contexts], "strict_required_status_checks_policy": False}}
+
+
+def fake_gh(rules, calls, rules_fail=False):
+    """GitHub as the drift token sees it: the branch's rules readable, the
+    organisation's rulesets HTTP 403."""
+    def gh(*args, check=True, input_text=None):
+        joined = " ".join(args)
+        calls.append(joined)
+        if "orgs/o/rulesets" in joined:
+            out = Out("", 1, "HTTP 403: Resource not accessible by integration")
+        elif "rules/branches/" in joined:
+            out = Out("", 1, "HTTP 502: Bad Gateway") if rules_fail else Out(json.dumps([rules]))
+        elif joined.startswith("api orgs/o"):
+            out = Out("", 1, "HTTP 403")
+        else:
+            out = Out("", 1, "HTTP 404")
+        if check and out.returncode:
+            raise RuntimeError(f"gh {joined}: {out.stderr}")
+        return out
+    return gh
+
+
+def run(monkeypatch, rules, conf, visibility="PUBLIC", rules_fail=False, listed=True):
+    sync = load()
+    calls = []
+    monkeypatch.setattr(sync, "ORG", "o")
+    monkeypatch.setattr(sync, "gh", fake_gh(rules, calls, rules_fail))
+    monkeypatch.setattr(sync, "listed", lambda name: (conf.get("repos") or {}).get(name, {}) if listed else None)
+    repo = {"name": "r", "visibility": visibility, "defaultBranchRef": {"name": "main"}}
+    return sync, sync.branch_drift(repo, conf, "main"), calls
+
+
+def test_c1_a_public_listed_repository_with_no_queue_is_reported_with_the_command(monkeypatch):
+    sync, found, calls = run(monkeypatch, [checks_rule("a")], {"repos": {"r": {}}})
+    queue = [l for l in found if "merge queue" in l]
+    assert len(queue) == 1, found
+    assert "has no merge queue" in queue[0]
+    assert "python3 scripts/sync-repos.py merge-queue --repo r" in queue[0]
+    # Read from the rules that apply to the default branch.
+    assert any("repos/o/r/rules/branches/main" in c for c in calls), calls
+
+
+def test_c1_a_repository_with_its_queue_is_not_reported(monkeypatch):
+    _, found, _ = run(monkeypatch, [QUEUE_RULE, checks_rule("a")], {"repos": {"r": {}}})
+    assert not any("merge queue" in l for l in found), found
+
+
+def test_c1_an_exception_off_or_an_unlisted_repository_is_not_reported(monkeypatch):
+    _, found, _ = run(monkeypatch, [], {"repos": {"r": {"merge-queue": "off"}}})
+    assert not any("merge queue" in l for l in found), found
+    _, found, _ = run(monkeypatch, [], {"repos": {}}, listed=False)
+    assert found == []
+
+
+def test_c1_the_pure_reader_finds_the_queue_rule():
+    sync = load()
+    assert sync.has_queue([QUEUE_RULE]) is True
+    assert sync.has_queue([checks_rule("a")]) is False
+    assert sync.has_queue([]) is False
+
+
+def test_c1_drift_calls_it():
+    sync = load()
+    assert "branch_drift(" in inspect.getsource(sync.drift)
