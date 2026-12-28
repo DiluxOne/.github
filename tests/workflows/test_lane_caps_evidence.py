@@ -108,3 +108,24 @@ def test_c1_the_second_review_is_paid_for_above_the_lane_caps():
     assert not ap.second_review_asked(THERE, files, [], [], high, SPEC)
     # A record with no rating: nothing is asked of the caps.
     assert not ap.second_review_asked(THERE, files, [f"lane:{LANE}"], [], {"sha": HEAD, "reasons": reasons}, SPEC)
+
+
+def test_c2_no_second_review_is_evidence_missing_not_above_the_cap():
+    ok, why = decide(second=None)
+    assert not ok and why.startswith(ap.EVIDENCE_MISSING), why
+    assert "second review" in why and "(Risk)" in why, why
+    assert "above the lane" not in why and "a person" not in why, why
+    # fixable_refusal sends it back to the autopilot as a round.
+    assert ap.fixable_refusal(why), why
+
+
+def test_c2_a_second_review_that_blocks_or_of_another_head_is_missing():
+    ok, why = decide(second=dict(SECOND, blocking=True, summary="a hole"))
+    assert not ok and why.startswith(ap.EVIDENCE_MISSING) and "blocks" in why, why
+    ok, why = decide(second=dict(SECOND, sha="c" * 40))
+    assert not ok and why.startswith(ap.EVIDENCE_MISSING), why
+
+
+def test_c2_a_red_test_at_the_head_is_not_above_the_cap():
+    ok, why = decide(checks={CHECK: "failure"})
+    assert not ok and "above the lane" not in why, why
