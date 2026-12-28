@@ -2146,7 +2146,9 @@ jobs:
       # #1391 C6: whether the second review is paid for. Only on the
       # autopilot's own pull request (of a product, or #1421 of
       # DiluxOne/.github, where a `person-only` path or a widening asks it,
-      # autonomy.engine_asks), or Dependabot's in a product (#1467,
+      # autonomy.engine_asks; #1544: in a product, a control or a widening
+      # asks it too, what it widens read in every repository), or
+      # Dependabot's in a product (#1467,
       # auto-merge.yml decides it as well), and only when a reason
       # holds (git's, read here as auto-merge.yml reads them: the files, the
       # issue's and the pull request's labels, the kind's sensitive code)
