@@ -802,7 +802,9 @@ def migrate_pending(args):
             if not after:
                 return True, "the next page of repositories could not be read"
         return True, f"more than {MIGRATE_PAGES} pages of repositories"
-    except (RuntimeError, KeyError, TypeError, ValueError) as e:
+    except (RuntimeError, OSError, KeyError, TypeError, ValueError) as e:
+        # OSError: gh missing or not runnable. Uncaught, it would exit 1,
+        # which the sweep reads as "nothing left".
         return True, f"the labels could not be read ({str(e)[:200]})"
 
 

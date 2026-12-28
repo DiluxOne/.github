@@ -358,6 +358,9 @@ def test_c5_what_is_uncertain_searches(monkeypatch):
     rc, asked = pending_verb(monkeypatch, [many], "--owner", "o")
     assert rc == 0, "a list that reaches its page cap is pending"
     assert pending_verb(monkeypatch, [{}], "--bad")[0] == 0
+    # gh missing or not runnable: exit 1 is "nothing left", never a crash.
+    assert pending_verb(monkeypatch, [FileNotFoundError("gh")], "--owner", "o")[0] == 0
+    assert pending_verb(monkeypatch, [PermissionError("gh")], "--repo", "o/r")[0] == 0
 
 
 def test_c5_one_repository(monkeypatch):
