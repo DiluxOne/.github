@@ -96,3 +96,11 @@ def test_c3_a_required_plugin_given_as_an_expression_counts_as_none(tmp_path):
     rc, err, calls = run_setup(tmp_path, "${{ inputs.requires }}")
     assert rc == 0, err
     assert calls == [activate("example-plugin")]
+
+
+def test_c4_a_required_plugin_that_cannot_be_activated_fails_the_setup_naming_it(tmp_path):
+    rc, err, calls = run_setup(tmp_path, "base-plugin=DiluxOne/base@main,other-plugin=DiluxOne/other@main",
+                               fail_slug="base-plugin")
+    assert rc != 0
+    assert "::error::network-setup.sh: the required plugin 'base-plugin' could not be network-activated" in err
+    assert calls == [activate("base-plugin")]

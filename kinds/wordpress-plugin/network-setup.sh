@@ -13,7 +13,15 @@
 #      into the container as base64 on the command line (a fixed text: no
 #      input reaches the container's shell), or a site's /wp-admin/ is a
 #      404 and a browser cannot reach the network's other sites;
-#   3. the plugin activated with --network, under the name wp-env mounts
+#   3. the plugins the checkout declares in `requires-plugins-from`
+#      (#1846), each activated with --network, in the order declared and
+#      each once, as the "E2E (network)" job does: read with
+#      scripts/pre-pr.py required-plugins, each `<slug>` held to the
+#      pattern of scripts/required-plugins.sh (a slug that is no folder
+#      name fails before anything runs); one that cannot be activated fails
+#      the set-up, naming it, and the plugin is not activated, so the check
+#      reports the test as "could not run". None declared: nothing here;
+#   4. the plugin activated with --network, under the name wp-env mounts
 #      it under (#1823): SLUG (the checkout's folder name), unless the
 #      `mappings` of .wp-env.json, with .wp-env.override.json merged over
 #      it as wp-env does, map exactly one `wp-content/plugins/<name>` to
@@ -108,7 +116,8 @@ HTACCESS
   npx wp-env run tests-cli bash -c "echo $htaccess | base64 -d > /var/www/html/.htaccess"
   while IFS= read -r r; do
     [ -n "$r" ] || continue
-    wp plugin activate "$r" --network
+    wp plugin activate "$r" --network \
+      || { echo "::error::network-setup.sh: the required plugin '$r' could not be network-activated" >&2; return 1; }
   done <<<"$required"
   wp plugin activate "$slug" --network
 }
@@ -123,6 +132,7 @@ self_test() {
   cat > "$d/bin/npx" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$LOG"
+[ -n "${FAIL_SLUG:-}" ] && [ "$*" = "wp-env run tests-cli wp plugin activate $FAIL_SLUG --network" ] && exit 1
 case "$*" in
   *"core is-installed --network"*) [ -f "$STATE" ] ;;
   *"core multisite-convert"*) [ -n "${NO_NETWORK:-}" ] || : > "$STATE" ;;
@@ -161,6 +171,31 @@ STUB
   t "before anything runs" "$(wc -l < "$d/log" | tr -d ' ')" 0
   each ''
   t "no slug is refused" "$rc" 2
+
+  # The required plugins (#1846), from a checkout whose tests.yml calls
+  # plugin-tests-wp.yml with `requires-plugins-from`; FAIL_SLUG's
+  # activation fails in the stub.
+  mkdir -p "$d/req/my-plugin/.github/workflows"
+  req() {
+    printf 'jobs:\n  t:\n    uses: DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7\n    with:\n      requires-plugins-from: "%s"\n' "$1" \
+      > "$d/req/my-plugin/.github/workflows/tests.yml"
+    shift
+    pushd "$d/req/my-plugin" >/dev/null; each "$@"; popd >/dev/null
+  }
+  acts() { grep 'plugin activate' "$d/log" | sed 's/.*plugin activate \(.*\) --network/\1/' | tr '\n' ' '; }
+  : > "$d/state"
+  req "base=DiluxOne/base@main" my-plugin
+  t "one required plugin is activated first" "$(acts)" "base my-plugin "
+  req "b=DiluxOne/b@main,a=DiluxOne/a@v1,b=DiluxOne/b@main" my-plugin
+  t "two, in the order declared and each once" "$(acts)" "b a my-plugin "
+  t "and it succeeds" "$rc" 0
+  FAIL_SLUG=b req "b=DiluxOne/b@main,a=DiluxOne/a@v1" my-plugin
+  t "one that cannot be activated fails the set-up" "$rc" 1
+  t "naming it" "$(grep -c "the required plugin 'b' could not be network-activated" "$d/err")" 1
+  t "and activates nothing more" "$(acts)" "b "
+  req "Bad_Slug=DiluxOne/b@main" my-plugin
+  t "a required slug that is no folder name is refused" "$rc" 2
+  t "before anything runs" "$(wc -l < "$d/log" | tr -d ' ')" 0
 
   # The name wp-env mounts the checkout under (#1823), from a checkout
   # folder named my-plugin.
