@@ -28,6 +28,28 @@ set -euo pipefail
 
 wp() { npx wp-env run tests-cli wp "$@"; }
 
+# The slugs of the checkout's `requires-plugins-from` (#1846), one per
+# line, in the order declared and each once, read with the reader "Test
+# first" and `make pre-pr` fetch them with (scripts/pre-pr.py
+# required-plugins); each held to the folder-name pattern of
+# scripts/required-plugins.sh. Nothing when the checkout declares none.
+required_slugs() {
+  local reader value entry slug seen=" "
+  reader=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../scripts" && pwd)/pre-pr.py
+  value=$(python3 "$reader" required-plugins .) \
+    || { echo "::error::network-setup.sh: could not read requires-plugins-from" >&2; return 1; }
+  while IFS= read -r entry; do
+    entry=$(printf '%s' "$entry" | tr -d '[:space:]')
+    [ -n "$entry" ] || continue
+    slug=${entry%%=*}
+    [[ "$slug" =~ ^[a-z0-9][a-z0-9-]*$ ]] \
+      || { echo "::error::network-setup.sh: requires-plugins-from names no plugin folder: '$entry'" >&2; return 2; }
+    case "$seen" in *" $slug "*) continue ;; esac
+    seen="$seen$slug "
+    printf '%s\n' "$slug"
+  done < <(printf '%s\n' "$value" | tr ',' '\n')
+}
+
 # The name wp-env mounts the checkout under, from the mappings of
 # .wp-env.json and .wp-env.override.json (the override's entry winning);
 # prints nothing when no single mapping points at the working folder.
@@ -57,13 +79,14 @@ mapped_name() {
 }
 
 setup() {
-  local slug=${1:-} htaccess mapped
+  local slug=${1:-} htaccess mapped required r
   [[ "$slug" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::network-setup.sh: not a plugin folder name: '$slug'" >&2; return 2; }
   mapped=$(mapped_name)
   if [ -n "$mapped" ]; then
     [[ "$mapped" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::network-setup.sh: the .wp-env.json mapping names no plugin folder: '$mapped'" >&2; return 2; }
     slug=$mapped
   fi
+  required=$(required_slugs) || return $?
   wp core is-installed --network >/dev/null 2>&1 || wp core multisite-convert --title="Tests network"
   wp core is-installed --network >/dev/null 2>&1 \
     || { echo "::error::The tests site is not a network after converting it. WP-CLI's output above says why; the usual cause is a database that is not fresh (a wp-env volume kept from an earlier run, whose network already exists)." >&2; return 1; }
@@ -83,6 +106,10 @@ RewriteRule . index.php [L]
 HTACCESS
 )
   npx wp-env run tests-cli bash -c "echo $htaccess | base64 -d > /var/www/html/.htaccess"
+  while IFS= read -r r; do
+    [ -n "$r" ] || continue
+    wp plugin activate "$r" --network
+  done <<<"$required"
   wp plugin activate "$slug" --network
 }
 
