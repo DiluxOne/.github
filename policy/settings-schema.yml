@@ -98,6 +98,13 @@ files:
       read-by: [scripts/sync-repos.py, scripts/repos_conf.py]
       issue: "#451"
       says: Whether the merge queue is on where GitHub gives one.
+    - key: max-jobs-per-run
+      org: any
+      repo: any
+      limit: "a positive whole number; a repository's exception is repos.yml `max-jobs-per-run`"
+      read-by: [scripts/sync-repos.py]
+      issue: "#1809"
+      says: "The most jobs one workflow run may have at once (scripts/run-jobs.py counts its worst case): the daily drift check reports a workflow that can go over it or whose count cannot be told, and the merge queue is not turned on while a workflow that runs on `merge_group` can."
     - key: pre-pr
       org: any
       repo: stricter

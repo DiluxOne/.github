@@ -4045,6 +4045,62 @@ def branch_drift(repo, conf, default):
     return found
 
 
+_RUN_JOBS = []
+
+
+def run_jobs():
+    """scripts/run-jobs.py, loaded once: how many jobs a workflow run can
+    have at once (#1809)."""
+    if not _RUN_JOBS:
+        spec = importlib.util.spec_from_file_location("run_jobs", os.path.join(HERE, "run-jobs.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _RUN_JOBS.append(mod)
+    return _RUN_JOBS[0]
+
+
+def job_limit(name, conf, org_conf):
+    """#1809: the most jobs one workflow run of repository NAME may have at
+    once: its repos.yml `max-jobs-per-run`, else org.yml's; None when
+    neither says one (nothing is held to a limit)."""
+    got = repos_conf.value(conf, name, "max-jobs-per-run")
+    got = org_conf.get("max-jobs-per-run") if got is None else got
+    return got if isinstance(got, int) and not isinstance(got, bool) and got > 0 else None
+
+
+CALLED = {}
+
+
+def workflow_reader(files):
+    """read(repo, path, ref) for run-jobs.py's count(): a workflow of the
+    repository itself from FILES (its default branch's, already read), one
+    of another repository at the ref it names through the API, with the
+    token the run has, each read once a run; None when it cannot be."""
+    def read(repo, path, ref):
+        if repo is None:
+            return files.get(path)
+        key = (repo, path, ref)
+        if key not in CALLED:
+            out = gh("api", f"repos/{repo}/contents/{path}?ref={ref}", "-H", "Accept: application/vnd.github.raw", check=False)
+            CALLED[key] = out.stdout if out.returncode == 0 else None
+        return CALLED[key]
+    return read
+
+
+def job_lines(files, read, limit):
+    """#1809: the drift check's lines for the workflows (FILES, {path:
+    text}) that can run more jobs at once than LIMIT, or whose count cannot
+    be told. It only reports: no pull request fails on it."""
+    out = []
+    for path in sorted(files):
+        n, why = run_jobs().count(files[path], read)
+        if n is None:
+            out.append(f"`{path}`: how many jobs it can run at once cannot be told ({why}), so it cannot be held to the limit of {limit} (`max-jobs-per-run`)")
+        elif n > limit:
+            out.append(f"`{path}` can run {n} jobs at once, over the limit of {limit} (`max-jobs-per-run`)")
+    return out
+
+
 def sync_merge_queue(repo, conf, dry):
     """Turns the merge queue on or off for one repository (see `merge-queue`
     above): its ruleset and DX_MERGE_QUEUE."""
@@ -4763,6 +4819,10 @@ def drift(repo, conf, labels, block, current=0):
                 found.append(f"its workflow callers could not be compared: {str(exc)[:200]}")
         for w, r in pinned_calls(texts):
             found.append(f"calls `{w}` at `@{r}` instead of `@v{current}`: nothing is pinned to a commit in any repository (docs/workflows.md, #136)")
+        # #1809: the most jobs one of its workflow runs may have at once.
+        limit = job_limit(repo["name"], conf, sys.modules["org"].load())
+        if limit:
+            found += job_lines(files, workflow_reader(files), limit)
         # Said, never guessed: a ruleset that cannot be read is reported as
         # such, not as nothing to report.
         try:
@@ -6317,6 +6377,23 @@ def _said(fn):
     return out.getvalue()
 
 
+def central_workflow(joined):
+    """A stand-in's answer (an Out, or None when JOINED is another call) to
+    a read of one of the shared workflows at a ref (#1809, run-jobs.py
+    follows a caller into them): this checkout's file."""
+    prefix = f"api repos/{org.CENTRAL}/contents/.github/workflows/"
+    if not joined.startswith(prefix):
+        return None
+    path = os.path.join(CENTRAL, ".github", "workflows", joined[len(prefix):].split("?", 1)[0])
+    out = type("Out", (), {})()
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as fh:
+            out.stdout, out.returncode, out.stderr = fh.read(), 0, ""
+    else:
+        out.stdout, out.returncode, out.stderr = "", 1, "HTTP 404"
+    return out
+
+
 def ai_plugin_drift_test(check, conf, labels, block):
     """#552, C9: the daily drift check against a stand-in for gh lists
     nothing for the three repositories #552 adopts once they are in step:
@@ -6388,6 +6465,9 @@ def ai_plugin_drift_test(check, conf, labels, block):
             return Out(json.dumps([{"name": str(l["name"]), "color": str(l["color"]), "description": str(l.get("description", ""))} for l in labels]))
         if joined == base:
             return Out(json.dumps(settings))
+        central = central_workflow(joined)
+        if central is not None:
+            return central
         # #1809: its required checks come from a workflow that runs in the
         # queue, seen on its last pull request.
         wanted = required_checks_of(name) or []
@@ -6413,12 +6493,18 @@ def ai_plugin_drift_test(check, conf, labels, block):
                      **{"dx.mk": pre_pr.render_kind(tree["kind"]) if dx else None})
         saved_gh, saved_org, saved_rs = globals()["gh"], ORG, ORG_RULESETS
         globals()["gh"], ORG, ORG_RULESETS = fake, "o", None
+        CALLED.clear()
         try:
             state["dependabot"] = dependabot_wanted(repo, cfg, "main")[1]
             import contextlib
             import io
             with contextlib.redirect_stderr(io.StringIO()):  # the stack proposal's warning
-                return drift_or_reason(repo, cfg, labels, block, current)
+                got = drift_or_reason(repo, cfg, labels, block, current)
+            # #1809: the job limit's lines, checked on their own below (the
+            # shared workflows' matrices computed at run time say "cannot
+            # be told" in every repository whose callers reach them).
+            state["jobs"] = [l for l in got if l.endswith("(`max-jobs-per-run`)")]
+            return [l for l in got if l not in state["jobs"]]
         finally:
             globals()["gh"], ORG, ORG_RULESETS = saved_gh, saved_org, saved_rs
     adopted = {**conf, "repro": {"dilux-agentic-workflow": {"ways": {"pytest": way}}, "diluxone-mermaid": {"ways": {"pytest": way}}},
@@ -6433,6 +6519,10 @@ def ai_plugin_drift_test(check, conf, labels, block):
     for name in trees:
         got = lines_for(name, adopted)
         check(f"C9 (#552): the drift check lists nothing for {name}, in step", got == [], got)
+        # #1809: none of its callers goes over the limit; only those that
+        # reach a shared workflow's matrix computed at run time cannot be told.
+        check(f"#1809: {name}'s callers go over no limit, and cannot be told only through a shared workflow",
+              all("cannot be told (job `" in l and "calls `DiluxOne/.github/" in l for l in state["jobs"]), state["jobs"])
     check("C9 (#552): repos.yml keeps the catalog's no way by design, and needs no pre-pr exception for it",
           (repos_conf.value(conf, "diluxone-plugins-ai", "repro"), "pre-pr" in repos_conf.entry(conf, "diluxone-plugins-ai")), (False, False))
     got = lines_for("diluxone-mermaid", {**adopted, "repro": {}})
