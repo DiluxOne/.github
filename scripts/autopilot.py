@@ -11083,15 +11083,19 @@ def checks_log_text(pr, logs):
                            "the change made it fail: fix it in the change (its code or its tests), never by weakening or skipping the check.", logs)
 
 
-def rounds_spent(max_rounds, checks=False):
+def rounds_spent(max_rounds, checks=False, more=True):
     """The comment of a fix round past `autopilot-rounds` (#741), which hands
     the pull request to a person: its checks still fail, or its review still
-    blocks. A cap end (#696: CAP, first). Pure."""
+    blocks. While it has extensions left (`more`, #1642), the way past it
+    names `/autopilot more` too; past the last, only taking it over. A cap
+    end (#696: CAP, first). Pure."""
+    way = (f" Or a maintainer who decides comments `{MORE} <hint>` on the issue: one more round, which reads the hint "
+           f"(at most {MAX_EXTENSIONS} extensions).") if more else ""
     if checks:
         return stop_body(f"The autopilot spent its {max_rounds} rounds and its checks still fail: a person takes it from here.", "",
-                         "Fix what the failed checks at its head say and push, or take the pull request over.", mark=CAP, lead="")
+                         f"Fix what the failed checks at its head say and push, or take the pull request over.{way}", mark=CAP, lead="")
     return stop_body(f"The autopilot spent its {max_rounds} rounds and the review still blocks: a person takes it from here.", "",
-                     "Settle the review's open threads (a fix pushed, or an answer on each), or take the pull request over.", mark=CAP, lead="")
+                     f"Settle the review's open threads (a fix pushed, or an answer on each), or take the pull request over.{way}", mark=CAP, lead="")
 
 
 def conflict_note(conflicts, default, work=False):
@@ -19829,8 +19833,18 @@ def main(argv):
         print(f"waits for the model's usage limit until {model_when(reset)}")
         return 0
     if argv[:1] == ["rounds-spent"]:
-        # MAX, the rounds cap; CHECKS, true on a check round (#741).
-        print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true"))
+        # MAX, the rounds cap; CHECKS, true on a check round (#741); PR,
+        # whose board says whether extensions are left (#1642): a board
+        # edited by hand reads as none left, one that cannot be read leaves
+        # the way in, as cap-comment does.
+        more = True
+        if pr:
+            try:
+                st, intact = board_state(repo, pr, "pr")
+                more = intact and len(extensions(st)) < MAX_EXTENSIONS
+            except RuntimeError as err:
+                print(f"::warning::{err}", file=sys.stderr)
+        print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true", more))
         return 0
     if argv[:1] == ["next-run"]:
         # PR (#479, #802): from its board, `runs=` the next run's number,

@@ -916,7 +916,7 @@ ACTIONS = {
     QUEUE_BUG: "the check is fixed (its bug says which), then the pull request is re-queued",
     ELSEWHERE: "the issue in the other repository is carried out and closed by its merged pull request: then the hourly sweep decides this one again; nothing is pushed here meanwhile",
     MAIN_RED: "the checks that fail on the default branch too are fixed there (the issue says which), then they run again here on their own",
-    ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, or close it)",
+    ROUNDS_SPENT: "its checks still fail after the autopilot's rounds: read the failed check and decide (take it over, close it, or give it one more round with `/autopilot more <hint>` on the issue)",
     NOT_RERUN: "a check of the repository's own failed: the autopilot's next sweep runs it again, or starts a fix round from its output",
     NEXT_SWEEP: "nothing runs for it now: the autopilot's next sweep runs its red or missing checks again, or starts its fix round",
     REQUIRED_UNSTARTED: "find why GitHub could not start the required workflow at this head (its run ended in startup_failure, or there is none, and the sweep could not start it again), then push to start it",

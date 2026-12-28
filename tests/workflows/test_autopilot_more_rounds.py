@@ -85,7 +85,47 @@ def test_c3_someone_who_does_not_decide_changes_nothing(tmp_path, monkeypatch):
     assert "<!-- dx-autopilot-more-refused -->" in reply and "more runs or rounds" in reply and ISSUE_URL in reply, reply
     # Once answered, a repeat gets nothing at all.
     w.comments.append({"author": {"login": "dilux-bot[bot]"}, "createdAt": "2026-12-12T17:34:00Z",
-                       "body": reply.split("--body ", 1)[1]})
+                       "body": w.ap.more_reply("refused", ISSUE_URL)})
     w.calls.clear()
     assert w.more("fork-dev", "1", "/autopilot more\nTry X.") == 0
     assert board(w.fx, 8) == before and not w.replies() and not continues(w), w.calls
+
+
+def test_c4_the_rounds_stop_names_the_command_while_extensions_are_left():
+    ap = autopilot()
+    assert "more" in inspect.signature(ap.rounds_spent).parameters, "rounds_spent cannot tell extensions left"
+    assert "/autopilot more" in ap.rounds_spent(5) and "/autopilot more" in ap.rounds_spent(5, True)
+    assert "/autopilot more" not in ap.rounds_spent(5, more=False)
+    assert "/autopilot more" not in ap.rounds_spent(5, True, more=False)
+    # Taking it over stays a way past it, either way.
+    assert "take the pull request over" in ap.rounds_spent(5, more=False)
+
+
+def test_c4_the_rounds_spent_command_reads_the_extensions_left(tmp_path, monkeypatch, capsys):
+    w = World(tmp_path, monkeypatch, runs=3)
+    monkeypatch.setenv("MAX", "5")
+    monkeypatch.setenv("PR", "8")
+    assert w.ap.main(["rounds-spent"]) == 0
+    assert "/autopilot more" in capsys.readouterr().out
+    w.ap.set_board("o/r", 8, "pr", extensions=TWO)
+    assert w.ap.main(["rounds-spent"]) == 0
+    assert "/autopilot more" not in capsys.readouterr().out
+
+
+def test_c4_the_workflow_passes_the_pull_request_and_its_next_step_names_the_command():
+    from test_autopilot_more import ROOT
+    text = (ROOT / ".github/workflows/autopilot.yml").read_text(encoding="utf-8")
+    line = next(l for l in text.splitlines() if "autopilot.py rounds-spent" in l)
+    assert 'PR="$PR"' in line, line
+    nxt = next(l for l in text.splitlines() if "fix rounds are spent" in l and "no_round" in l)
+    assert "/autopilot more" in nxt, nxt
+
+
+def test_c4_the_board_names_the_command():
+    import importlib.util
+    from test_autopilot_more import ROOT
+    spec = importlib.util.spec_from_file_location("waiting_more", ROOT / "scripts/waiting.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    action = mod.ACTIONS[mod.ROUNDS_SPENT]
+    assert "/autopilot more" in action and "take it over" in action, action
