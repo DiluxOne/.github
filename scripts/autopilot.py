@@ -3882,14 +3882,18 @@ def setup_rerun_apply(repo, node, board, what, latest_ref):
     """The sweep's action on pull request NODE for setup_rerun's WHAT
     (#1515): `rerun`, the failed jobs of each completed run at its head that
     ended in failure or timed_out (the newest of each workflow) run again,
-    and `setup_rerun_head`/`setup_rerun_ref` go on its board even when GitHub
-    refuses, so a refusal is not asked again every hour; `continue`,
+    after `setup_rerun_head`/`setup_rerun_ref` go on its board, so a refusal,
+    or a board that cannot be written, is not asked again every hour; `continue`,
     `autopilot:continue` on the issue it closes first, then the engine's
     `needs-human` off and the stop's keys cleared. Raises when its runs, or
     the issue it closes, cannot be read, or a label cannot be set."""
     n, head = node.get("number"), str(node.get("headRefOid") or "")
     if what == "rerun":
         runs = latest_runs(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs"))
+        # The board first: a board that cannot be written re-runs nothing,
+        # so the next sweep never re-runs a red head twice under one release.
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, n, "pr", setup_rerun_head=head, setup_rerun_ref=latest_ref)
         for r in runs:
             if r.get("head_sha", head) != head or r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
                 continue
@@ -3898,11 +3902,9 @@ def setup_rerun_apply(repo, node, board, what, latest_ref):
                 print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again on the latest release.")
             except RuntimeError as err:
                 print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
-        with contextlib.redirect_stdout(sys.stderr):
-            set_board(repo, n, "pr", setup_rerun_head=head, setup_rerun_ref=latest_ref)
         return
     if what == "continue":
-        issues = [i.get("number") for i in pr_json(repo, n, "number").get("closingIssuesReferences") or [] if isinstance(i, dict)]
+        issues = [i.get("number") for i in pr_json(repo, n, "closingIssuesReferences").get("closingIssuesReferences") or [] if isinstance(i, dict)]
         if len(issues) != 1:
             raise RuntimeError(f"#{n} closes {len(issues)} issues, not one: no continue is asked for")
         gh("issue", "edit", str(issues[0]), "--repo", repo, "--add-label", "autopilot:continue")
@@ -20327,7 +20329,10 @@ def main(argv):
         cause = setup_stop_cause(test_first_unrunnable("\n".join(text for job, text, error in logs
                                                                   if str(job.get("name") or "").startswith(TEST_FIRST_JOB))))
         try:
-            head = pr_json(repo, pr, "headRefOid")["headRefOid"] if cause else None
+            # The head the failed run ran on, not one pushed since.
+            ran = next((str(job.get("head_sha")) for job, _, _ in logs
+                        if str(job.get("name") or "").startswith(TEST_FIRST_JOB) and job.get("head_sha")), "")
+            head = (ran or pr_json(repo, pr, "headRefOid")["headRefOid"]) if cause else None
             with contextlib.redirect_stdout(sys.stderr):
                 set_board(repo, pr, "pr", setup_stop=cause or None, setup_stop_head=head, setup_stop_ref=(engine_commit() or None) if cause else None)
         except (RuntimeError, ValueError, KeyError, TypeError) as err:

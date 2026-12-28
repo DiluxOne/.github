@@ -98,9 +98,12 @@ class World:
             if a[:1] == ["api"] and a[1].startswith("repos/o/r/actions/runs?"):
                 return json.dumps([{"workflow_runs": self.runs, "total_count": len(self.runs)}])
             if a[:3] == ["pr", "view", "8"]:
-                return json.dumps({"number": 8, "body": "## Why\n\nCloses #7.\n", "headRefName": "fix/7-x", "isCrossRepository": False,
+                # Only the fields asked for after --json, as gh answers: a
+                # stub that answers every field hides a wrong field name.
+                asked = a[a.index("--json") + 1].split(",")
+                return json.dumps({k: v for k, v in {"number": 8, "body": "## Why\n\nCloses #7.\n", "headRefName": "fix/7-x", "isCrossRepository": False,
                                    "author": {"login": "dilux-bot[bot]"}, "labels": [{"name": "autopilot"}, {"name": "needs-human"}],
-                                   "closingIssuesReferences": [{"number": 7}], "headRefOid": HEAD})
+                                   "closingIssuesReferences": [{"number": 7}], "headRefOid": HEAD}.items() if k in asked})
             return ""
 
         monkeypatch.setattr(ap, "gh", fake_gh)
@@ -196,6 +199,37 @@ def test_a_rerun_github_refuses_is_recorded_and_not_asked_every_hour(tmp_path, m
     w.calls.clear()
     assert w.ap.main(["sweep", "setup-rerun"]) == 0
     assert not w.reran()
+
+
+def test_a_board_that_cannot_be_written_reruns_nothing(tmp_path, monkeypatch):
+    # The board is written before the re-run is asked: when it cannot be,
+    # nothing re-runs, so the next sweep cannot re-run a red head twice
+    # under one release.
+    w = World(tmp_path, monkeypatch, pr(), board=stopped())
+    real = w.ap.set_board
+
+    def failing(repo, n, kind, **keys):
+        if "setup_rerun_head" in keys:
+            raise RuntimeError("HTTP 502")
+        return real(repo, n, kind, **keys)
+
+    monkeypatch.setattr(w.ap, "set_board", failing)
+    assert w.ap.main(["sweep", "setup-rerun"]) != 0
+    assert not w.reran(), w.calls
+
+
+def test_checks_stop_records_the_head_the_failed_run_ran_on(tmp_path, monkeypatch):
+    # A push between the failed run and checks-stop: the head recorded is
+    # the failed job's, not the pull request's newer one.
+    w = World(tmp_path, monkeypatch, pr())
+    monkeypatch.setenv("PR", "8")
+    ran = "f" * 40
+    job = {"id": 900, "name": "test-first / Test first", "html_url": "https://x/900", "head_sha": ran}
+    monkeypatch.setattr(w.ap, "failed_checks_of", lambda repo, n: [job])
+    monkeypatch.setattr(w.ap, "job_log", lambda repo, j: (SETUP + "\nLast error lines of `tests/test_x.py` at the base:\n```\nnpm ERR! boom\n```\n", ""))
+    monkeypatch.setattr(w.ap, "engine_commit", lambda: ENGINE_A)
+    assert w.ap.main(["checks-stop"]) == 0
+    assert w.board().get("setup_stop_head") == ran
 
 
 STEP = "Run again the checks an engine set-up failure stopped"
