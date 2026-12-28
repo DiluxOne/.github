@@ -1073,7 +1073,9 @@ jobs:
       # as an autopilot pull request's do (head-checks' steps, with this
       # token's actions: write); once one is still red after them, one Task
       # issue that names it is opened with the lane's label, for the
-      # autopilot to work on its own branch. Once the autopilot's pull
+      # autopilot to work on its own branch, which starts at Dependabot's
+      # head (#1494: autopilot.yml's draft step), so the agent never merges
+      # Dependabot's branch. Once the autopilot's pull
       # request of that issue is open, Dependabot's is closed with a link
       # to it; when the autopilot stops on it (`needs-human`) or the issue
       # closes unfinished, Dependabot's, the issue and the autopilot's own

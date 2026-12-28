@@ -18533,6 +18533,8 @@ def _too_old_apply(repo, pr, head, old, state, call, board, renew):
 # request as any (head_check_steps); once one is still red after its
 # re-runs, it opens one Task issue that names it, lane-accepted
 # (autonomy.dependabot_accepts). The autopilot works that issue on its own
+# branch, which starts at Dependabot's head (#1494, dependabot_start, set by
+# autopilot.yml's draft step), so the agent never merges Dependabot's
 # branch; its pull request supersedes Dependabot's, which the sweep closes
 # with a link to it. When it cannot (its run stops, or the issue closes
 # unfinished), the sweep closes Dependabot's, the issue and the autopilot's
