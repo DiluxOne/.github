@@ -84,3 +84,15 @@ def test_c2_two_required_plugins_are_network_activated_in_the_order_declared(tmp
     rc, err, calls = run_setup(tmp_path, "zeta-plugin=DiluxOne/zeta@main,\nalpha-plugin=DiluxOne/alpha@v1")
     assert rc == 0, err
     assert calls == [activate("zeta-plugin"), activate("alpha-plugin"), activate("example-plugin")]
+
+
+def test_c3_with_no_required_plugin_only_the_plugin_is_activated(tmp_path):
+    rc, err, calls = run_setup(tmp_path, None)
+    assert rc == 0, err
+    assert calls == [activate("example-plugin")]
+
+
+def test_c3_a_required_plugin_given_as_an_expression_counts_as_none(tmp_path):
+    rc, err, calls = run_setup(tmp_path, "${{ inputs.requires }}")
+    assert rc == 0, err
+    assert calls == [activate("example-plugin")]
