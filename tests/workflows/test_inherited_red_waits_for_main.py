@@ -410,7 +410,7 @@ def test_c6_an_unfinished_job_at_mains_head_gives_way_to_its_last_completed_run(
 def test_c6_the_failed_prepr_is_compared_with_the_last_completed_run_instead_of_refusing(monkeypatch):
     ap = autopilot()
     _, runs = fallback_fns(ap)
-    head = [{"id": 70, "name": "CI", "workflow_id": 1, "status": "in_progress", "conclusion": None, "head_sha": MAIN}]
+    head = [{"id": 70, "name": "CI", "workflow_id": 1, "event": "push", "status": "in_progress", "conclusion": None, "head_sha": MAIN}]
     last = [{"id": 60, "name": "CI", "workflow_id": 1, "status": "completed", "conclusion": "failure", "head_sha": OLD,
              "event": "push", "head_repository": {"full_name": "o/r"}, "repository": {"full_name": "o/r"}, "created_at": "2026-12-20T10:00:00Z"}]
     merged = runs(head, last)
