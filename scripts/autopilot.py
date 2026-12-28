@@ -5094,7 +5094,10 @@ def blockers(repo, number):
 
 def core_can_move(draft, labels, lane_labels, blocked):
     """#1392 C6, C7: whether an open autopilot pull request holds the core.
-    A ready one always does. A draft does while it can move: its issue
+    DRAFT=False always holds. With DRAFT=True, it holds while it can move:
+    core_others asks it so for a draft and also for a ready one (#1486),
+    which lets go when its issue is not accepted; it passes `blocked` only
+    for a draft, so a ready one is never released for a blocker. Its issue
     accepted (`accepted`, or a label of `lane_labels`, the lanes that
     accept by policy) and no open issue blocking it (`blocked`, blockers(),
     #1347; None, unread, counts as none: the draft keeps holding, never

@@ -178,23 +178,21 @@ def actions_used(text):
     return set(re.findall(r"uses:\s*\./(?:\.dx-central/)?\.github/actions/([A-Za-z0-9._-]+)", text))
 
 
-def test_c1_once_merged_every_step_finds_its_action_in_the_same_commit(tmp_path):
-    # A pull request that adds .github/actions/x and a step that uses it:
-    # merged, main holds both, and the review reads main's .dx-central.
-    tree = tmp_path / "main"
-    (tree / ".github/actions/x").mkdir(parents=True)
-    (tree / ".github/actions/x/action.yml").write_text("runs: {using: composite, steps: []}\n", encoding="utf-8")
-    step = "      - uses: ./.dx-central/.github/actions/x\n"
-    used = actions_used((WF / "claude-review.yml").read_text(encoding="utf-8") + step)
-    assert "x" in used
-    def present(root):
-        return {p.name for p in (root / ".github/actions").iterdir() if (p / "action.yml").is_file()}
+def present(root):
+    return {p.name for p in (root / ".github/actions").iterdir() if (p / "action.yml").is_file()}
 
-    assert used <= present(ROOT) | present(tree), used - present(ROOT) - present(tree)
-    # And main as it is: every action a workflow uses is there.
-    for wf in WF.glob("*.yml"):
-        missing = actions_used(wf.read_text(encoding="utf-8")) - present(ROOT)
-        assert not missing, (wf.name, missing)
+
+def test_c1_once_merged_every_step_finds_its_action_in_the_same_commit():
+    # Merged, main holds a step and its action in one commit, and the review
+    # reads main's .dx-central: so every action a workflow of this tree uses
+    # must be in this same tree. It fails on a step whose action is missing.
+    have = present(ROOT)
+    used_by = {wf.name: actions_used(wf.read_text(encoding="utf-8")) for wf in WF.glob("*.yml")}
+    assert any(used_by.values()), "no workflow uses a local action: the check reads nothing"
+    for name, used in used_by.items():
+        assert not used - have, (name, used - have)
+    # And the check sees a missing one: a step naming an action not in the tree.
+    assert actions_used("      - uses: ./.dx-central/.github/actions/not-here-1486\n") - have == {"not-here-1486"}
 
 
 def test_c1_no_job_that_holds_a_secret_puts_the_heads_actions_over_dx_central():
