@@ -10523,7 +10523,8 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     (fixable_refusal): `autopilot:continue` on the issue it closes, whose
     run's next-step answers `fix`, and on its board `refusal_fix_head`,
     `_kind`, `_why` and the rounds spent then (`_rounds`), with EXTRA
-    (C4's test and checks); once per head and only while rounds are left
+    (C4's test and checks); once per head and kind (#1782: the kinds asked
+    at the head in `refusal_fix_kinds`) and only while rounds are left
     under `cap`. Returns `asked` (asked now, or already at this head and
     its round not run yet), or "" when a person has it: not fixable, the
     rounds spent (C7), or the round ran at this head and it still refuses.
@@ -10533,16 +10534,30 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     if not kind or not head:
         return ""
     done = board.get("rounds") if isinstance(board.get("rounds"), int) else 0
+    kinds = [kind]
     if board.get("refusal_fix_head") == head:
-        asked_at = board.get("refusal_fix_rounds")
-        return "asked" if isinstance(asked_at, int) and done <= asked_at else ""
+        # A board that names no kind (written before kinds were) cannot tell
+        # a new reason from the old one: the same head, as before.
+        if board.get("refusal_fix_kind") in (kind, None, ""):
+            asked_at = board.get("refusal_fix_rounds")
+            return "asked" if isinstance(asked_at, int) and done <= asked_at else ""
+        # #1782: the same head refused for a new reason gets its own round;
+        # a reason already asked at this head is a person's, so a refusal
+        # alternating at a head that never moves asks no rounds without end
+        # (a round with no push spends no `rounds`).
+        asked = board.get("refusal_fix_kinds")
+        if not isinstance(asked, list):
+            asked = [board.get("refusal_fix_kind")] if board.get("refusal_fix_kind") else []
+        if kind in asked:
+            return ""
+        kinds = [*asked, kind]
     if not rounds_left(board, cap):
         return ""
     # The label first, the board second, as in own_fix_apply.
     if issue and "autopilot:continue" not in (issue_labels or []):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
-    set_board(repo, pr, "pr", refusal_fix_head=head, refusal_fix_kind=kind, refusal_fix_why=one_line(why, 500), refusal_fix_rounds=done,
-              **(extra or {}))
+    set_board(repo, pr, "pr", refusal_fix_head=head, refusal_fix_kind=kind, refusal_fix_kinds=kinds, refusal_fix_why=one_line(why, 500),
+              refusal_fix_rounds=done, **(extra or {}))
     return "asked"
 
 
