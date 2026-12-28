@@ -695,7 +695,8 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
     hash are those of the first read; then reads it back, and a key another
     writer wrote over (a lost update) is written again. `changes` may be a
     callable of the fresh state (the migration's), applied as set_keys; an
-    empty result writes nothing. A state edited by hand raises HandEdited;
+    empty result writes nothing, and so does a text equal to the body just
+    read (#1630 C2). A state edited by hand raises HandEdited;
     after `attempts`, NotWritten. Returns the state written. Pure but for
     read, patch, nap and rand."""
     nap = nap or time.sleep
@@ -718,6 +719,10 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
             first = st if first is None else first
             want = merge_changes(st, first, ch)
         text = render(want)
+        # #1630 C2: the text already on GitHub is not written again, nor
+        # read again: what a write would leave there is there.
+        if cid is not None and text == body:
+            return want
         cid2, body2, at2 = read(True)
         if (cid2, at2, sha(body2 or "")) == (cid, at, sha(body or "")):
             patch(cid, text)
@@ -2141,7 +2146,7 @@ Normal
         moving["at"] += 1
         return 1, BOARD, moving["at"]
     try:
-        write_board(moving_read, lambda c, t: 1 / 0, lambda st: BOARD, {"b": 1, "a": 2}, nap=lambda s: None)
+        write_board(moving_read, lambda c, t: 1 / 0, lambda st: BOARD + state_block(st), {"b": 1, "a": 2}, nap=lambda s: None)
         check("#1441 write_board: a board that keeps changing is not written", "written", "not written")
     except NotWritten as e:
         check("#1441 write_board: 5 attempts, then NotWritten naming the keys", (e.attempts, e.keys, moving["at"]), (5, ["a", "b"], 10))

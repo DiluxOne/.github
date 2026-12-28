@@ -14841,10 +14841,15 @@ def _refresh_board(repo, number):
     env["BODY"] = tmp
     board = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "board"], env=env,
                            capture_output=True, text=True, check=True).stdout.strip()
-    ids = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq",
-             '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '")) and (.body | startswith("<!-- dx-board -->"))) | .id').split()
-    if ids:
-        gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{ids[-1]}", "-f", f"body={board}")
+    # #1630 C2: the board's id and body read together; the same text is not
+    # written again.
+    found = [json.loads(line) for line in gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq",
+             '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '")) and (.body | startswith("<!-- dx-board -->"))) | {id, body}').splitlines()
+             if line.strip()]
+    if found:
+        if (found[-1].get("body") or "") == board:
+            return
+        gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{found[-1]['id']}", "-f", f"body={board}")
     else:
         gh("issue", "comment", str(number), "--repo", repo, "--body", board)
 

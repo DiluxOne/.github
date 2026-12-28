@@ -3,6 +3,7 @@ nothing. Each criterion keeps what is written, who is mentioned and which
 token is used as today; only calls whose answer is already known are left
 out."""
 import importlib.util
+import json
 import re
 from pathlib import Path
 
@@ -135,3 +136,81 @@ def test_c1_the_sweep_keeps_one_cache_per_pass_and_reads_fresh_before_a_start():
     # continue asked again, and the start.
     assert len(fresh) == 8, calls
     assert len(calls) - len(fresh) == 1, "only the core's queue reads the pass's state"
+
+
+# --- C2: a board whose text did not change ---------------------------------
+
+def test_c2_an_unchanged_board_is_not_written(tmp_path):
+    receipts = load("receipts_1630", "scripts/receipts.py")
+    render = lambda st: "<!-- dx-board -->\n" + "".join(f"{k}={st[k]}\n" for k in sorted(st))
+    reads, patches = [], []
+    state = {"phase": "draft", "rounds": 2}
+    body = render(state)
+
+    def read(check):
+        reads.append(check)
+        return 5, body, "t1"
+
+    def patch(cid, text):
+        patches.append((cid, text))
+
+    # The board as GitHub has it: its body is the rendered state.
+    receipts.parse_state = lambda b: (dict(state), True)
+    got = receipts.write_board(read, patch, render, {"rounds": 2}, nap=lambda s: None)
+    assert patches == [], "the same text is never written again"
+    assert reads == [False], "and it is not read again, before or after"
+    assert got == {"phase": "draft", "rounds": 2}, "the state it returns is the one today's write returns"
+
+
+def test_c2_a_changed_board_is_written_and_read_back(tmp_path):
+    receipts = load("receipts_1630_changed", "scripts/receipts.py")
+    render = lambda st: "<!-- dx-board -->\n" + "".join(f"{k}={st[k]}\n" for k in sorted(st))
+    board = {"state": {"phase": "draft", "rounds": 1}}
+    reads, patches = [], []
+
+    def read(check):
+        reads.append(check)
+        return 5, render(board["state"]), "t1"
+
+    def patch(cid, text):
+        patches.append((cid, text))
+        board["state"] = {"phase": "draft", "rounds": 2}
+
+    receipts.parse_state = lambda b: ({"phase": "draft", "rounds": int(b.split("rounds=")[1].split()[0])}, True)
+    got = receipts.write_board(read, patch, render, {"rounds": 2}, nap=lambda s: None)
+    assert len(patches) == 1 and reads == [False, True, True]
+    assert got == {"phase": "draft", "rounds": 2}
+
+
+def refresh(monkeypatch, tmp_path, on_github):
+    """autopilot.py's _refresh_board with gh stood in: the board on GitHub
+    is ON_GITHUB; what it renders is `BOARD`."""
+    import subprocess
+    ap = load("autopilot_1630_refresh", "scripts/autopilot.py")
+    calls = []
+
+    def run(cmd, **kw):
+        calls.append(cmd)
+        out = "the body" if cmd[0] == "gh" else "BOARD\n"
+        return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr="")
+
+    def gh(*args, **kw):
+        calls.append(args)
+        if args[0] == "api" and args[1].startswith(f"repos/{REPO}/issues/7/comments"):
+            return "".join(json.dumps({"id": i, "body": b}) + "\n" for i, b in on_github)
+        return ""
+
+    monkeypatch.setattr(ap.subprocess, "run", run)
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    ap._refresh_board(REPO, 7)
+    return [c for c in calls if "PATCH" in c or c[:2] == ("issue", "comment")]
+
+
+def test_c2_refresh_board_skips_the_same_text(monkeypatch, tmp_path):
+    assert refresh(monkeypatch, tmp_path, [(3, "old"), (4, "BOARD")]) == []
+
+
+def test_c2_refresh_board_writes_a_new_text(monkeypatch, tmp_path):
+    assert refresh(monkeypatch, tmp_path, [(4, "BOARD before")]) == [("api", "-X", "PATCH", f"repos/{REPO}/issues/comments/4", "-f", "body=BOARD")]
+    assert refresh(monkeypatch, tmp_path, [])[0][:2] == ("issue", "comment")
