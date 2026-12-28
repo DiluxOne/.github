@@ -1,0 +1,57 @@
+"""#1642: `/autopilot more` on an issue whose autopilot pull request spent its
+fix rounds (`autopilot-rounds`, the board's `rounds`). A decider's command
+gives it one more round, with the rest of the comment as its hint, as an
+extension (at most MAX_EXTENSIONS, shared with the runs); anyone else changes
+nothing; and the stop at the rounds cap names the command while extensions
+are left."""
+import inspect
+
+from test_autopilot_more import ISSUE_URL, World, autopilot, board
+from test_autopilot_more_ready import continues, ready_world
+
+
+def rounds_cap(ap):
+    return int(ap.autonomy.policy_in_force().get("autopilot-rounds", 3))
+
+
+def spent_world(tmp_path, monkeypatch, extensions=()):
+    """Ready #8, below its runs cap (3 of 5), its rounds spent, needs-human on it."""
+    w = ready_world(tmp_path, monkeypatch, runs=3)
+    state = {"rounds": rounds_cap(w.ap)}
+    if extensions:
+        state["extensions"] = list(extensions)
+    w.ap.set_board("o/r", 8, "pr", **state)
+    w.calls.clear()
+    return w
+
+
+def test_c1_a_decider_gives_a_spent_pull_request_one_round_that_reads_the_hint(tmp_path, monkeypatch):
+    w = spent_world(tmp_path, monkeypatch)
+    assert w.more("boss", "0", "/autopilot more\nTry X.") == 0
+    st = board(w.fx, 8)
+    assert len(st.get("extensions") or []) == 1, f"no extension recorded: {st}"
+    assert st["extensions"][0]["by"] == "boss"
+    assert st.get("answered_stop"), f"no answered_stop on the board: {st}"
+    assert "api -X DELETE repos/o/r/issues/8/labels/needs-human" in w.calls and "needs-human" not in w.pr_labels
+    assert continues(w), w.calls
+    [reply] = w.replies()
+    assert "one more round" in reply and "extension 1 of 2" in reply, reply
+    # The round's fix prompt reads the hint, after the rounds stop.
+    ap = w.ap
+    comments = [
+        {"author": {"login": "boss"}, "createdAt": "2026-12-12T10:00:00Z", "body": "an older note"},
+        {"author": {"login": "dilux-bot[bot]"}, "createdAt": "2026-12-12T17:30:36Z", "body": ap.rounds_spent(rounds_cap(ap))},
+        {"author": {"login": "boss"}, "createdAt": "2026-12-12T17:33:00Z", "body": "/autopilot more\nTry X."},
+    ]
+    got = ap.answers(comments, {"boss"}, ended_only=True, from_more=True)
+    assert got == "boss: Try X.", got
+
+
+def test_c1_the_planner_treats_spent_rounds_like_the_runs_cap():
+    ap = autopilot()
+    st = {"runs": [{"n": n, "free": False} for n in range(1, 4)], "rounds": 5}
+    assert "rounds_out" in inspect.signature(ap.more_plan).parameters, "more_plan cannot tell spent rounds"
+    plan = ap.more_plan(True, st, True, 5, False, False, True, rounds_out=True)
+    assert plan["go"] is True and plan["reply"] == "round", plan
+    # Below both caps, a ready pull request still resumes (#1104).
+    assert ap.more_plan(True, st, True, 5, False, False, True, rounds_out=False)["reply"] == "resumed"
