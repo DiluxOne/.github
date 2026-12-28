@@ -2371,6 +2371,71 @@ def workflows_drop(repo, pr, entry, patch, why):
     return 0
 
 
+# #1544: the names a line of `no-widening.py workflow-patch` gives, which
+# the accepted PRD can ask for by name. Any other line (an unpinned action,
+# another owner's code, new or changed code that holds a secret, a file that
+# is no workflow, what could not be told, `*` or `(inherit)`) has none.
+WF_PERMS = re.compile(r"^(?:the workflow's permissions raised \(([^()]+)\)|job \S+ gets (.+) it did not have)$")
+WF_SECRETS = re.compile(r"^job \S+ reads or passes (.+)$")
+WF_TRIGGER = re.compile(r"^a new (\S+) trigger$")
+WF_NAME = re.compile(r"^[A-Za-z_][\w-]*$")
+
+
+def wf_token(text, name):
+    """Whether NAME is a whole token of TEXT (#1544): not part of a longer
+    word, a dotted name or a path. Pure."""
+    return re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text) is not None
+
+
+def workflows_named(lines, prd):
+    """The lines of LINES (`no-widening.py workflow-patch`'s) that the
+    accepted PRD asks for by name (#1544 C5), in their order: a permission
+    as `scope: write` (the line names the scope raised, never its level, so
+    only the highest counts), a secret as `secrets.X` or `X`, a trigger by
+    its name, each a whole token of the PRD's Scope or Acceptance criteria.
+    A line with no name to pull out is never named. Only the PRD's text is
+    read; the caller passes it only when its seal holds. Pure."""
+    text = "\n".join(t for h, t in schema.parse(prd or "")[0] if h in ("Scope", "Acceptance criteria"))
+    out = []
+    for line in lines or []:
+        line = str(line).strip()
+        what = line.partition(": ")[2] if WORKFLOW_LINE.match(line) else ""
+        names = []
+        m = WF_PERMS.match(what)
+        if m:
+            scopes = [x.strip() for x in (m.group(1) or m.group(2)).split(",")]
+            names = [[f"{x}: write"] for x in scopes] if all(WF_NAME.match(x) for x in scopes) else []
+        elif WF_SECRETS.match(what):
+            keys = [x.strip() for x in WF_SECRETS.match(what).group(1).split(",")]
+            names = [[f"secrets.{x}", x] for x in keys] if all(WF_NAME.match(x) for x in keys) else []
+        elif WF_TRIGGER.match(what) and WF_NAME.match(WF_TRIGGER.match(what).group(1)):
+            names = [[WF_TRIGGER.match(what).group(1)]]
+        if names and all(any(wf_token(text, n) for n in alts) for alts in names):
+            out.append(line)
+    return out
+
+
+WORKFLOW_LINE = re.compile(r"^\.github/workflows/[^/:\s]+\.ya?ml: ")
+
+
+def workflows_prd(repo, number):
+    """The accepted issue NUMBER's body when its PRD's seal holds
+    (`receipts.py verify-prd` says "match"), else "" (#1544): an edited
+    issue, one never sealed or one that cannot be read names nothing."""
+    if not number:
+        return ""
+    try:
+        body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
+    except (RuntimeError, ValueError, AttributeError):
+        return ""
+    tmp = os.path.join(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()), f"workflows-prd-{number}.md")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    seal = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "verify-prd"], capture_output=True, text=True,
+                          env=dict(os.environ, NUMBER=str(number), BODY=tmp, GITHUB_REPOSITORY=repo)).stdout.strip()
+    return body if seal == "match" else ""
+
+
 def workflows_refuse(repo, pr, entry, patch, lines, rc):
     """A patch that widens (or that the check could not read, which counts
     as a widening) is not pushed (#1304 C2): each widening goes on the board
@@ -14427,6 +14492,19 @@ Clamp the value in Sum::add.
            engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask: "unsure"})), "h").split(":")[0],
            engine_refusal(eng_asks, dict(q_rec, widens=["a token for '.families' in two jobs"]), "h").split(":")[0]],
           ["a 'b' 'c' 'd'", False, "", "widening not asked", "widening not asked", "widening not asked"])
+    wf_prd = "### Scope\n\n- `contents: write` and `secrets.DEPLOY` on a `workflow_dispatch`.\n\n### Out of scope\n\n- `issues: write`\n"
+    wf_at = ".github/workflows/n.yml: "
+    check("#1544 C5 workflows_named: a permission, a secret and a trigger the Scope names; nothing else, nothing outside it",
+          [workflows_named([wf_at + "job a gets contents it did not have", wf_at + "job a reads or passes DEPLOY",
+                            wf_at + "a new workflow_dispatch trigger"], wf_prd) == [wf_at + "job a gets contents it did not have",
+                                                                                   wf_at + "job a reads or passes DEPLOY",
+                                                                                   wf_at + "a new workflow_dispatch trigger"],
+           workflows_named([wf_at + "job a gets issues it did not have"], wf_prd),
+           workflows_named([wf_at + "the workflow's permissions raised (contents, issues)"], wf_prd),
+           workflows_named([wf_at + "x/y@v1 is not pinned to a full commit SHA", wf_at + "job a gets * it did not have",
+                            "the check could not tell (exit 2): x"], wf_prd + "x/y@v1 *"),
+           workflows_named([wf_at + "job a gets contents it did not have"], "")],
+          [True, [], [], [], []])
     check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
           [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
            engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
@@ -21219,12 +21297,25 @@ def main(argv):
             return workflows_drop(repo, pr, entry, patch, "the patch no longer applies at the pull request's head")
         commit = workflows_commit(workdir, patch, pr)
         lines, rc = workflows_widening(workdir, head, commit)
-        if rc != 0:
+        asked = []
+        if rc == 1 and lines:
+            # #1544 C5: a widening the accepted issue asks for by name, its
+            # PRD read only when its seal holds, is pushed; its merge still
+            # waits for the second review's `yes` and G7 at the head.
+            named = workflows_named(lines, workflows_prd(repo, os.environ.get("NUMBER", "")))
+            asked = lines if len(named) == len(lines) else []
+        if rc != 0 and not asked:
             return workflows_refuse(repo, pr, entry, patch, lines, rc)
+        if asked:
+            set_board(repo, pr, "pr", workflows_asked={"sha256": entry.get("sha256", ""), "lines": asked[:20]})
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                 fh.write(f"go=true\nhead={head}\nbranch={view.get('headRefName')}\n")
-        print(f"#{pr}'s workflow patch widens nothing: it is pushed onto {head}.")
+        if asked:
+            print(f"#{pr}'s workflow patch widens only what its accepted issue asks for by name: it is pushed onto {head}, "
+                  "and the second review is asked for it at the head.\n" + "\n".join(asked))
+        else:
+            print(f"#{pr}'s workflow patch widens nothing: it is pushed onto {head}.")
         return 0
     if argv[:1] == ["workflows-push"]:
         # #1304: after `workflows-check` said go. The commit it made in
