@@ -391,7 +391,9 @@ repro:
         - bash {kind}/offline-setup.sh apply
         - core=$(bash {kind}/wp-core.sh) && WP_ENV_CORE=$core npx wp-env start
         - bash {kind}/offline-setup.sh block
-      run: npx wp-env run tests-cli sh -c "cd wp-content/plugins/${PWD##*/} && php vendor/bin/phpunit -c phpunit-integration.xml --log-junit build/dx-repro-junit.xml {test}"
+      # wp-env mounts the plugin where .wp-env.json maps it, which can be
+      # named otherwise than the working folder (#1815): plugin-folder.py.
+      run: npx wp-env run tests-cli sh -c "cd wp-content/plugins/$(python3 {kind}/plugin-folder.py) && php vendor/bin/phpunit -c phpunit-integration.xml --log-junit build/dx-repro-junit.xml {test}"
       relay:
         bin: node_modules/.bin/wp-env
         script: "{kind}/wp-env-relay.py"
@@ -412,8 +414,9 @@ repro:
         - bash {kind}/offline-setup.sh block
       # The site never reaches wordpress.org (#1147): the runner fetches the
       # theme the report names, and WP-CLI installs it from the file
-      # (`--force`: a theme the site bundles is replaced and activated).
-      theme: mkdir -p build && curl -fsSL --max-time 120 -o build/dx-theme.zip "https://downloads.wordpress.org/theme/{theme}.latest-stable.zip" && npx wp-env run cli wp theme install "wp-content/plugins/${PWD##*/}/build/dx-theme.zip" --force --activate
+      # (`--force`: a theme the site bundles is replaced and activated),
+      # under the folder wp-env mounts the plugin in (#1815).
+      theme: mkdir -p build && curl -fsSL --max-time 120 -o build/dx-theme.zip "https://downloads.wordpress.org/theme/{theme}.latest-stable.zip" && npx wp-env run cli wp theme install "wp-content/plugins/$(python3 {kind}/plugin-folder.py)/build/dx-theme.zip" --force --activate
       run: npx playwright test -c playwright.dx-repro.config.ts --project=chromium {test}
       # A repository's global setup and teardown call `npx wp-env run cli
       # wp ...` while the test runs, which the confined run cannot: the

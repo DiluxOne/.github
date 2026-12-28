@@ -41,7 +41,7 @@ def fake(monkeypatch, jobs=JOBS):
         if path == "repos/o/r/commits/main":
             return json.dumps({"sha": MAIN})
         if path.startswith(f"repos/o/r/actions/runs?head_sha={MAIN}"):
-            return json.dumps([{"total_count": len(RUNS), "workflow_runs": [{"id": i, "name": n} for i, n in RUNS]}])
+            return json.dumps([{"total_count": len(RUNS), "workflow_runs": [{"id": i, "name": n, "event": "push"} for i, n in RUNS]}])
         run = int(re.match(r"repos/o/r/actions/runs/(\d+)/jobs", path).group(1))
         read.append(run)
         return json.dumps([{"jobs": jobs[run]}])
