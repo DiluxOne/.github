@@ -17610,7 +17610,9 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
     not accepted (nor a lane's) or is blocked by an open issue holds
     nothing: it lets go of the core, keeps its branch, and `core_released`
     goes on its issue's board once, so it waits its turn after the others
-    when it can move again. A read that fails keeps it holding. With CORE
+    when it can move again. A pull request whose issue is closed, draft or
+    ready, holds nothing and writes nothing on that board (#1812). A read
+    that fails keeps it holding. With CORE
     (#1512), its `entries` are its issue's Spec entries and the functions
     its diff changes (diff_functions); a read of either that fails gives
     its files as whole paths. read, blocked_of, board_of, write and diff_of
@@ -17630,33 +17632,36 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
         issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
         holds, released = True, False
         body = None
-        if p.get("isDraft") and issues and n != int(mine or 0):
+        if issues and n != int(mine or 0):
+            # One read of its issue, draft or ready (#1812): a closed issue's
+            # pull request holds nothing, and its board gets no core_released.
             issue = issues[0]
+            draft = bool(p.get("isDraft"))
             try:
                 got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state" + (",body" if core else "")) or "{}")
                 body = got.get("body") if core else None
-                labels = [l.get("name") for l in got.get("labels") or []]
-                try:
-                    blocked = blocked_of(repo, issue)
-                except (RuntimeError, ValueError, OSError):
-                    blocked = None
-                holds = core_can_move(True, labels, lanes, blocked)
-                board = board_of(repo, issue)[0]
-                released = bool(board.get("core_released"))
-                if not holds and not released:
-                    with contextlib.redirect_stdout(sys.stderr):
-                        write(repo, issue, core_released=True)
-                    released = True
-                    print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
-                          file=sys.stderr)
-            except (RuntimeError, ValueError, KeyError, TypeError) as err:
-                print(f"::warning::{repo}#{n}: whether its draft can move could not be read ({str(err)[:200]}): it holds the core.", file=sys.stderr)
-                holds = True
-        elif core and issues and n != int(mine or 0):
-            try:
-                body = json.loads(read("issue", "view", str(issues[0]), "--repo", repo, "--json", "body") or "{}").get("body")
+                if got.get("state") == "CLOSED":
+                    holds = False
+                    print(f"{repo}#{n}: it holds nothing of the core (#{issue} is closed).", file=sys.stderr)
+                elif draft:
+                    labels = [l.get("name") for l in got.get("labels") or []]
+                    try:
+                        blocked = blocked_of(repo, issue)
+                    except (RuntimeError, ValueError, OSError):
+                        blocked = None
+                    holds = core_can_move(True, labels, lanes, blocked)
+                    board = board_of(repo, issue)[0]
+                    released = bool(board.get("core_released"))
+                    if not holds and not released:
+                        with contextlib.redirect_stdout(sys.stderr):
+                            write(repo, issue, core_released=True)
+                        released = True
+                        print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
+                              file=sys.stderr)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
-                print(f"::warning::{repo}#{n}: its issue's Spec could not be read ({str(err)[:200]}): its files count whole.", file=sys.stderr)
+                what = "whether its draft can move" if draft else "its issue (its state, its Spec)"
+                print(f"::warning::{repo}#{n}: {what} could not be read ({str(err)[:200]}): it holds the core, its files count whole.", file=sys.stderr)
+                holds, body = True, None
         entries = list(files)
         if core and holds and n != int(mine or 0) and (body is not None or not issues):
             diff = None
