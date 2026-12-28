@@ -1,10 +1,14 @@
-"""#1486: a pull request that waits on a person, or whose issue is no
-longer accepted, does not hold the engine's core (C2), and the silent-end
-retries are counted from the pull request's own comments (C3). Uses
+"""#1486: a pull request's review and rounds run main's engine, where its
+action is once merged (C1), a pull request that waits on a person, or whose
+issue is no longer accepted, does not hold the engine's core (C2), and the
+silent-end retries are counted from the pull request's own comments (C3). Uses
 `core_others`, `core_busy` and the run end's pure helpers, with gh stood in."""
 import importlib.util
 import json
+import re
 from pathlib import Path
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 CORE = [".github/workflows/"]
@@ -131,3 +135,69 @@ def test_c3_only_the_bots_retries_count_and_the_higher_count_wins():
     # The board's count, when higher, still holds.
     assert streak_of(ap, {"silent_streak": 2}, []) == 2
     assert streak_of(ap, {"silent_streak": "x"}, []) == ap.SILENT_RETRIES
+
+
+# C1, as the maintainer answered on #1486 (2026-12-28T10:36Z): met by #1610
+# as it stands, with no workflow change. The review, the fix round, the
+# auto-merge and the waiting view run in pull-request-engine.yml, on
+# `workflow_run`, so from main's YAML with `central-ref: main`: a step a pull
+# request adds never runs in its own review, which runs main's copy, and once
+# merged its action is in the same commit as the step that uses it. The
+# head's `.github/actions/` is never put over `.dx-central` in a job that
+# holds a secret.
+WF = ROOT / ".github/workflows"
+ENGINE_REUSABLES = {"pull-request-assignee.yml", "claude-review.yml", "auto-merge.yml", "autopilot.yml",
+                    "waiting-update.yml", "pr-screenshots.yml"}
+
+
+def load(name):
+    doc = yaml.safe_load((WF / name).read_text(encoding="utf-8"))
+    return doc, doc.get("on", doc.get(True))
+
+
+def test_c1_the_review_and_its_rounds_run_from_mains_copy_never_the_pull_requests():
+    engine, on = load("pull-request-engine.yml")
+    # workflow_run: GitHub runs main's YAML, and `./` is main there.
+    assert list(on) == ["workflow_run"], on
+    called = {}
+    for name, job in engine["jobs"].items():
+        uses = job.get("uses", "")
+        if uses.startswith("./.github/workflows/"):
+            called[Path(uses).name] = job.get("with", {}).get("central-ref")
+    assert ENGINE_REUSABLES <= set(called), called
+    # Each reusable reads `.dx-central` at main, the same commit as its YAML.
+    assert {n: called[n] for n in ENGINE_REUSABLES} == {n: "main" for n in ENGINE_REUSABLES}, called
+    # The pull request's own runs, at its head, never call them.
+    for own in ("pull-request.yml", "pull-request-edited.yml"):
+        doc, _ = load(own)
+        mine = {Path(j.get("uses", "")).name for j in doc["jobs"].values()}
+        assert not (mine & ENGINE_REUSABLES), (own, mine & ENGINE_REUSABLES)
+
+
+def actions_used(text):
+    return set(re.findall(r"uses:\s*\./(?:\.dx-central/)?\.github/actions/([A-Za-z0-9._-]+)", text))
+
+
+def test_c1_once_merged_every_step_finds_its_action_in_the_same_commit(tmp_path):
+    # A pull request that adds .github/actions/x and a step that uses it:
+    # merged, main holds both, and the review reads main's .dx-central.
+    tree = tmp_path / "main"
+    (tree / ".github/actions/x").mkdir(parents=True)
+    (tree / ".github/actions/x/action.yml").write_text("runs: {using: composite, steps: []}\n", encoding="utf-8")
+    step = "      - uses: ./.dx-central/.github/actions/x\n"
+    used = actions_used((WF / "claude-review.yml").read_text(encoding="utf-8") + step)
+    assert "x" in used
+    def present(root):
+        return {p.name for p in (root / ".github/actions").iterdir() if (p / "action.yml").is_file()}
+
+    assert used <= present(ROOT) | present(tree), used - present(ROOT) - present(tree)
+    # And main as it is: every action a workflow uses is there.
+    for wf in WF.glob("*.yml"):
+        missing = actions_used(wf.read_text(encoding="utf-8")) - present(ROOT)
+        assert not missing, (wf.name, missing)
+
+
+def test_c1_no_job_that_holds_a_secret_puts_the_heads_actions_over_dx_central():
+    for wf in WF.glob("*.yml"):
+        text = wf.read_text(encoding="utf-8")
+        assert "actions-ref" not in text, wf.name
