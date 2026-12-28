@@ -1922,7 +1922,7 @@ def more_reply(kind, issue_url, pr="", cap=0, runs=0, policy_cap=5, n=0, unread=
         "none": f"{MORE_MARK}\nThe autopilot gets no more runs: no open autopilot pull request closes {issue_url}.",
         "hand": (f"{MORE_MARK}\nThe autopilot gets no more runs on #{pr}: its board's state was edited by hand, so its runs "
                  f"cannot be counted. A maintainer restores it first."),
-        "spent": (f"{MORE_MARK}\nThe autopilot gets no more runs on #{pr}: it already had its {MAX_EXTENSIONS} extensions "
+        "spent": (f"{MORE_MARK}\nThe autopilot gets no more runs or rounds on #{pr}: it already had its {MAX_EXTENSIONS} extensions "
                   f"(its cap is {cap}). {claim}"),
         "below": (f"{MORE_MARK}\nThe autopilot gets no more runs on #{pr}: it is not at its cap (it ran {runs} of {cap} times), "
                   f"so `{MORE}` waits until it is. A stop is answered on the pull request."),

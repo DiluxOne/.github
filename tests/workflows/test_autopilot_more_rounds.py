@@ -55,3 +55,19 @@ def test_c1_the_planner_treats_spent_rounds_like_the_runs_cap():
     assert plan["go"] is True and plan["reply"] == "round", plan
     # Below both caps, a ready pull request still resumes (#1104).
     assert ap.more_plan(True, st, True, 5, False, False, True, rounds_out=False)["reply"] == "resumed"
+
+
+TWO = [{"by": "boss", "at": "2026-12-12T17:33:15Z", "comment": "u"}] * 2
+
+
+def test_c2_after_all_its_extensions_no_round_starts_and_the_reply_says_so(tmp_path, monkeypatch):
+    w = spent_world(tmp_path, monkeypatch, extensions=TWO)
+    before = board(w.fx, 8)
+    assert w.more("boss", "0", "/autopilot more\nTry X.") == 0
+    st = board(w.fx, 8)
+    assert st == before and not st.get("answered_stop"), st
+    assert not continues(w), w.calls
+    assert "needs-human" in w.pr_labels
+    assert not any("labels/needs-human" in c for c in w.calls), w.calls
+    [reply] = w.replies()
+    assert "already had its 2 extensions" in reply and "no more runs or rounds" in reply, reply
