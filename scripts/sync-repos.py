@@ -4101,6 +4101,21 @@ def job_lines(files, read, limit):
     return out
 
 
+def queue_job_blockers(files, read, limit):
+    """#1809: [(path, n or None, why)] of the workflows (FILES, {path:
+    text}) that run on `merge_group` and can run more jobs at once than
+    LIMIT, each counted whole, or whose count cannot be told: while any is
+    there, the merge queue is not turned on. Pure but for READ."""
+    out = []
+    for path in sorted(files):
+        if runs_on_merge_group(files[path]) is False:
+            continue
+        n, why = run_jobs().count(files[path], read)
+        if n is None or n > limit:
+            out.append((path, n, why))
+    return out
+
+
 def sync_merge_queue(repo, conf, dry):
     """Turns the merge queue on or off for one repository (see `merge-queue`
     above): its ruleset and DX_MERGE_QUEUE."""
@@ -4115,7 +4130,8 @@ def sync_merge_queue(repo, conf, dry):
         raise ValueError(f"merge-queue is `on` but GitHub gives a {str(repo.get('visibility')).lower()} repository on this plan ({org_plan() or 'unknown'}) no merge queue")
     want = mode == "on" or (mode == "auto" and allowed)
     own = rulesets(full)
-    late = blockers_of(repo, workflow_files(full), own) if want else []
+    files = workflow_files(full) if want else {}
+    late = blockers_of(repo, files, own) if want else []
     mine = [r for r in own if r.get("name") == QUEUE]
     if late:
         # Every check the rules require must report in the queue, or it
@@ -4128,6 +4144,17 @@ def sync_merge_queue(repo, conf, dry):
             print(f"  \"{QUEUE}\" exists and nothing shows it cannot work: left as it is")
             return
         want = False
+    limit = job_limit(repo["name"], conf, sys.modules["org"].load())
+    if want and not mine and limit:
+        # #1809: a run in the queue takes no more jobs at once than the
+        # limit; a queue already on is never turned off for this.
+        held = queue_job_blockers(files, workflow_reader(files), limit)
+        for path, n, why in held:
+            if n is None:
+                print(f"  the merge queue stays off: how many jobs `{path}` can run at once in it cannot be told ({why}), against the limit of {limit} (`max-jobs-per-run`)")
+            else:
+                print(f"  the merge queue stays off: `{path}` can run {n} jobs at once in it, over the limit of {limit} (`max-jobs-per-run`)")
+        want = want and not held
     value = "on" if want else "off"
     # The variable is never `on` without the queue: when turning it on the
     # ruleset comes first, when turning it off the variable does, so a write
