@@ -1,0 +1,137 @@
+"""#1630: the engine spends less of its API budget on calls that change
+nothing. Each criterion keeps what is written, who is mentioned and which
+token is used as today; only calls whose answer is already known are left
+out."""
+import importlib.util
+import re
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+REPO = "o/r"
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, ROOT / path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def workflow(name):
+    return (ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
+
+
+# --- C1: the runs of a pass ------------------------------------------------
+
+RUNS = {"in_progress": ["11", "12"], "queued": ["13"]}
+JOBS = {"11": ["Autopilot (continue) · may it run · #7", "Autopilot (continue) · the agent"],
+        "12": ["Autopilot (start) · may it run · #8"],
+        "13": ["review / Claude review"]}
+
+
+class GitHub:
+    """gh stood in: the runs queued or in progress and each run's jobs, with
+    every call kept."""
+
+    def __init__(self, runs=None, jobs=None):
+        self.runs, self.jobs, self.calls = dict(runs or RUNS), dict(jobs or JOBS), []
+
+    def __call__(self, *args, input_text=None):
+        self.calls.append(args)
+        if args[:2] == ("run", "list"):
+            status = args[args.index("--status") + 1]
+            return "".join(f"{r}\n" for r in self.runs.get(status, []))
+        m = re.match(rf"repos/{REPO}/actions/runs/(\d+)/jobs", args[1])
+        assert m, args
+        return "".join(f"{n}\n" for n in self.jobs.get(m.group(1), []))
+
+    def lists(self):
+        return [c for c in self.calls if c[:2] == ("run", "list")]
+
+    def jobs_of(self, rid):
+        return [c for c in self.calls if c[0] == "api" and f"/runs/{rid}/jobs" in c[1]]
+
+
+def busy(gh, number, monkeypatch, cache, fresh=False):
+    monkeypatch.setenv("DX_RUNS_CACHE", str(cache))
+    if fresh:
+        monkeypatch.setenv("DX_RUNS_FRESH", "1")
+    else:
+        monkeypatch.delenv("DX_RUNS_FRESH", raising=False)
+    return load("autopilot_1630", "scripts/autopilot.py").runs_busy(REPO, number, gh)
+
+
+def test_c1_each_runs_jobs_are_read_once_in_a_pass(tmp_path, monkeypatch):
+    gh, cache = GitHub(), tmp_path / "runs.json"
+    assert busy(gh, 7, monkeypatch, cache) == ["11"]
+    assert busy(gh, 8, monkeypatch, cache) == ["12"]
+    assert busy(gh, 9, monkeypatch, cache) == []
+    for rid in ("11", "12", "13"):
+        assert len(gh.jobs_of(rid)) == 1, (rid, gh.calls)
+    # The state too, within the pass, when nothing starts.
+    assert len(gh.lists()) == 2, gh.calls
+
+
+def test_c1_the_state_is_read_again_just_before_a_start(tmp_path, monkeypatch):
+    gh, cache = GitHub(), tmp_path / "runs.json"
+    assert busy(gh, 8, monkeypatch, cache) == ["12"]
+    # A run of #9 started since: the cached state does not have it, the
+    # fresh read just before a start does, and only its jobs are read.
+    gh.runs["queued"] = ["13", "14"]
+    gh.jobs["14"] = ["Autopilot (fix) · may it run · #9"]
+    assert busy(gh, 9, monkeypatch, cache, fresh=True) == ["14"]
+    assert len(gh.lists()) == 4, gh.calls
+    assert [len(gh.jobs_of(r)) for r in ("11", "12", "13", "14")] == [1, 1, 1, 1]
+
+
+def test_c1_a_run_whose_jobs_are_not_listed_yet_is_read_again(tmp_path, monkeypatch):
+    gh, cache = GitHub(jobs={"11": [], "12": [], "13": []}), tmp_path / "runs.json"
+    assert busy(gh, 7, monkeypatch, cache) == []
+    gh.jobs["11"] = ["Autopilot (continue) · may it run · #7"]
+    assert busy(gh, 7, monkeypatch, cache) == ["11"]
+    assert len(gh.jobs_of("11")) == 2
+
+
+def test_c1_a_read_that_fails_still_raises(tmp_path, monkeypatch):
+    def refused(*args, input_text=None):
+        raise RuntimeError("HTTP 502")
+    with pytest.raises(RuntimeError):
+        busy(refused, 7, monkeypatch, tmp_path / "runs.json")
+
+
+def test_c1_the_cache_is_one_repositorys(tmp_path, monkeypatch):
+    gh, cache = GitHub(), tmp_path / "runs.json"
+    assert busy(gh, 7, monkeypatch, cache) == ["11"]
+    ap = load("autopilot_1630_other", "scripts/autopilot.py")
+    other = []
+
+    def elsewhere(*args, input_text=None):
+        other.append(args)
+        return "" if args[:2] == ("run", "list") else ""
+    monkeypatch.setenv("DX_RUNS_CACHE", str(cache))
+    assert ap.runs_busy("o/other", 7, elsewhere) == []
+    assert len([c for c in other if c[:2] == ("run", "list")]) == 2
+
+
+def test_c1_without_a_cache_every_call_reads(monkeypatch):
+    monkeypatch.delenv("DX_RUNS_CACHE", raising=False)
+    gh = GitHub()
+    ap = load("autopilot_1630_nocache", "scripts/autopilot.py")
+    ap.runs_busy(REPO, 7, gh)
+    ap.runs_busy(REPO, 7, gh)
+    assert len(gh.jobs_of("11")) == 2
+
+
+def test_c1_the_sweep_keeps_one_cache_per_pass_and_reads_fresh_before_a_start():
+    wf = workflow("autopilot-sweep.yml")
+    for name in ("Bring each one in step", "Start a missed one"):
+        body = wf.split(f"- name: {name}", 1)[1].split("\n      - name: ", 1)[0]
+        assert re.search(r'DX_RUNS_CACHE="\$\(mktemp -d "\$RUNNER_TEMP/[^"]*"\)/runs\.json"; export DX_RUNS_CACHE', body), name
+    calls = re.findall(r"^.*\$\(.*autopilot\.py runs-busy\).*$", wf, re.M)
+    fresh = [c for c in calls if "DX_RUNS_FRESH=1" in c]
+    # main-red-retry, main-red-green, rerun, update, dropped, continue; the
+    # continue asked again, and the start.
+    assert len(fresh) == 8, calls
+    assert len(calls) - len(fresh) == 1, "only the core's queue reads the pass's state"

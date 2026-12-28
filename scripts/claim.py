@@ -615,14 +615,59 @@ def autopilot_runs(repo, number):
     """The autopilot's runs in progress for the issue: their prep job is
     named for it (autopilot.yml). The jobs come from the API: `gh run view`
     looks the run's workflow up in the repository, and gets a 404 for the
-    organisation's required one (#1689)."""
+    organisation's required one (#1689).
+
+    #1630 C1: with DX_RUNS_CACHE (a file the sweep names for one pass), the
+    runs queued or in progress (the state) and each run's job names are
+    kept per repository, so a pass reads a run's jobs once. DX_RUNS_FRESH=1
+    reads the state again (just before a run is started or touched); the
+    job names of a run already seen still come from the file, as the prep
+    job's name never changes. An empty list of jobs is not kept (GitHub may
+    not list a queued run's jobs yet). A read that fails raises as before,
+    and nothing of it is kept."""
+    path = os.environ.get("DX_RUNS_CACHE") or ""
+    cache = _runs_cache_read(path) if path else {}
+    entry = cache.get(repo) if isinstance(cache.get(repo), dict) else {}
+    jobs_seen = entry.get("jobs") if isinstance(entry.get("jobs"), dict) else {}
+    ids = entry.get("runs")
+    if not path or not isinstance(ids, list) or os.environ.get("DX_RUNS_FRESH") == "1":
+        ids = [rid for status in ("in_progress", "queued")
+               for rid in gh("run", "list", "--repo", repo, "--status", status, "--limit", "50", "--json", "databaseId", "--jq", ".[].databaseId", check=False).split()]
     runs = []
-    for status in ("in_progress", "queued"):
-        for rid in gh("run", "list", "--repo", repo, "--status", status, "--limit", "50", "--json", "databaseId", "--jq", ".[].databaseId", check=False).split():
-            jobs = gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", "--paginate", "--jq", ".jobs[].name", check=False)
-            if re.search(r"Autopilot \((start|continue|fix)\) · may it run · #" + str(number) + r"$", jobs, re.M):
-                runs.append(rid)
+    for rid in ids:
+        names = jobs_seen.get(rid)
+        if not isinstance(names, list) or not names:
+            names = gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", "--paginate", "--jq", ".jobs[].name", check=False).splitlines()
+            if names:
+                jobs_seen[rid] = names
+        if re.search(r"Autopilot \((start|continue|fix)\) · may it run · #" + str(number) + r"$", "\n".join(names), re.M):
+            runs.append(rid)
+    if path:
+        cache[repo] = {"runs": ids, "jobs": jobs_seen}
+        _runs_cache_write(path, cache)
     return runs
+
+
+def _runs_cache_read(path):
+    """#1630 C1: the pass's cache of runs; none, or one that cannot be read,
+    is an empty one (every run is read)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _runs_cache_write(path, cache):
+    """#1630 C1: written whole, then moved over the old file; a write that
+    fails leaves the next call to read again."""
+    try:
+        with open(path + ".tmp", "w", encoding="utf-8") as f:
+            json.dump(cache, f)
+        os.replace(path + ".tmp", path)
+    except OSError:
+        pass
 
 
 def apply_plan(repo, number, actions, state_id=None):

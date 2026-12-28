@@ -616,6 +616,11 @@ jobs:
           POOL_QUEUED: ${{ needs.pool.outputs.queued }}
         run: |
           set -euo pipefail
+          # #1630 C1: the runs queued or in progress and their jobs, kept for
+          # this pass (runs-busy reads a run's jobs once); DX_RUNS_FRESH=1
+          # reads the runs again just before a step that starts or touches
+          # one (a re-run, an update, a continue, main-red-*).
+          DX_RUNS_CACHE="$(mktemp -d "$RUNNER_TEMP/runs.XXXXXX")/runs.json"; export DX_RUNS_CACHE
           # #1439 C2: the jobs queued for the self-hosted runners, read once
           # per sweep by the `pool` job, for every pull request here
           # (head-checks: a check cut while the pool is busy waits, with no
@@ -708,7 +713,7 @@ jobs:
             # (main_red_retry_sha), never under its issue's run.
             if [ -n "$issue" ] && grep -q '"main-red-retry"' .dx-central/scripts/autopilot.py \
                 && { jq -e '.main_red_stop == true' >/dev/null <<<"$pr_board" || jq -e 'any(.labels[]; .name == "needs-human")' >/dev/null <<<"$pr"; }; then
-              busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+              busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if [ -z "$busy" ]; then
                 rc=0; GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py main-red-retry || rc=$?
                 [ "$rc" -ne 0 ] || continue
@@ -722,7 +727,7 @@ jobs:
             if jq -e '.main_red_stop != true and ((.main_red // "") | startswith("https://github.com/")) and ((.main_red_checks // []) | length > 0)' >/dev/null <<<"$pr_board" \
                 && grep -q '"main-red-green"' .dx-central/scripts/autopilot.py; then
               busy=""
-              [ -z "$issue" ] || busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+              [ -z "$issue" ] || busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if [ -z "$busy" ]; then
                 rc=0; GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py main-red-green || rc=$?
                 [ "$rc" -ne 0 ] || continue
@@ -805,7 +810,7 @@ jobs:
                 # check runs again at the same head, never under the
                 # issue's autopilot run (rule 13, #934).
                 if [ -n "$issue" ]; then
-                  busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                  busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                   if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
                 fi
                 GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="$issue" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
@@ -817,7 +822,7 @@ jobs:
                 # the round would be lost. Left for the next pass; a read
                 # that fails counts as busy too.
                 if [ -n "$issue" ]; then
-                  busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                  busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                   if [ -n "$busy" ]; then
                     echo "$repo#$n: left for the next pass: its issue's autopilot run $(tr '\n' ' ' <<<"$busy" | sed 's/ *$//') is in progress"
                     continue
@@ -827,7 +832,7 @@ jobs:
                   || echo "::warning::$repo#$n: main could not be merged into it." ;;
               dropped)
                 # #1706: never under the issue's autopilot run (#934).
-                busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                 if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
                 rc=0; said=$(GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py queue-answer) || rc=$?
@@ -862,7 +867,7 @@ jobs:
                 legacy=false
                 case ${out#*$'\t'} in "a workflow patch from before #1305"*) free=false; legacy=true ;; esac
                 if [ "$free" = false ]; then
-                  busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                  busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                   if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
                 fi
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
@@ -1423,6 +1428,9 @@ jobs:
           ORG_IN_USE: ${{ needs.pool.outputs.in-use }}
         run: |
           set -euo pipefail
+          # #1630 C1: the runs of this pass and their jobs, as above; each
+          # read before a start is a fresh one (DX_RUNS_FRESH=1).
+          DX_RUNS_CACHE="$(mktemp -d "$RUNNER_TEMP/runs.XXXXXX")/runs.json"; export DX_RUNS_CACHE
           # #1439 C1: the autopilot runs queued or in progress, per
           # repository (read once, then counted up with each start here) and
           # across the organisation, for `autopilot-capacity`'s caps.
@@ -1558,7 +1566,7 @@ jobs:
               if ! held=$(LABELS="$labels" HOLDER="$holder" PRS="$prs" CLOSED="$closed" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py continue-held); then
                 echo "$repo#$n: its continue is left: ${held:-what holds it could not be read}"; continue
               fi
-              busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+              busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if ! stale=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" BUSY="$busy" BOARD="$board" python3 .dx-central/scripts/autopilot.py continue-stale); then
                 echo "$repo#$n: a continue is already asked for: ${stale:-its time could not be read}"; continue
               fi
@@ -1631,7 +1639,7 @@ jobs:
             use=null
             case $(jq -r .action <<<"$step") in
               spec|split|draft)
-                busy=$("${on[@]}" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
+                busy=$("${on[@]}" DX_RUNS_FRESH=1 python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                 # A count that cannot be read is null (the start waits); no
                 # count at all (scripts older than #1439), no cap.
                 if [ -z "${in_use[$repo]+x}" ]; then
