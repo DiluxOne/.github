@@ -18567,6 +18567,35 @@ def dependabot_issue_branch(body):
     return m.group(1) if m else ""
 
 
+def dependabot_start(body, pr, repo):
+    """(head sha, why) where the round of a lane issue (BODY, with the lane's
+    mark) starts its branch (#1494): Dependabot's head of its pull request
+    PR (the API's, as `gh pr view` gives it), so the agent never merges
+    Dependabot's branch. The head only when PR is the one the mark names,
+    open, opened by Dependabot, on a `dependabot/` branch of REPO itself
+    (never a fork's code) and a full sha; else (None, why). (None, "") for
+    a BODY without the mark. Pure."""
+    m = autonomy.DEPENDABOT_MARKER.search(str(body or ""))
+    if not m or m.group(1) != DEPENDABOT_LANE:
+        return None, ""
+    number = int(m.group(2))
+    pr = pr if isinstance(pr, dict) else {}
+    if str(pr.get("number")) != str(number):
+        return None, f"the pull request read is not Dependabot's #{number} the issue names"
+    if str(pr.get("state") or "").upper() != "OPEN":
+        return None, f"Dependabot's #{number} is not open"
+    if not is_dependabot(pr):
+        return None, f"#{number} is not a pull request of Dependabot"
+    if pr.get("isCrossRepository") is not False:
+        return None, f"the head of #{number} is not on a branch of {repo}"
+    if not re.fullmatch(r"dependabot/[A-Za-z0-9_./-]+", str(pr.get("headRefName") or "")):
+        return None, f"the head of #{number} is not on a Dependabot branch"
+    sha = str(pr.get("headRefOid") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None, f"the head of #{number} could not be read"
+    return sha, f"Dependabot's #{number} at {sha[:12]}"
+
+
 def dependabot_group_link(issue):
     """The link to a group's lane issue's work (#1525): the autopilot's open
     or merged pull request of it, else the issue's URL. Pure."""
@@ -19706,6 +19735,26 @@ def main(argv):
         rec = adopted_record(issue_comments(repo, number))
         if rec:
             print(json.dumps({**rec, "trailer": co_author(rec)}))
+        return 0
+    if argv[:1] == ["dependabot-start"]:
+        # #1494: where a `dependabot-red` issue's branch starts (BODY, the
+        # issue's), as JSON {pr, sha, branch}; nothing for an issue without
+        # the lane's mark; exit 1 with why on stdout when the mark is there
+        # and Dependabot's head cannot be used or read.
+        body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
+        m = autonomy.DEPENDABOT_MARKER.search(body)
+        if not m or m.group(1) != DEPENDABOT_LANE:
+            return 0
+        try:
+            got = pr_json(repo, m.group(2), "number,state,author,headRefName,headRefOid,isCrossRepository")
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"Dependabot's #{m.group(2)} could not be read: {' '.join(str(err).split())[:200]}")
+            return 1
+        sha, why = dependabot_start(body, got, repo)
+        if not sha:
+            print(why)
+            return 1
+        print(json.dumps({"pr": int(m.group(2)), "sha": sha, "branch": got["headRefName"]}))
         return 0
     if argv[:1] == ["unaccepted"]:
         # #1189: removing `accepted` holds the issue. Exit 1 with the

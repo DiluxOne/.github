@@ -2444,6 +2444,18 @@ jobs:
           jq -r .body "$RUNNER_TEMP/draft.json" > "$RUNNER_TEMP/draft.md"
           # A branch left by an earlier, failed attempt is not reused.
           if git ls-remote --exit-code --heads origin "$branch" >/dev/null 2>&1; then branch="$branch-$GITHUB_RUN_ID"; fi
+          # #1494: a `dependabot-red` issue's branch starts at Dependabot's
+          # head (autopilot.py dependabot-start: its pull request open,
+          # Dependabot's, on this repository, a full sha), so the agent
+          # never merges Dependabot's branch and no merge of a commit off
+          # the default branch is ever pushed. One that cannot be used or
+          # read opens no draft, and the run's end says why.
+          dep=""
+          if [ "$LANE" = dependabot-red ] || grep -q '<!-- *dx-lane: *dependabot-red ' "$RUNNER_TEMP/body.md"; then
+            if ! dep=$(BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py dependabot-start); then
+              echo "why=Dependabot's update could not be the branch's start ($(printf '%s' "$dep" | tr '\r\n' '  ' | cut -c1-200)); the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
+            fi
+          fi
           # A release lane's bug (#699 C6) has no reproduction branch: its
           # draft starts as any other.
           if [ "$LANE" = bugfix-reproduced ] && [ -n "$REPRO_BRANCH" ]; then
@@ -2461,6 +2473,18 @@ jobs:
               echo "why=The reproduction test on $REPRO_BRANCH is not the one the PRD sealed; the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
             fi
             onto="origin/$DEFAULT"
+          elif [ -n "$dep" ]; then
+            # Its head as read from the API, checked against the branch
+            # fetched (as the adopted branch is): one that moved since
+            # opens no draft.
+            sha=$(jq -r .sha <<<"$dep"); from=$(jq -r .branch <<<"$dep")
+            git fetch -q origin "$from"
+            if [ "$(git rev-parse FETCH_HEAD)" != "$sha" ]; then
+              echo "why=Dependabot's branch $from is not at the commit read from its pull request; the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            git checkout -q -b "$branch" "$sha"
+            git commit -q --allow-empty -m "chore(autopilot): start on #$NUMBER" -m "From Dependabot's #$(jq -r .pr <<<"$dep") at ${sha:0:12}: the branch already holds the update; the draft pull request opens before any code."
+            onto=$sha
           elif adopt=$(python3 .dx-central/scripts/autopilot.py adopted) && [ -n "$adopt" ]; then
             # A pull request a maintainer adopted (#488, `/adopt`): the branch
             # starts at the head they read, which scripts/claim.py copied to
