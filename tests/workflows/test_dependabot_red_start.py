@@ -3,6 +3,7 @@ Dependabot's head, set by the engine before the agent runs, so the agent
 never merges Dependabot's branch and api-commit.py never sees a merge whose
 other parent is off the default branch (the guard of #550, unchanged)."""
 import importlib.util
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -200,12 +201,12 @@ def github(work):
         if method == "GET" and path == f"repos/{REPO}":
             return {"default_branch": "main"}
         if method == "GET" and "/compare/" in path:
-            sha = path.split("/compare/")[1].split("...")[0]
+            sha = re.search(r"/compare/([0-9a-f]+)\.\.\.", path).group(1)
             plumb("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
             ok = subprocess.run(["git", "merge-base", "--is-ancestor", sha, "origin/main"], cwd=work).returncode == 0
             return {"status": "behind" if ok else "diverged"}
         if method == "GET" and "/git/commits/" in path:
-            return {"tree": {"sha": plumb("rev-parse", path.rsplit("/", 1)[1] + "^{tree}")}}
+            return {"tree": {"sha": plumb("rev-parse", os.path.basename(path) + "^{tree}")}}
         if path.endswith("/git/blobs"):
             import base64
             return {"sha": subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=work, check=True, capture_output=True,
@@ -273,7 +274,7 @@ def lane_body(ap, sha="b" * 40):
 def test_the_lane_issue_says_its_branch_already_holds_the_update():
     ap = load()
     body = lane_body(ap)
-    scope = body.split("### Scope", 1)[1].split("### Out of scope", 1)[0]
+    scope = dict(ap.schema.parse(body)[0])["Scope"]
     assert not asks_for_dependabots_branch(scope), scope
     assert "already starts at" in scope and DEP_BRANCH in scope and "b" * 12 in scope, scope
     assert "never merge" in scope.lower(), scope
