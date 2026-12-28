@@ -5297,18 +5297,20 @@ def sweep_dispatch(repo, number, workflow_ref):
     return ["workflow", "run", "autopilot-sweep.yml", "--repo", f"{owner}/.github", "--ref", ref, "-f", f"repo={repo}", "-f", f"number={number}"]
 
 
-def runs_busy(repo, number, run=None):
+def runs_busy(repo, number, run=None, cache=""):
     """#934 C1: the ids of the issue's autopilot runs queued or in progress
     (claim.py's `autopilot_runs`: their prep job is named for the issue),
     for autopilot-sweep.yml, which leaves such a draft for the next pass.
     RUN stands in for `gh` (a test's); any read that fails raises, so the
-    sweep treats the issue as busy rather than updating it under a run."""
+    sweep treats the issue as busy rather than updating it under a run.
+    CACHE (#1630 C1): the pass's file of runs, the verb's DX_RUNS_CACHE;
+    other callers read GitHub every time."""
     claim = _load("claim_runs", "claim.py")
 
     def strict(*args, input_text=None, check=True):
         return (run or gh)(*args, input_text=input_text)
     claim.gh = strict
-    return claim.autopilot_runs(repo, number)
+    return claim.autopilot_runs(repo, number, cache)
 
 
 # #1439: the runner pool's capacity, policy/autonomy.yml `autopilot-capacity`
@@ -14841,10 +14843,15 @@ def _refresh_board(repo, number):
     env["BODY"] = tmp
     board = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "board"], env=env,
                            capture_output=True, text=True, check=True).stdout.strip()
-    ids = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq",
-             '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '")) and (.body | startswith("<!-- dx-board -->"))) | .id').split()
-    if ids:
-        gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{ids[-1]}", "-f", f"body={board}")
+    # #1630 C2: the board's id and body read together; the same text is not
+    # written again.
+    found = [json.loads(line) for line in gh("api", f"repos/{repo}/issues/{number}/comments?per_page=100", "--paginate", "--jq",
+             '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '")) and (.body | startswith("<!-- dx-board -->"))) | {id, body}').splitlines()
+             if line.strip()]
+    if found:
+        if (found[-1].get("body") or "") == board:
+            return
+        gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{found[-1]['id']}", "-f", f"body={board}")
     else:
         gh("issue", "comment", str(number), "--repo", repo, "--body", board)
 
@@ -20051,7 +20058,7 @@ def main(argv):
         # (NUMBER) autopilot runs queued or in progress, one per line;
         # exits 1 when they cannot be read.
         try:
-            ids = runs_busy(repo, number)
+            ids = runs_busy(repo, number, cache=os.environ.get("DX_RUNS_CACHE", ""))
         except (RuntimeError, OSError) as err:
             print(f"runs-busy: the runs could not be read ({err})", file=sys.stderr)
             return 1
