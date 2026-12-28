@@ -161,7 +161,9 @@ def test_c1_a_green_high_risk_pull_request_with_no_reason_merges():
 def test_c1_a_repository_can_still_be_stricter():
     strict = autonomy.merge(ORG, {"lanes": {"human-issue": {"merge": {"max-risk": "medium", "max-complexity": "high"}}}}, PRODUCT)
     ok, why = decide(policy=strict)
-    assert not ok and "risk high" in why, why
+    # #1496: in a product, a cap not met asks for the evidence of #1397
+    # (here, no second review at the head), never a person's merge.
+    assert not ok and why.startswith(ap.EVIDENCE_MISSING) and "(Risk)" in why, why
 
 
 # --- C2 ----------------------------------------------------------------------
