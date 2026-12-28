@@ -254,3 +254,64 @@ def test_the_rounds_push_merges_nothing_off_the_default_branch_and_is_accepted(t
     assert git(work, "ls-remote", "origin", "refs/heads/chore/7-dependabot").split()[0] == at, "the branch is on the origin"
     assert subprocess.run(["git", "merge-base", "--is-ancestor", head, at], cwd=work).returncode == 0, "the update is in what was pushed"
     assert git(work, "show", f"{at}:composer.lock") == "v2"
+
+
+ASKS_DEPENDABOTS_BRANCH = ("start from its branch", "start from dependabot", "merged into this issue", "merge dependabot's branch into")
+
+
+def asks_for_dependabots_branch(text):
+    low = " ".join(str(text).split()).lower()
+    return [p for p in ASKS_DEPENDABOTS_BRANCH if p in low]
+
+
+def lane_body(ap, sha="b" * 40):
+    fix = [{"step": "fix", "check": "unit", "url": f"https://github.com/{REPO}/actions/runs/5/job/6", "conclusion": "failure",
+            "why": "`unit` failed twice at this head", "output": "FAILED"}]
+    return ap.dependabot_red_issue(REPO, dependabot_pr(headRefName=DEP_BRANCH, headRefOid=sha), fix)["body"]
+
+
+def test_the_lane_issue_says_its_branch_already_holds_the_update():
+    ap = load()
+    body = lane_body(ap)
+    scope = body.split("### Scope", 1)[1].split("### Out of scope", 1)[0]
+    assert not asks_for_dependabots_branch(scope), scope
+    assert "already starts at" in scope and DEP_BRANCH in scope and "b" * 12 in scope, scope
+    assert "never merge" in scope.lower(), scope
+    assert "never push to dependabot's branch" in scope.lower(), "it still never pushes to Dependabot's branch"
+
+
+def test_the_lane_issue_still_names_its_group_in_both_wordings():
+    """The maintainer's answer on #1494: the group reader (#1525) follows the
+    new wording and still reads the old one, or a group's duplicates come
+    back."""
+    ap = load()
+    assert ap.dependabot_issue_branch(lane_body(ap)) == DEP_BRANCH
+    old = f"- Make the code work with the version Dependabot's #41 brings: start from its branch `{DEP_BRANCH}`, merged into it."
+    assert ap.dependabot_issue_branch(old) == DEP_BRANCH
+
+
+def work_prompt(ap, prd, **kw):
+    assert "dependabot" in ap.prompt_work.__code__.co_varnames, "the work's prompt takes no Dependabot start"
+    return ap.prompt_work(REPO, 7, 8, "chore/7-dependabot", prd, [("C1", "the checks pass", "")], False, **kw)
+
+
+def test_the_rounds_instructions_do_not_ask_to_start_from_or_merge_dependabots_branch():
+    ap = load()
+    body = lane_body(ap)
+    prompt = work_prompt(ap, ap.schema.part_text(body, "prd"), dependabot=(41, "b" * 40))
+    assert not asks_for_dependabots_branch(prompt), asks_for_dependabots_branch(prompt)
+    assert "already holds Dependabot's update #41" in prompt and "b" * 12 in prompt
+    assert "never merge Dependabot's branch" in prompt.lower().replace("dependabot", "Dependabot")
+    plain = work_prompt(ap, "### Problem\n\nx\n")
+    assert "Dependabot" not in plain, "a round of any other issue says nothing of Dependabot"
+
+
+def test_an_issue_opened_before_says_the_round_follows_its_start_not_the_old_sentence():
+    ap = load()
+    prompt = work_prompt(ap, "### Scope\n\n- start from its branch `dependabot/npm/x`, merged into this issue's own branch.\n", dependabot=(41, ""))
+    assert "already holds Dependabot's update #41" in prompt
+    assert "overrides" in prompt
+    assert ap.dependabot_of(lane_body(ap)) == (41, "b" * 12)
+    assert ap.dependabot_of("### Problem\n") is None
+    assert "overrides" not in work_prompt(ap, ap.schema.part_text(lane_body(ap), "prd"), dependabot=(41, "b" * 12)), \
+        "a PRD in the new wording needs nothing overridden"

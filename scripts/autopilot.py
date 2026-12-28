@@ -9474,7 +9474,7 @@ def work_impact(spec_text, kind, repo):
 
 
 def prompt_work(repo, number, pr, branch, prd_text, unticked, resumed, ev=None, mode="full", answered="", notes=("", ()), prepr_failed=False, impact="",
-                workflows_redo=False, sealed_at="", retry=False):
+                workflows_redo=False, sealed_at="", retry=False, dependabot=None):
     todo = "\n".join(f"   - {cid}: {text}" + (f" (test: {test})" if test else "") for cid, text, test in unticked) or "   (none: every box is ticked; only the checks and the finish below are left)"
     first = "the reproduction test's commit, which you build on" if ev else "its first, empty commit"
     start = ("This run continues earlier work: the branch already has the commits of the ticked criteria. Read `git log` and the pull request first, and do not redo them."
@@ -9483,6 +9483,16 @@ def prompt_work(repo, number, pr, branch, prd_text, unticked, resumed, ev=None, 
     implement = "Fix the code the reproduction test exercises; the test is already committed (add a test of your own only where the Spec names one)." if ev else TEST_FIRST_STEP
     run_it = f"Run the reproduction test in the sandbox (`{repro_command(ev, 'HEAD')}`) and the repository's own tests. Fix what fails." if ev else "Run the tests that cover it. Fix what fails."
     ready = " It refuses unless the reproduction test passes in the sandbox." if ev else ""
+    if dependabot:
+        # #1494: the engine started the branch at Dependabot's head.
+        num, head = dependabot[0], str(dependabot[1] or "")[:12]
+        start += (f"\n\nThe branch already holds Dependabot's update #{num}" + (f" (its head `{head}`)" if head else "")
+                  + ", under the empty start commit, set by the engine before this run: never merge Dependabot's branch, and never "
+                  "push to it.")
+        if dependabot_issue_branch(prd_text) and "starts at the head of its branch" not in str(prd_text):
+            # An issue opened before #1494: its sealed PRD still says to
+            # start from that branch and merge it.
+            start += " This line overrides the PRD's sentence about Dependabot's branch: the update is in already."
     if prepr_failed:
         # #673: the last run's `make pre-pr`, run in full after its step.
         start += (f"\n\nThe last run's `make pre-pr`, run in full after the agent's step, did not pass: what failed, and the last lines of its output, are in `{IO_DIR}/{PREPR_NOTE}` "
@@ -18562,9 +18572,23 @@ def dependabot_group_key(branch):
 
 def dependabot_issue_branch(body):
     """The Dependabot branch a lane issue's BODY names (dependabot_red_issue's
-    "start from its branch `<branch>`"), or "" (#1525). Pure."""
-    m = re.search(r"start from its branch `(dependabot/[^`\s]+)`", str(body or ""))
+    "starts at the head of its branch `<branch>`", #1494, or the wording of
+    the issues opened before it, "start from its branch `<branch>`"), or ""
+    (#1525). Pure."""
+    m = re.search(r"(?:start from|starts at the head of) its branch `(dependabot/[^`\s]+)`", str(body or ""))
     return m.group(1) if m else ""
+
+
+def dependabot_of(body):
+    """(Dependabot's pull request number, its head's first 12 hex or "") a
+    lane issue's BODY names (its mark, and the Scope's "its head"), for the
+    work's prompt (#1494); None for an issue without the lane's mark.
+    Pure."""
+    m = autonomy.DEPENDABOT_MARKER.search(str(body or ""))
+    if not m or m.group(1) != DEPENDABOT_LANE:
+        return None
+    head = re.search(r"its head `([0-9a-f]{7,40})`", str(body or ""))
+    return int(m.group(2)), head.group(1)[:12] if head else ""
 
 
 def dependabot_start(body, pr, repo):
@@ -18693,9 +18717,10 @@ def dependabot_red_issue(repo, pr, fix_steps):
             lines += ["", fenced(out.splitlines()[-40:])]
         lines.append("")
     lines += ["### Scope", "",
-              f"- Make the code work with the version Dependabot's #{number} brings: start from its branch {code_span(branch)}"
+              f"- Make the code work with the version Dependabot's #{number} brings, and fix what the new version breaks. This "
+              f"issue's branch already starts at the head of its branch {code_span(branch)}"
               + (f" (its head `{sha[:12]}`)" if re.fullmatch(r"[0-9a-f]{40}", sha) else "")
-              + ", merged into this issue's own branch, and fix what the new version breaks.",
+              + ", set by the engine before the work starts (#1494): the update is in it. Never merge Dependabot's branch.",
               f"- This issue's pull request supersedes #{number}: the sweep closes #{number} with a link to it. Never push to "
               "Dependabot's branch.",
               "- When it cannot be made to work, stop with the reason and what would let the version in (a release that fixes it, "
@@ -22351,7 +22376,8 @@ def main(argv):
         impact = work_impact(read_io("spec.md") or spec_of(body), notes[0], repo)
         lost_left = bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], LOST_NOTE))
         print(with_lost(prompt_work(repo, number, pr, os.environ["BRANCH"], schema.part_text(body, "prd"), left, any(ticked.values()), ev, mode_of(pol),
-                                    answered, notes, prepr_left, impact, workflows_redo=redo, sealed_at=os.environ.get("SEALED_AT", ""), retry=retry),
+                                    answered, notes, prepr_left, impact, workflows_redo=redo, sealed_at=os.environ.get("SEALED_AT", ""), retry=retry,
+                                    dependabot=dependabot_of(body)),
                         lost_left))
         return 0
     if argv[:2] == ["prompt", "fix"]:
