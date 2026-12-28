@@ -8050,11 +8050,13 @@ def second_review_asked(policy, files, labels, sensitive, record, body="", widen
     for one (autonomy.evidence_asked: git's reasons from FILES, LABELS and
     SENSITIVE, and the first review's RECORD at the head) or the issue
     (BODY) is marked Critical. Every `no` and nothing from git: False.
-    The controls (a person's anyway) ask none. #1421: in the engine, when
+    #1421: in the engine, when
     autonomy.engine_asks holds (a `person-only` path in FILES, a line of
     WIDENING, None being "unknown", C12, a reason) or the issue is
     Critical; a `security` label (a person's, C10) asks none, and a change
-    that touches no control and widens nothing pays for none (C7). Pure."""
+    that touches no control and widens nothing pays for none (C7). #1544:
+    in a product, a control or a line of WIDENING (None: none read, the
+    old callers) asks it too, but with a `security` label. Pure."""
     if policy.get("engine") and policy.get("where"):
         if autonomy.person_reasons(policy, [], labels, [], []):
             return False
@@ -8062,8 +8064,13 @@ def second_review_asked(policy, files, labels, sensitive, record, body="", widen
         return bool(asks) or criticality(body or "") == "critical"
     if not autonomy.is_product(policy):
         return False
-    if autonomy.controls(policy, files, []):
-        return False
+    # #1544: a control or a widening asks it as in the engine (engine_asks:
+    # CONTROLS_ELSEWHERE, each line of WIDENING); with a `security` (or
+    # another `person-merges`) label it stays a person's, and asks none.
+    if autonomy.controls(policy, files, [] if widening is None else list(widening)):
+        if autonomy.person_reasons(policy, [], labels, [], []):
+            return False
+        return True
     reasons = autonomy.person_reasons(policy, files, labels, [], sensitive)
     return bool(autonomy.evidence_asked(reasons, record)) or criticality(body or "") == "critical"
 
@@ -8781,6 +8788,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, "no test at the head for " + ", ".join(absent) + " (G6)"
     if unmet and not product:
         return False, "; ".join(why for _, why in unmet) + " (G6)"
+    if product and engine:
+        # #1544 C2: a control or a widening with no second review at this
+        # head: it runs at the head (rereview), and nobody is asked; ahead
+        # of the evidence, whose second review is the same one.
+        refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
+        if refused.startswith(SECOND_MISSING):
+            return False, refused
     if product:
         missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
                                    None if second_review is False else second_review)
@@ -22119,9 +22133,10 @@ def main(argv):
     if argv[:1] == ["engine-asks"]:
         # #1421, for claude-review.yml's second brief: what the engine's
         # change asks the second review (its controls and widenings, from
-        # FILES and WIDENING), one per line; nothing outside the engine.
+        # FILES and WIDENING), one per line; #1544: in a product too
+        # (CONTROLS_ELSEWHERE and each widening); nothing elsewhere.
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
-        if pol.get("engine") and pol.get("where"):
+        if (pol.get("engine") and pol.get("where")) or autonomy.is_product(pol):
             for line in autonomy.engine_asks(pol, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else None):
                 print(line)
         return 0
