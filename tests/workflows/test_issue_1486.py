@@ -1,7 +1,6 @@
 """#1486: a pull request's review and rounds run main's engine, where its
-action is once merged (C1), a pull request that waits on a person, or whose
-issue is no longer accepted, does not hold the engine's core (C2), and the
-silent-end retries are counted from the pull request's own comments (C3). Uses
+action is once merged (C1), a pull request that waits on a person does not
+hold the engine's core (C2), and the silent-end retries are counted from the pull request's own comments (C3). Uses
 `core_others`, `core_busy` and the run end's pure helpers, with gh stood in."""
 import importlib.util
 import json
@@ -27,15 +26,12 @@ def pull(n, issue, draft, labels=()):
             "closingIssuesReferences": [{"number": issue}], "author": {"login": "dilux-bot"}}
 
 
-def weigh(ap, monkeypatch, prs, issue_labels=("accepted",), parent=None):
+def weigh(ap, monkeypatch, prs, issue_labels=("accepted",)):
     monkeypatch.setattr(ap.org, "core_key", lambda f, core: "core" if str(f).startswith(".github/workflows/") else None)
     written = []
 
     def read(*args):
-        got = {"labels": [{"name": l} for l in issue_labels], "state": "OPEN"}
-        if "parent" in args[args.index("--json") + 1].split(","):
-            got["parent"] = parent
-        return json.dumps(got)
+        return json.dumps({"labels": [{"name": l} for l in issue_labels], "state": "OPEN"})
 
     got = ap.core_others("o/r", prs, read=read, blocked_of=lambda repo, n: [],
                          board_of=lambda repo, n: ({}, True), write=lambda repo, n, **k: written.append((n, k)),
@@ -67,69 +63,13 @@ def test_c2_a_newer_one_still_holds_it_when_the_oldest_waits_on_a_person(monkeyp
     assert busy == 1480, got
 
 
-def test_c2_a_ready_pull_request_whose_issue_is_not_accepted_lets_go(monkeypatch):
-    # The maintainer's answer on #1486: draft or not, an open pull request
-    # whose issue is no longer accepted does not hold the core.
+def test_c2_a_ready_pull_request_holds_it_whatever_its_issue_s_labels(monkeypatch):
+    # Only `needs-human` lets a ready one go (the PRD's Scope): its issue
+    # not accepted, it holds the core as before, and nothing is written.
     ap = autopilot()
-    got, busy, written = weigh(ap, monkeypatch, [pull(1473, 1400, False)], issue_labels=())
-    assert busy == 0, got
-    assert written == [(1400, {"core_released": True})]
-    # Its issue accepted again, or a lane's: it holds as before.
-    for labels in (("accepted",), ("lane:adopt",)):
-        assert weigh(ap, monkeypatch, [pull(1473, 1400, False)], issue_labels=labels)[1] == 1473
-
-
-def test_c2_a_delegated_sub_issues_pull_request_still_holds_it(monkeypatch):
-    # The delegated lane's sub-issue carries no label: it is accepted by its
-    # parent, so its pull request, draft or ready, keeps holding the core.
-    ap = autopilot()
-    parent = {"number": 189, "state": "OPEN", "repository": {"nameWithOwner": "DiluxOne/.github"}}
-    for draft in (True, False):
-        got, busy, written = weigh(ap, monkeypatch, [pull(1473, 1400, draft)], issue_labels=(), parent=parent)
-        assert busy == 1473 and written == [], (draft, got, written)
-
-
-# `gh issue view --json`'s fields (gh 2.107.0, the runners' gh): the stand-in
-# above answers any field, so the fields core_others asks for are checked here.
-GH_ISSUE_FIELDS = {
-    "assignees", "author", "blockedBy", "blocking", "body", "closed", "closedAt", "closedByPullRequestsReferences",
-    "comments", "createdAt", "id", "isPinned", "issueType", "labels", "milestone", "number", "parent", "projectCards",
-    "projectItems", "reactionGroups", "state", "stateReason", "subIssues", "subIssuesSummary", "title", "updatedAt", "url",
-}
-
-
-def asked_fields(ap, core):
-    asked = []
-
-    def read(*args):
-        if args[:2] == ("issue", "view"):
-            asked.extend(args[args.index("--json") + 1].split(","))
-        return json.dumps({"labels": [], "state": "OPEN", "parent": None, "body": ""})
-
-    ap.core_others("o/r", [pull(1473, 1400, True)], read=read, blocked_of=lambda repo, n: [],
-                   board_of=lambda repo, n: ({}, True), write=lambda repo, n, **k: None, lanes=[],
-                   core=CORE if core else None, diff_of=lambda n: "")
-    return asked
-
-
-def test_c2_the_issue_read_asks_gh_only_for_fields_it_offers():
-    ap = autopilot()
-    for core in (False, True):
-        asked = asked_fields(ap, core)
-        assert "parent" in asked and set(asked) <= GH_ISSUE_FIELDS, (core, asked)
-
-
-def test_c2_the_pinned_field_list_is_gh_s_own():
-    import shutil
-    import subprocess
-    import pytest
-    if not shutil.which("gh"):
-        pytest.skip("gh is not installed here")
-    out = subprocess.run(["gh", "issue", "view", "--json"], capture_output=True, text=True, timeout=60)
-    offered = set(re.findall(r"^\s+(\w+)\s*$", out.stdout + out.stderr, re.M))
-    if not offered:
-        pytest.skip("this gh does not list its fields")
-    assert {"labels", "state", "body", "parent"} <= offered, sorted(offered)
+    for labels in ((), ("accepted",), ("lane:adopt",)):
+        got, busy, written = weigh(ap, monkeypatch, [pull(1473, 1400, False)], issue_labels=labels)
+        assert busy == 1473 and written == [], (labels, got, written)
 
 
 def streak_of(ap, board, comments):
