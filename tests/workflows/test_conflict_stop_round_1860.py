@@ -281,3 +281,13 @@ def test_c4_a_claimed_pull_request_gets_no_round():
     issue = {"accepted": True, "labels": ["accepted"], "busy": False}
     assert ap.conflict_stop_left(pr, stopped("silent"), True, LATEST, issue, 5)
     assert ap.conflict_stop_left(dict(pr, labels=["autopilot", "needs-human"], own=False), stopped("silent"), True, LATEST, issue, 5)
+
+
+# C5 -------------------------------------------------------------------------
+
+def test_c5_a_person_s_needs_human_stays(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("agent"), 7)}, by="ana")
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+    assert not [c for c in w.calls if c[:3] == ["api", "-X", "DELETE"]]
+    assert not w.board(8).get("conflict_rounds")
