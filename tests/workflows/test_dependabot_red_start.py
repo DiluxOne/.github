@@ -181,3 +181,76 @@ def test_the_helper_prints_dependabots_head_and_refuses_one_it_cannot_use(tmp_pa
     (tmp_path / "gh.log").unlink()
     code, out, log = helper(tmp_path, "### Problem\n", json.dumps(good))
     assert (code, out, log) == (0, "", ""), "an issue without the mark reads nothing and prints nothing"
+
+
+def github(work):
+    """GitHub's API for api-commit.py, played by the clone WORK and its
+    origin: objects are made in WORK with git's plumbing, a ref is pushed to
+    the origin, and a commit is on the default branch only when the
+    origin's main holds it (the guard of #550 asks that)."""
+    import os
+
+    def plumb(*a, env=None, data=None):
+        return subprocess.run(["git", *a], cwd=work, check=True, capture_output=True, text=True, input=data,
+                              env={**os.environ, **(env or {})}).stdout.strip()
+
+    def api(method, path, body=None):
+        if method == "GET" and "/git/ref/heads/" in path:
+            raise RuntimeError("HTTP 404: Not Found")
+        if method == "GET" and path == f"repos/{REPO}":
+            return {"default_branch": "main"}
+        if method == "GET" and "/compare/" in path:
+            sha = path.split("/compare/")[1].split("...")[0]
+            plumb("fetch", "-q", "origin", "+refs/heads/main:refs/remotes/origin/main")
+            ok = subprocess.run(["git", "merge-base", "--is-ancestor", sha, "origin/main"], cwd=work).returncode == 0
+            return {"status": "behind" if ok else "diverged"}
+        if method == "GET" and "/git/commits/" in path:
+            return {"tree": {"sha": plumb("rev-parse", path.rsplit("/", 1)[1] + "^{tree}")}}
+        if path.endswith("/git/blobs"):
+            import base64
+            return {"sha": subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=work, check=True, capture_output=True,
+                                          input=base64.b64decode(body["content"])).stdout.decode().strip()}
+        if path.endswith("/git/trees"):
+            index = {"GIT_INDEX_FILE": str(work / ".git" / "fake-index")}
+            plumb("read-tree", body["base_tree"], env=index)
+            for e in body["tree"]:
+                if e["sha"] is None:
+                    plumb("update-index", "--force-remove", e["path"], env=index)
+                else:
+                    plumb("update-index", "--add", "--cacheinfo", f"{e['mode']},{e['sha']},{e['path']}", env=index)
+            return {"sha": plumb("write-tree", env=index)}
+        if path.endswith("/git/commits"):
+            parents = [x for p in body["parents"] for x in ("-p", p)]
+            return {"sha": plumb(*IDENT, "commit-tree", body["tree"], *parents, data=body["message"])}
+        if path.endswith("/git/refs"):
+            plumb("push", "-q", "origin", f"{body['sha']}:{body['ref']}")
+            return {}
+        raise AssertionError(f"unexpected request {method} {path}")
+    return api
+
+
+def test_the_rounds_push_merges_nothing_off_the_default_branch_and_is_accepted(tmp_path):
+    """The round as the lane runs it: the draft step, then the agent, which
+    follows its instructions (Dependabot's update merged in only when the
+    branch lacks it), fixes the code, and pushes through api-commit.py."""
+    work, _, head = origin_with_update(tmp_path)
+    draft(tmp_path, head)
+    if subprocess.run(["git", "merge-base", "--is-ancestor", head, "HEAD"], cwd=work).returncode != 0:
+        git(work, "fetch", "-q", "origin", DEP_BRANCH)
+        git(work, "merge", "-q", "--no-edit", "FETCH_HEAD")
+    (work / "src.php").write_text("<?php // works with v2\n")
+    git(work, "add", "-A")
+    git(work, "commit", "-q", "-m", "fix: work with the new version (C1)")
+    pushed = git(work, "rev-list", "--first-parent", f"{head}..HEAD").split() if \
+        subprocess.run(["git", "merge-base", "--is-ancestor", head, "HEAD"], cwd=work).returncode == 0 else []
+    merges = [c for c in git(work, "rev-list", "--merges", "HEAD").split() if c]
+    assert not merges, f"the round's branch merges {merges}, a commit outside the default branch"
+    ac = load("api_commit_dependabot_start", "api-commit.py")
+    try:
+        at = ac.push(REPO, "chore/7-dependabot", onto=head, api=github(work), cwd=str(work), sleep=lambda s: None)
+    except RuntimeError as err:
+        raise AssertionError(f"the round's push is refused: {err}") from err
+    assert len(pushed) == 2, "the empty start commit and the fix, on top of the update"
+    assert git(work, "ls-remote", "origin", "refs/heads/chore/7-dependabot").split()[0] == at, "the branch is on the origin"
+    assert subprocess.run(["git", "merge-base", "--is-ancestor", head, at], cwd=work).returncode == 0, "the update is in what was pushed"
+    assert git(work, "show", f"{at}:composer.lock") == "v2"
