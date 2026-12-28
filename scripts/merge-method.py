@@ -21,6 +21,15 @@ from GitHub, never left out, and the merge itself.
                            `description_mismatch_head` = HEAD too, which the
                            view shows as the autopilot's fix round, else it
                            is cleared; a write that fails only warns (exit 0)
+  merge-method.py wait     the merge of pull request PR waits for a
+                           required check still queued or in progress at
+                           HEAD (#1623, WHY: G7's `waits for a required
+                           check: ` reason): `check_wait` = its names and
+                           `check_wait_head` = HEAD on its board, with the
+                           decision pairs of a `wait` and `person_merges`
+                           cleared; no merge, nobody asked; the hourly
+                           sweep decides it again once that head's checks
+                           are green
   merge-method.py rate-limited   the decision or the review of pull
                            request PR at HEAD was stopped by GitHub's API
                            rate limit (#1533): `rate_limited` = RESET (epoch
@@ -55,8 +64,9 @@ allow none or cannot be told: the method is unknown, with why.
 A failure is written on the pull request's board (`merge_failed`, at
 `merge_failed_head`, under the engine's commit `merge_failed_ref`, #1274)
 and cleared once auto-merge turns on, with a person's merge (`person_merges`,
-`person_merges_head`, #1282) and a description that did not match
-(`description_mismatch_head`, #1318) an earlier decision wrote.
+`person_merges_head`, #1282), a description that did not match
+(`description_mismatch_head`, #1318) and a wait on a check (`check_wait`,
+`check_wait_head`, #1623) an earlier decision wrote.
 
 #1533: a decision that met GitHub's API rate limit is no decision. The
 decide job puts scripts/gh-wait.sh first on its PATH, which notes a reset
@@ -66,8 +76,8 @@ past the job's time in DX_RATE_NOTE; while that note holds a reset,
 it" or "not accepted") and exit 1. `merge` and `person` clear the
 `rate_limited*` keys with the board's other failure keys.
 
-Every end of the decision (#1477) writes `decision` (`person`, `failed`, or
-`merge` once auto-merge is on) and `decision_ref` (the engine's commit it
+Every end of the decision (#1477) writes `decision` (`person`, `failed`,
+`wait` (#1623), or `merge` once auto-merge is on) and `decision_ref` (the engine's commit it
 ended under, engine_ref) on the board, in the same write: the hourly sweep
 decides again, once per head and release, a decision that asked a person
 under an engine older than the latest release (autopilot.py decision_rerun).
@@ -348,7 +358,8 @@ def merge():
     # in the same write when the board holds one. A write that fails only
     # warns: the merge is on, and waiting.py reads either at its own head only.
     clear = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=",
-             "description_mismatch_head=", "merge_held_head=", *(f"{k}=" for k in RATE_KEYS)) if board_has_failure(repo, pr) else ()
+             "description_mismatch_head=", "merge_held_head=", "check_wait=", "check_wait_head=",
+             *(f"{k}=" for k in RATE_KEYS)) if board_has_failure(repo, pr) else ()
     ok, said = board(repo, pr, *clear, *decision_pairs("merge"))
     # #1546: the stop on G7 the hourly sweep asked again no longer holds.
     if (read_board(repo, pr)[0] or {}).get("stop_redecide_ref"):
@@ -372,7 +383,7 @@ def board_has_failure(repo, pr):
     it, so the clear is tried."""
     env = dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(pr), ITEM="pr")
     env.pop("BODY", None)
-    for key in ("merge_failed", "person_merges", "description_mismatch_head", "merge_held_head", "rate_limited"):
+    for key in ("merge_failed", "person_merges", "description_mismatch_head", "merge_held_head", "rate_limited", "check_wait"):
         r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "state", "get", key], env=env, capture_output=True, text=True)
         if r.returncode != 0 or r.stdout.strip() not in ("", "null"):
             return True
@@ -405,6 +416,57 @@ def person(repo, pr, head, why):
     # once a newer release is out.
     ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}",
                      f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"), *(f"{k}=" for k in RATE_KEYS))
+    if not ok:
+        print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
+    return 0
+
+
+# #1623: G7's reason when all a product's pull request misses is a required
+# check still queued or in progress at its head: a wait on that check, never
+# a person's merge.
+CHECK_WAIT = "waits for a required check: "
+PENDING_PART = re.compile(r"(?:.*?: )?`([^`]+)` is pending(?: at \S+)?(?:: each criterion's test must fail at the base and pass at the head)?")
+
+
+def pending_names(why):
+    """The check names of a G7 reason (#1623) made only of "`<name>` is
+    pending at …" parts (G6's ` (G6)` suffix and the `evidence missing: `
+    prefix stripped; "<id>: `<name>` is pending …" and "…: `<name>` is
+    pending …" too), in order and once each; None when any part says
+    anything else (failed, skipped, did not run, not a required check, a
+    second review missing…) or there is none. Pure."""
+    text = str(why or "").strip()
+    if text.endswith(" (G6)"):
+        text = text[:-len(" (G6)")]
+    if text.startswith("evidence missing: "):
+        text = text[len("evidence missing: "):]
+    names = []
+    for part in text.split("; "):
+        m = PENDING_PART.fullmatch(part.strip())
+        if not m:
+            return None
+        names.append(m.group(1))
+    return list(dict.fromkeys(names)) or None
+
+
+def wait(repo, pr, head, why):
+    """The merge of pull request PR waits for a required check still
+    queued or in progress at HEAD (#1623): `check_wait` = its names (read
+    from WHY, G7's CHECK_WAIT reason) at `check_wait_head` = HEAD on its
+    board, with the decision pairs of a `wait`, and any `person_merges` an
+    earlier decision wrote cleared. It enables no merge and mentions
+    nobody; the hourly sweep decides it again once that head's checks are
+    green (autopilot.py decision_rerun). A write that fails only warns.
+    Exit 0; under the rate limit (#1533) nothing is written, and exit 1."""
+    text = str(why or "")
+    body = text[len(CHECK_WAIT):] if text.startswith(CHECK_WAIT) else text
+    names = re.findall(r"`([^`]+)`", body.rsplit(" at ", 1)[0]) or ["a required check"]
+    if rate_held(pr):
+        return 1
+    shown = ", ".join(f"`{n}`" for n in names)
+    print(f"The merge waits for {shown} at {head}: the hourly sweep decides it again once it finishes.")
+    ok, said = board(repo, pr, f"check_wait={json.dumps(names)}", f"check_wait_head={json.dumps(head)}", "person_merges=", "person_merges_head=",
+                     *decision_pairs("wait"))
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
@@ -472,6 +534,13 @@ def self_test():
     check("#1318 a mismatch writes its head too", said[0][2], 'description_mismatch_head="abc"')
     check("#1477 person names the decision and its engine", said[0][-2 - len(RATE_KEYS):len(said[0]) - len(RATE_KEYS)], ('decision="person"', f"decision_ref={json.dumps(engine_ref())}"))
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
+    # #1623: only pending checks are a wait, named; anything else is not.
+    check("#1623 pending parts give their checks", pending_names("C1: `a` is pending at h; C2: `b` is pending at h (G6)"), ["a", "b"])
+    check("#1623 a failed part is no wait", pending_names("C1: `a` is pending at h; C2: `b` concluded failure at h (G6)"), None)
+    said.clear()
+    check("#1623 wait names the checks, clears a person's merge, asks nobody",
+          (wait("o/r", 8, "abc", f"{CHECK_WAIT}`a`, `b` at abc"), said[0][:4], said[0][-2]),
+          (0, ('check_wait=["a", "b"]', 'check_wait_head="abc"', "person_merges=", "person_merges_head="), 'decision="wait"'))
     # #1377: a round under way holds both the merge and the ask.
     said.clear()
     globals()["read_board"] = lambda repo, pr: ({"round_running": {"url": "u", "at": now().strftime("%Y-%m-%dT%H:%M:%SZ")}}, True)
@@ -517,6 +586,8 @@ def main(argv):
         return merge()
     if mode == "person":
         return person(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
+    if mode == "wait":
+        return wait(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
     if mode == "rate-limited":
         return rate_limited(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""),
                             os.environ.get("RESET", ""), os.environ.get("JOB", ""))
