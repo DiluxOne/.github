@@ -179,3 +179,25 @@ def test_c3_the_engine_within_its_caps_merges_as_today():
     engine = autonomy.merge(ORG, {}, "DiluxOne/.github")
     ok, why = decide(risk="medium", second=None, policy=engine)
     assert ok, why
+
+
+def test_c1_constitution_merge_caps_keep_their_refusal_in_a_product():
+    # A `bugfix-reproduced` fix on a protected path is held to the lane's
+    # `constitution-merge` caps, not its `merge` caps: above them, it is
+    # refused as on main, in a product too, and asks for no evidence.
+    repro = load("repro_1496", "repro-lane.py")
+    sha = "c" * 64
+    prd = repro.prd(12, "https://github.com/DiluxOne/x/actions/runs/42", sha, "d" * 40)["body"]
+    test = "tests/Unit/Repro/Issue12Test.php"
+    body = prd + f"\n### Spec: approach\n\nClamp the value.\n\n### Spec: files\n\n- src/Sum.php\n\n### Spec: tests\n\n- C1 → {test}\n"
+    caps = THERE["lanes"][ap.REPRO]["constitution-merge"]
+    assert caps == {"max-risk": "high", "max-complexity": "medium"}
+    files = sorted(["src/Sum.php", test, ".github/workflows/x.yml"])
+
+    def run(risk, complexity):
+        return ap.decide(THERE, body, risk, complexity, "false", "true", files, files, "", ap.BOT, ap.REPRO, sha,
+                         sensitive=[], widening=[], review_reasons=False, second_review=SECOND, head_sha=HEAD)
+
+    ok, why = run("high", "high")
+    assert not ok and why == "complexity high is above the lane's medium", why
+    assert not why.startswith(ap.EVIDENCE_MISSING), why

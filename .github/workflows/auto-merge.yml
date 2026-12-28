@@ -93,10 +93,7 @@ name: Auto-merge
 # found every acceptance criterion met at this head (G6, its record); risk and
 # complexity are within the caps of the lane it was worked under
 # (`scripts/autopilot.py lane`: a lane's own issue, that lane; one a person
-# accepted, `human-issue`; #1496: in a product, above a cap of low, medium
-# or high asks instead for a second review at the head that does not block
-# and the tests green, while a cap of `none` and DiluxOne/.github keep the
-# refusal); the Spec is the one sealed at G3; every
+# accepted, `human-issue`); the Spec is the one sealed at G3; every
 # criterion's test is a test file the pull request adds or changes; and, for
 # a reproduced bug (`bugfix-reproduced`), the reproduction test is in the
 # pull request with the SHA-256 the PRD sealed, the test that failed. A
@@ -576,8 +573,7 @@ jobs:
       # Critical issue, one labelled security, or a protected path, never new public surface for an
       # issue that is not a Feature (#193), never while the review blocks,
       # never before the review found every acceptance criterion met (G6),
-      # within the lane's caps (#1496: in a product, above a cap but `none`,
-      # on a second review at the head), with a test for every criterion at the head
+      # within the lane's caps, with a test for every criterion at the head
       # whose required check concluded success there (#842); for an issue a
       # person accepted, none of the four reasons (#1344, the header).
       - name: An autopilot pull request

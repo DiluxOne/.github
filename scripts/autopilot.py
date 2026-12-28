@@ -8778,7 +8778,8 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     (elsewhere_read; None: none read), judges it (elsewhere_verdict). One
     still open is refused with ELSEWHERE_WAIT, which starts no round.
     #1496: in a product, risk or complexity above the lane's `merge` caps
-    (caps_over), in any lane, asks for the evidence of #1391/#1397 (a
+    (caps_over; never `constitution-merge`'s, which keep their refusal
+    when a protected path is touched), in any lane, asks for the evidence of #1391/#1397 (a
     second review at the head that does not block, and the tests green)
     instead of a person's merge; in DiluxOne/.github, with a level the
     review does not rate, or with a cap of `none` (a lane closed to
@@ -8895,11 +8896,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     by_construction = bool(fixed) and bool(files) and all(is_fixed(fixed, f) for f in files)
     if description_ok != "true" and not by_construction:
         return False, "the description does not match the code"
-    # #1496: in a product, a cap not met asks for the evidence of #1397 (a
-    # second review at the head, and the tests green), in every lane; in
-    # DiluxOne/.github it stays a person's merge.
+    # #1496: in a product, a cap of the lane's `merge` not met asks for the
+    # evidence of #1397 (a second review at the head, and the tests green),
+    # in every lane; in DiluxOne/.github it stays a person's merge. Caps of
+    # `constitution-merge` (a protected path) keep their refusal everywhere.
     over = caps_over(caps, risk, complexity)
-    if over and (not autonomy.is_product(policy) or any(not known for _, _, known in over)):
+    if over and (protected or not autonomy.is_product(policy) or any(not known for _, _, known in over)):
         return False, over[0][1]
     for reason, why, _ in over:
         asks.append({"reason": reason, "file": "", "why": why, "second": True, "test": None})

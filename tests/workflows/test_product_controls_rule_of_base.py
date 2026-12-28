@@ -6,7 +6,6 @@ at the base SHA, never the head's; the loosening itself is an ask of the
 second review, and the merge holds only within the base's caps."""
 import importlib.util
 import os
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -39,8 +38,6 @@ TEST = "tests/e2e/player.spec.ts"
 CHECK = "E2E tests"
 DECL = {"tests": [{"paths": ["tests/e2e/**"], "check": CHECK}]}
 FILES = sorted([CONTROL, TEST])
-# The reasons G7 asked evidence for, in its decision.
-EVIDENCE_RISK = re.compile(r"its evidence for [^(]*\bRisk\b")
 SPEC = (ROOT / "tests/workflows/test_product_controls_merge.py").read_text(encoding="utf-8").split('SPEC = """', 1)[1].split('"""', 1)[0]
 
 
@@ -84,16 +81,10 @@ def test_c4_the_loosening_is_an_ask(tmp_path):
 def test_c4_the_base_caps_decide_never_the_heads(tmp_path):
     lines = widening(tmp_path)
     # The head's file would let `medium` merge; the base's does not.
-    # #1496: above the base's cap is an evidence ask for Risk (the head's
-    # caps would ask none), met here by the second review at the head.
-    base_caps = BASE_POLICY["lanes"]["human-issue"]["merge"]
-    head_caps = autonomy.merge(ORG, LOOSE, PRODUCT)["lanes"]["human-issue"]["merge"]
-    assert [r for r, _, _ in ap.caps_over(base_caps, "medium", "low")] == ["Risk"]
-    assert ap.caps_over(head_caps, "medium", "low") == []
     ok, why = decide("medium", lines)
-    assert ok and EVIDENCE_RISK.search(why), why
+    assert not ok and why == "risk medium is above the lane's low", why
     ok, why = decide("low", lines)
-    assert ok and not EVIDENCE_RISK.search(why), why
+    assert ok, why
 
 
 def test_c4_the_control_never_lifts_the_base_caps():
