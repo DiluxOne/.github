@@ -245,3 +245,27 @@ def test_a_continue_that_cannot_be_asked_for_leaves_needs_human_on(tmp_path, mon
     assert w.ap.main(["sweep", "setup-rerun"]) == 1
     assert not any(c[:3] == ["api", "-X", "DELETE"] for c in w.calls)
     assert w.board().get("setup_rerun_head") == HEAD, "kept, so the next sweep tries again"
+
+
+# C3 -------------------------------------------------------------------------
+
+def test_red_again_under_the_same_release_waits_for_a_newer_one():
+    ap = autopilot()
+    # Re-run under B, red again; the run's checks-stop recorded B, or not.
+    for board in (stopped(setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B),
+                  stopped(ref=ENGINE_B, setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B)):
+        assert ap.setup_rerun(pr(red_nodes()), board, LABELS, ENGINE_B)[0] == ""
+        # A newer release: once more.
+        assert ap.setup_rerun(pr(red_nodes()), board, LABELS, ENGINE_C)[0] == "rerun"
+
+
+def test_the_sweep_reruns_nothing_until_a_newer_release(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(red_nodes()), board=stopped(ref=ENGINE_B, setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B))
+    for _ in range(2):
+        assert w.ap.main(["sweep", "setup-rerun"]) == 0
+        assert not w.reran(), w.calls
+        assert not any("autopilot:continue" in c for c in w.calls)
+    monkeypatch.setenv("LATEST_REF", ENGINE_C)
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert w.reran() == ["repos/o/r/actions/runs/55/rerun-failed-jobs"]
+    assert w.board().get("setup_rerun_ref") == ENGINE_C
