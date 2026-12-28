@@ -129,3 +129,24 @@ def test_c2_the_decision_asks_the_review_again_never_a_person(tmp_path):
     calls = decide_step(tmp_path / "asked", why, exits={"rereview": 0}, env={"GITHUB_REPOSITORY": PRODUCT})
     assert [c[:2] for c in calls][-1] == ["autopilot.py", "rereview"], calls
     assert not any(c[:2] == ["merge-method.py", "person"] for c in calls), calls
+
+
+
+def test_c2_a_dependabot_widening_pays_for_no_second_review(tmp_path):
+    # Dependabot's widening is a person's (dependabot_decide): the step
+    # reads none for it, as before #1544; a read that cannot tell (here
+    # git fails but for the diff) would otherwise ask the second review.
+    record = {**FIRST, "sha": HEAD}
+    comments = tmp_path / "comments.json"
+    comments.write_text(json.dumps([{"user": {"login": "dilux-bot[bot]"},
+                                     "body": f"<!-- dx-review -->\nok\n<!-- dx-review-record {json.dumps(record)} -->"}]))
+    gh = f'case "$*" in *"/comments"*) cat {comments} ;; *closingIssuesReferences*) echo 5 ;; *"issue view"*) echo "body" ;; *"/issues/"*) : ;; esac'
+    git = 'case "$1" in diff) printf ".github/workflows/ci.yml\\n" ;; *) exit 1 ;; esac'
+    env = {"LABELS": "dependencies", "DX_BOT_LOGIN": "dilux-bot[bot]", "PR": "9", "BASE": "b" * 40, "SHA": HEAD,
+           "KIND": "", "GH_TOKEN": "t", "GITHUB_REPOSITORY": PRODUCT}
+    ran = run(step("claude-review.yml", "second"), tmp_path / "dependabot", stubs={"gh": gh, "git": git},
+              env=dict(env, AUTHOR="dependabot[bot]", BRANCH="dependabot/github_actions/x"))
+    assert ran.code == 0 and ran.output.get("asked") == "false", ran.stdout + ran.stderr
+    ran = run(step("claude-review.yml", "second"), tmp_path / "bot", stubs={"gh": gh, "git": git},
+              env=dict(env, AUTHOR="dilux-bot[bot]", LABELS="autopilot", BRANCH="feat/7-x"))
+    assert ran.code == 0 and ran.output.get("asked") == "true", ran.stdout + ran.stderr

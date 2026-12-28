@@ -2200,13 +2200,18 @@ jobs:
               # #1421: what the change widens (no-widening.py, as
               # auto-merge.yml reads it for a person's issue); one it cannot
               # tell is a widening (C12). #1544: in every repository, not
-              # only DiluxOne/.github: a product's widening asks it too.
-              rc=0; python3 .dx-central/scripts/no-widening.py check "$BASE" "$SHA" human-issue > "$t/widening" || rc=$?
-              case $rc in
-                0) : > "$t/widening" ;;
-                1) [ -s "$t/widening" ] || echo unknown > "$t/widening" ;;
-                *) echo unknown > "$t/widening" ;;
-              esac
+              # only DiluxOne/.github: a product's widening asks it too. Not
+              # for Dependabot's, whose widening auto-merge.yml leaves to a
+              # person (dependabot_decide): no second review is paid for it.
+              : > "$t/widening"
+              if [ "$AUTHOR" = "$DX_BOT_LOGIN" ]; then
+                rc=0; python3 .dx-central/scripts/no-widening.py check "$BASE" "$SHA" human-issue > "$t/widening" || rc=$?
+                case $rc in
+                  0) : > "$t/widening" ;;
+                  1) [ -s "$t/widening" ] || echo unknown > "$t/widening" ;;
+                  *) echo unknown > "$t/widening" ;;
+                esac
+              fi
               asked=$(REPO_AUTONOMY="$t/autonomy.yml" FILES="$t/files" PR_LABELS="$t/pr-labels" ISSUE_LABELS="$t/issue-labels" SENSITIVE="$t/sensitive" \
                       WIDENING="$t/widening" CRITERIA_VERDICT="$t/record.json" BODY="$t/body.md" python3 .dx-central/scripts/autopilot.py second-asked) || asked=true
             fi
