@@ -247,3 +247,37 @@ def test_c3_the_count_outlives_the_stop_and_its_rounds(tmp_path, monkeypatch):
             w.labels[8].append("needs-human")
             w.ap.set_board("o/r", 8, "pr", **w.ap.stop_pairs("silent", latest, HEAD))
     assert st.get("conflict_rounds") == 2, st
+
+
+# C4 -------------------------------------------------------------------------
+
+def test_c4_spent_runs_get_no_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent", runs=runs(5)), 7)}, cap=5)
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+
+
+def test_c4_a_claimed_issue_gets_no_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent"), 7)}, issue_labels=("accepted", "claimed"))
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+
+
+def test_c4_an_issue_no_longer_accepted_gets_no_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("agent"), 7)}, accepted=False)
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+
+
+def test_c4_an_issue_under_a_run_gets_no_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("agent"), 7)}, busy=(7,))
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+
+
+def test_c4_a_claimed_pull_request_gets_no_round():
+    ap = load()
+    pr = {"labels": ["autopilot", "needs-human", "claimed"], "own": True, "merge": "DIRTY", "by_bot": True, "body": BODY.format(issue=7)}
+    issue = {"accepted": True, "labels": ["accepted"], "busy": False}
+    assert ap.conflict_stop_left(pr, stopped("silent"), True, LATEST, issue, 5)
+    assert ap.conflict_stop_left(dict(pr, labels=["autopilot", "needs-human"], own=False), stopped("silent"), True, LATEST, issue, 5)
