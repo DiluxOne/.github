@@ -81,14 +81,14 @@ def test_c5_what_has_no_name_is_never_named():
         assert ap.workflows_named([line], prd) == [], line
 
 
-def accepted_round(tmp_path, monkeypatch, body=PRD, sealed=PRD):
+def accepted_round(tmp_path, monkeypatch, body=PRD, sealed=PRD, labels=("accepted",)):
     r = Round(tmp_path, monkeypatch, WRITE)
     seal(r.fx, 7, sealed)
     fake = ap_gh = r.ap.gh
 
     def gh(*args, **kw):
         if args[:3] == ("issue", "view", "7"):
-            return __import__("json").dumps({"body": body, "labels": [{"name": "accepted"}]})
+            return __import__("json").dumps({"body": body, "labels": [{"name": n} for n in labels]})
         return fake(*args, **kw)
     monkeypatch.setattr(r.ap, "gh", gh)
     del ap_gh
@@ -112,6 +112,27 @@ def test_c5_the_named_patch_is_pushed_and_kept_on_the_board(tmp_path, monkeypatc
 def test_c5_an_edited_prd_does_not_count(tmp_path, monkeypatch):
     edited = PRD.replace("C1: Given", "C1: Given anything,")
     r = accepted_round(tmp_path, monkeypatch, body=edited, sealed=PRD)
+    assert r.check() == 0
+    assert r.outputs().get("go") != "true" and r.pushed == []
+    assert "workflows_refused" in board(r.fx, 8)
+
+
+def test_c5_a_policy_lanes_issue_names_nothing(tmp_path, monkeypatch):
+    # Only a person's accepted issue (PERSON_LANES): an issue of a policy
+    # lane is refused as before, whatever its PRD names.
+    r = accepted_round(tmp_path, monkeypatch, labels=("accepted", "lane:platform"))
+    assert r.check() == 0
+    assert r.outputs().get("go") != "true" and r.pushed == []
+    assert "workflows_refused" in board(r.fx, 8)
+    assert ap.workflows_may_name({"where": "o/r"}, ["accepted", "lane:delegated"]) is True
+
+
+def test_c5_the_organisations_own_repository_names_nothing(tmp_path, monkeypatch):
+    # Only in a product: in DiluxOne/.github the engine's path (#1421)
+    # stays, and the named patch is refused as before.
+    r = accepted_round(tmp_path, monkeypatch)
+    engine = autonomy.merge(autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {}, "DiluxOne/.github")
+    monkeypatch.setattr(r.ap.autonomy, "policy_in_force", lambda: engine)
     assert r.check() == 0
     assert r.outputs().get("go") != "true" and r.pushed == []
     assert "workflows_refused" in board(r.fx, 8)

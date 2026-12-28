@@ -2418,15 +2418,36 @@ def workflows_named(lines, prd):
 WORKFLOW_LINE = re.compile(r"^\.github/workflows/[^/:\s]+\.ya?ml: ")
 
 
-def workflows_prd(repo, number):
+def workflows_may_name(policy, labels):
+    """Whether a workflow patch's widening may be pushed when the PRD names
+    it (#1544 C5): only in a product (autonomy.is_product: never in the
+    organisation's own repository, whose engine path is #1421's), and only
+    for a person's accepted issue (autonomy.PERSON_LANES: its one `lane:`
+    label is a person's lane, or it carries none, so a person accepted it);
+    an issue of a policy lane, or one with more than one lane, never. The
+    issue's Spec scopes the push to "a person's accepted issue" in a
+    product. LABELS: the issue's label names. Pure."""
+    if not autonomy.is_product(policy or {}):
+        return False
+    lanes = [l[len("lane:"):] for l in labels or [] if isinstance(l, str) and l.startswith("lane:")]
+    return not lanes or (len(lanes) == 1 and lanes[0] in autonomy.PERSON_LANES)
+
+
+def workflows_prd(repo, number, policy=None):
     """The accepted issue NUMBER's body when its PRD's seal holds
-    (`receipts.py verify-prd` says "match"), else "" (#1544): an edited
-    issue, one never sealed or one that cannot be read names nothing."""
+    (`receipts.py verify-prd` says "match") and workflows_may_name lets it
+    name (a product, a person's lane), else "" (#1544): an edited issue,
+    one never sealed, one of a policy lane, the organisation's own or one
+    that cannot be read names nothing."""
     if not number:
         return ""
     try:
-        body = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body") or "{}").get("body") or ""
-    except (RuntimeError, ValueError, AttributeError):
+        issue = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body,labels") or "{}")
+        body = issue.get("body") or ""
+        labels = [(l or {}).get("name") or "" for l in issue.get("labels") or []]
+    except (RuntimeError, ValueError, AttributeError, TypeError):
+        return ""
+    if not workflows_may_name(policy, labels):
         return ""
     tmp = os.path.join(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()), f"workflows-prd-{number}.md")
     with open(tmp, "w", encoding="utf-8") as fh:
@@ -14505,6 +14526,12 @@ Clamp the value in Sum::add.
                             "the check could not tell (exit 2): x"], wf_prd + "x/y@v1 *"),
            workflows_named([wf_at + "job a gets contents it did not have"], "")],
           [True, [], [], [], []])
+    check("#1544 C5 workflows_may_name: a product's person's lane only; never the organisation's own, a policy lane or two lanes",
+          [workflows_may_name({"where": "o/r"}, ["accepted"]), workflows_may_name({"where": "o/r"}, ["lane:delegated"]),
+           workflows_may_name({"where": "o/r"}, ["lane:human-issue"]), workflows_may_name({"where": "o/r"}, ["lane:deps"]),
+           workflows_may_name({"where": "o/r"}, ["lane:human-issue", "lane:deps"]),
+           workflows_may_name({"where": "DiluxOne/.github", "engine": True}, ["accepted"]), workflows_may_name({}, ["accepted"])],
+          [True, True, True, False, False, False, False])
     check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
           [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
            engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
@@ -21299,10 +21326,12 @@ def main(argv):
         lines, rc = workflows_widening(workdir, head, commit)
         asked = []
         if rc == 1 and lines:
-            # #1544 C5: a widening the accepted issue asks for by name, its
-            # PRD read only when its seal holds, is pushed; its merge still
-            # waits for the second review's `yes` and G7 at the head.
-            named = workflows_named(lines, workflows_prd(repo, os.environ.get("NUMBER", "")))
+            # #1544 C5: in a product, a widening a person's accepted issue
+            # asks for by name, its PRD read only when its seal holds, is
+            # pushed; its merge still waits for the second review's `yes`
+            # and G7 at the head. Elsewhere (the organisation's own, a
+            # policy lane's issue) it is refused as before.
+            named = workflows_named(lines, workflows_prd(repo, os.environ.get("NUMBER", ""), pol))
             asked = lines if len(named) == len(lines) else []
         if rc != 0 and not asked:
             return workflows_refuse(repo, pr, entry, patch, lines, rc)
