@@ -401,6 +401,20 @@ def within(level, cap):
     return level in LEVELS and cap in LEVELS and LEVELS.index(level) <= LEVELS.index(cap) and level != "none"
 
 
+def caps_over(caps, risk, complexity):
+    """The lane's `merge` CAPS that RISK and COMPLEXITY do not meet (#1496):
+    [(reason, why, known)], reason "Risk" or "Complexity", why G7's refusal
+    ("risk high is above the lane's medium"), known whether the level is
+    one the review rates (low, medium, high): one it does not stays a
+    refusal everywhere. [] within the caps. Pure."""
+    out = []
+    for reason, level, key in (("Risk", risk, "max-risk"), ("Complexity", complexity, "max-complexity")):
+        cap = caps.get(key, "none")
+        if not within(level, cap):
+            out.append((reason, f"{reason.lower()} {level} is above the lane's {cap}", level in LEVELS[1:]))
+    return out
+
+
 def criticality(body):
     sections, _ = schema.parse(body)
     for h, t in sections:
@@ -8170,7 +8184,9 @@ def second_review_asked(policy, files, labels, sensitive, record, body="", widen
     Critical; a `security` label (a person's, C10) asks none, and a change
     that touches no control and widens nothing pays for none (C7). #1544:
     in a product, a control or a line of WIDENING (None: none read, the
-    old callers) asks it too, but with a `security` label. Pure."""
+    old callers) asks it too, but with a `security` label. #1496: in a
+    product, RECORD's risk or complexity above the caps of the issue's lane
+    (its `lane:` label in LABELS, else LANE) asks it too (caps_over). Pure."""
     if policy.get("engine") and policy.get("where"):
         if autonomy.person_reasons(policy, [], labels, [], []):
             return False
@@ -8186,7 +8202,14 @@ def second_review_asked(policy, files, labels, sensitive, record, body="", widen
             return False
         return True
     reasons = autonomy.person_reasons(policy, files, labels, [], sensitive)
-    return bool(autonomy.evidence_asked(reasons, record)) or criticality(body or "") == "critical"
+    if autonomy.evidence_asked(reasons, record) or criticality(body or "") == "critical":
+        return True
+    # #1496: the first review's record above the caps of the issue's lane
+    # (its `lane:` label, else the default lane) asks for G7's evidence.
+    named = [l.split(":", 1)[1] for l in labels if l.startswith("lane:")]
+    lane = (policy.get("lanes") or {}).get(named[0] if named else LANE) or {}
+    rec = record if isinstance(record, dict) else {}
+    return any(known for _, _, known in caps_over(lane.get("merge") or {}, str(rec.get("risk") or ""), str(rec.get("complexity") or "")))
 
 
 SECOND_MARK = "<!-- dx-second-review -->"
@@ -8750,7 +8773,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     (issue-schema.py elsewhere_of) asks neither a test here nor the
     review's verdict: ELSEWHERE, the state of each placed issue
     (elsewhere_read; None: none read), judges it (elsewhere_verdict). One
-    still open is refused with ELSEWHERE_WAIT, which starts no round."""
+    still open is refused with ELSEWHERE_WAIT, which starts no round.
+    #1496: in a product, risk or complexity above the lane's `merge` caps
+    (caps_over), in any lane, asks for the evidence of #1391/#1397 (a
+    second review at the head that does not block, and the tests green)
+    instead of a person's merge; in DiluxOne/.github, or with a level the
+    review does not rate, it is refused as before."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -8863,10 +8891,17 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     by_construction = bool(fixed) and bool(files) and all(is_fixed(fixed, f) for f in files)
     if description_ok != "true" and not by_construction:
         return False, "the description does not match the code"
-    if not within(risk, caps.get("max-risk", "none")):
-        return False, f"risk {risk} is above the lane's {caps.get('max-risk', 'none')}"
-    if not within(complexity, caps.get("max-complexity", "none")):
-        return False, f"complexity {complexity} is above the lane's {caps.get('max-complexity', 'none')}"
+    # #1496: in a product, a cap not met asks for the evidence of #1397 (a
+    # second review at the head, and the tests green), in every lane; in
+    # DiluxOne/.github it stays a person's merge.
+    over = caps_over(caps, risk, complexity)
+    if over and (not autonomy.is_product(policy) or any(not known for _, _, known in over)):
+        return False, over[0][1]
+    for reason, why, _ in over:
+        asks.append({"reason": reason, "file": "", "why": why, "second": True, "test": None})
+    # The evidence path runs for a product's person-lane pull request, as
+    # before, and for any product pull request above its caps.
+    evidence = product or bool(over)
     # #1344: the reasons the review answers (its record at this head): one
     # answered yes or unsure, or not at all, is a person's.
     if person_lane and not product and not engine_own and review_reasons is not False and review_reasons:
@@ -8900,7 +8935,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     absent = [i for i, why in unmet if why.startswith("no test at the head")]
     if absent:
         return False, "no test at the head for " + ", ".join(absent) + " (G6)"
-    if unmet and not product:
+    if unmet and not evidence:
         return False, "; ".join(why for _, why in unmet) + " (G6)"
     if product and engine:
         # #1544 C2: a control or a widening with no second review at this
@@ -8909,7 +8944,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
         if refused.startswith(SECOND_MISSING):
             return False, refused
-    if product:
+    if evidence:
         missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
                                    None if second_review is False else second_review)
         # C5: each criterion's test must fail at the base and pass at the

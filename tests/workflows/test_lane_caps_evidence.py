@@ -1,0 +1,110 @@
+"""#1496: in a product, a lane's `merge` caps that are not met hand the
+decision to the evidence path of #1397 (a second review by another model at
+the head, not blocking, and the tests green) instead of a person's merge.
+DiluxOne/.github keeps its refusal."""
+import importlib.util
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+
+def load(name, file):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+autonomy = load("autonomy_1496", "autonomy.py")
+ap = load("autopilot_1496", "autopilot.py")
+ORG = autonomy.load(str(ROOT / "policy" / "autonomy.yml"))
+PRODUCT = "DiluxOne/diluxone-users-wordpress"
+THERE = autonomy.merge(ORG, {}, PRODUCT)
+LANE = "dependabot-red"
+HEAD = "b" * 40
+
+SPEC = """### Problem
+
+The update of left-pad to 2.0.0 leaves the unit tests red.
+
+### Scope
+
+- The call to left-pad.
+
+### Out of scope
+
+- Nothing.
+
+### Acceptance criteria
+
+- C1: Given a padded name, when it is shown, then it is padded as before.
+
+### Criticality
+
+Normal
+
+### Spec: approach
+
+Call left-pad's new signature.
+
+### Spec: files
+
+- src/name.js
+
+### Spec: tests
+
+- C1 → tests/unit/name.test.js
+"""
+CRIT = "tests/unit/name.test.js"
+CHECK = "Unit tests"
+DECL = {"tests": [{"paths": ["tests/unit/**"], "check": CHECK}]}
+SECOND = {"sha": HEAD, "blocking": False, "proves": {}}
+
+
+def decide(risk="high", complexity="medium", second=SECOND, policy=THERE, checks=None, lane=LANE):
+    files = sorted(["src/name.js", "package.json", CRIT])
+    return ap.decide(policy, SPEC, risk, complexity, "false", "true", files, files, "", ap.BOT, lane,
+                     issue_type="Task", criteria_verdict={"C1": True}, sensitive=[], widening=[],
+                     head_checks={CHECK: "success"} if checks is None else checks,
+                     required_checks=[CHECK], decl=DECL, pr_type="build", head_sha=HEAD,
+                     review_reasons=False, second_review=second)
+
+
+def test_c1_the_lane_caps_are_below_high():
+    assert THERE["lanes"][LANE]["merge"]["max-risk"] == "medium"
+    assert autonomy.is_product(THERE)
+
+
+def test_c1_risk_above_the_cap_merges_on_its_evidence():
+    ok, why = decide()
+    assert ok, why
+    assert "a person" not in why and "above the lane" not in why, why
+    assert "evidence for Risk" in why and "second review" in why, why
+
+
+def test_c1_complexity_above_the_cap_merges_on_its_evidence():
+    ok, why = decide(risk="medium", complexity="high")
+    assert ok, why
+    assert "evidence for Complexity" in why, why
+
+
+def test_c1_the_engine_keeps_its_refusal():
+    engine = autonomy.merge(ORG, {}, "DiluxOne/.github")
+    assert not autonomy.is_product(engine)
+    ok, why = decide(policy=engine)
+    assert not ok and why == "risk high is above the lane's medium", why
+
+
+def test_c1_the_second_review_is_paid_for_above_the_lane_caps():
+    files = ["src/name.js", "package.json", CRIT]
+    no = {"answer": "no", "file": "", "line": 0, "why": ""}
+    reasons = {k: dict(no) for k in ("security", "access", "rules", "no-way-back")}
+    high = {"sha": HEAD, "risk": "high", "complexity": "medium", "reasons": reasons}
+    assert ap.second_review_asked(THERE, files, [f"lane:{LANE}"], [], high, SPEC)
+    assert not ap.second_review_asked(THERE, files, [f"lane:{LANE}"], [], dict(high, risk="medium"), SPEC)
+    # The default lane (human-issue) allows high: nothing to pay for.
+    assert not ap.second_review_asked(THERE, files, [], [], high, SPEC)
+    # A record with no rating: nothing is asked of the caps.
+    assert not ap.second_review_asked(THERE, files, [f"lane:{LANE}"], [], {"sha": HEAD, "reasons": reasons}, SPEC)

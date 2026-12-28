@@ -81,10 +81,12 @@ def test_c4_the_loosening_is_an_ask(tmp_path):
 def test_c4_the_base_caps_decide_never_the_heads(tmp_path):
     lines = widening(tmp_path)
     # The head's file would let `medium` merge; the base's does not.
+    # #1496: above the base's cap is an evidence ask for Risk (the head's
+    # caps would ask none), met here by the second review at the head.
     ok, why = decide("medium", lines)
-    assert not ok and why == "risk medium is above the lane's low", why
+    assert ok and "Risk" in why.split("its evidence for ", 1)[-1], why
     ok, why = decide("low", lines)
-    assert ok, why
+    assert ok and "Risk" not in why.split("its evidence for ", 1)[-1], why
 
 
 def test_c4_the_control_never_lifts_the_base_caps():
