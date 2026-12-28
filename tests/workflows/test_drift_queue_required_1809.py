@@ -101,3 +101,34 @@ def test_c1_the_pure_reader_finds_the_queue_rule():
 def test_c1_drift_calls_it():
     sync = load()
     assert "branch_drift(" in inspect.getsource(sync.drift)
+
+
+def test_c2_a_check_its_entry_names_that_the_branch_does_not_require_is_reported_by_name(monkeypatch):
+    conf = {"repos": {"r": {"required-checks": ["suite (a)", "checks / b", "checks / c"]}}}
+    _, found, _ = run(monkeypatch, [QUEUE_RULE, checks_rule("suite (a)"), checks_rule("checks / c", source="Repository")], conf)
+    assert len(found) == 1, found
+    assert "`checks / b`" in found[0] and "does not require" in found[0]
+    assert "suite (a)" not in found[0] and "checks / c" not in found[0]
+
+
+def test_c2_every_check_required_is_in_step(monkeypatch):
+    conf = {"repos": {"r": {"required-checks": ["a", "b"]}}}
+    _, found, _ = run(monkeypatch, [QUEUE_RULE, checks_rule("a", "b", "other")], conf)
+    assert found == []
+
+
+def test_c2_an_entry_with_no_required_checks_is_not_checked_for_them(monkeypatch):
+    _, found, _ = run(monkeypatch, [QUEUE_RULE], {"repos": {"r": {}}})
+    assert found == []
+
+
+def test_c2_a_private_repository_with_no_queue_wanted_is_still_checked_for_its_checks(monkeypatch):
+    conf = {"repos": {"r": {"merge-queue": "off", "required-checks": ["a"]}}}
+    _, found, _ = run(monkeypatch, [], conf, visibility="PRIVATE")
+    assert len(found) == 1 and "`a`" in found[0], found
+
+
+def test_c2_the_pure_reader_gathers_every_required_context():
+    sync = load()
+    assert sync.required_from_rules([checks_rule("a", "b"), QUEUE_RULE, checks_rule("c")]) == {"a", "b", "c"}
+    assert sync.required_from_rules([]) == set()

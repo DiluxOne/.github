@@ -4009,24 +4009,39 @@ def has_queue(rules):
     return any(r.get("type") == "merge_queue" for r in rules)
 
 
+def required_from_rules(rules):
+    """The check contexts every `required_status_checks` rule of a branch
+    (branch_rules()) requires."""
+    return {c.get("context") for r in rules if r.get("type") == "required_status_checks"
+            for c in (r.get("parameters") or {}).get("required_status_checks") or [] if isinstance(c, dict) and c.get("context")}
+
+
 def branch_drift(repo, conf, default):
     """#1809: the drift check's lines for the standard read from the rules
     of the default branch: a repository repos.yml lists that is to have a
-    merge queue (queue_wanted()) and has none. A read that fails is said,
-    never taken for missing. Nothing read for what is not asked."""
+    merge queue (queue_wanted()) and has none, and each check its entry's
+    `required-checks` names that the branch does not require (none for an
+    entry with none). A read that fails is said, never taken for missing.
+    Nothing read for what is not asked."""
     if listed(repo["name"]) is None:
         return []
     queue = queue_wanted(repo, conf)
-    if not queue:
+    wanted = required_checks_of(repo["name"]) or []
+    if not queue and not wanted:
         return []
     full = f"{ORG}/{repo['name']}"
     try:
         rules = branch_rules(full, default)
     except (RuntimeError, ValueError) as exc:
-        return [f"the rules of its default branch `{default}` could not be read, so its merge queue could not be checked: {str(exc)[:160]}"]
+        what = " and ".join(w for w, on in (("its merge queue", queue), ("its required checks", wanted)) if on)
+        return [f"the rules of its default branch `{default}` could not be read, so {what} could not be checked: {str(exc)[:160]}"]
     found = []
     if queue and not has_queue(rules):
         found.append(f"has no merge queue on `{default}`: turn it on with `python3 scripts/sync-repos.py merge-queue --repo {repo['name']}` (org.yml `merge-queue`)")
+    have = required_from_rules(rules)
+    lacking = [c for c in wanted if c not in have]
+    if lacking:
+        found.append(f"its default branch `{default}` does not require {', '.join(f'`{c}`' for c in lacking)} (repos.yml `required-checks`; `sync-repos.py own-checks`)")
     return found
 
 
