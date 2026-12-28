@@ -75,4 +75,7 @@ def test_c10_the_products_keep_their_branch():
     ok, why = ap.decide(there, SPEC, "high", "medium", "false", "true", [".github/autonomy.yml", TEST], [".github/autonomy.yml", TEST], "",
                         ap.BOT, "human-issue", issue_type="Task", criteria_verdict={"C1": True}, sensitive=[], widening=[],
                         head_sha=HEAD, review_reasons=autonomy.review_reasons(FIRST), second_review=yes_record())
-    assert not ok and why.startswith("Rules: .github/autonomy.yml: ") and why.endswith("a person merges it"), why
+    # #1544: a product's control takes the engine's path too: the second
+    # review is asked whether the issue asks for it, never a person.
+    assert not ok and why.startswith(ap.WIDENING_NOT_ASKED) and "Controls: .github/autonomy.yml" in why, why
+    assert "a person" not in why, why

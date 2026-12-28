@@ -436,7 +436,10 @@ def constitution_merge(policy, lane_name, protected, widening, second=False):
     a permission, a lane or a limit is always a person's. #1421: SECOND
     (the caller asks the second review for every engine_asks) lets a
     person's issue in the engine through with a `person-only` path or a
-    widening, with its lane's caps; nothing else changes. Pure."""
+    widening, with its lane's caps; nothing else changes. #1544: in a
+    product (is_product), SECOND lets the engine's controls there
+    (CONTROLS_ELSEWHERE) and a widening through the same way; its other
+    protected paths keep #1344's rule. Pure."""
     lane = (policy.get("lanes") or {}).get(lane_name) or {}
     if not protected:
         return True, lane.get("merge") or {}
@@ -458,9 +461,14 @@ def constitution_merge(policy, lane_name, protected, widening, second=False):
             # second review (asks_of), and a workflow that widens is held
             # by `widening` below.
             controls_held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in CONTROLS_ELSEWHERE)]
-            if not policy.get("where") or controls_held or not all(
-                    f.startswith(".github/workflows/") or any(fnmatch.fnmatch(f, p) for p in policy.get("repo-rules") or []) for f in protected):
+            rest = [f for f in protected if f not in controls_held] if second else protected
+            if not policy.get("where") or (controls_held and not second) or not all(
+                    f.startswith(".github/workflows/") or any(fnmatch.fnmatch(f, p) for p in policy.get("repo-rules") or []) for f in rest):
                 caps = None
+            elif second:
+                # #1544: the second review is asked for each control and
+                # each widening (engine_asks), as in the engine.
+                return True, caps
         else:
             held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in policy.get("person-only") or PERSON_ONLY_ALWAYS)]
             if held:
@@ -653,7 +661,8 @@ ENGINE_UNKNOWN = "unknown: whether it widens a permission, a secret, a lane or a
 
 def engine_asks(policy, files, widening, sensitive=(), answered=()):
     """What the second review is asked for (#1421), one line each, in the
-    engine: "Controls: <file>" for each file of `person-only` in FILES,
+    engine: "Controls: <file>" for each file of `person-only` in FILES (in
+    a product, #1544, of CONTROLS_ELSEWHERE),
     "Widens: <line>" for each line of WIDENING (scripts/no-widening.py's;
     None, "unknown" or "could not tell …" is a widening it cannot name,
     C12), and the reasons the second review reads, as #1344 named them: SENSITIVE's lines about
@@ -663,7 +672,9 @@ def engine_asks(policy, files, widening, sensitive=(), answered=()):
     structured keys are read, never free text (C11). Pure."""
     out = []
     add = lambda line: out.append(line) if line not in out else None
-    patterns = policy.get("person-only") or PERSON_ONLY_ALWAYS
+    # #1544: in a product, the engine's controls there (CONTROLS_ELSEWHERE),
+    # never the organisation's `person-only` list.
+    patterns = CONTROLS_ELSEWHERE if is_product(policy) else policy.get("person-only") or PERSON_ONLY_ALWAYS
     for f in files or []:
         if any(fnmatch.fnmatch(f, p) for p in patterns):
             add(ENGINE_CONTROLS + f)

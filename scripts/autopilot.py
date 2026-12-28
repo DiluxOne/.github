@@ -3190,7 +3190,7 @@ def rollup_rest(read, repo, number, rollup, head=""):
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
 # changes, so a verdict an older engine gave is decided again.
-DECIDE_VERSION = "1421.2"
+DECIDE_VERSION = "1544.1"
 
 
 def verdict_digest(text=None, version=DECIDE_VERSION):
@@ -8613,6 +8613,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     head (merge-method.py pending_names), it is refused as merge-method.py
     CHECK_WAIT with their names and the head, a wait no person is asked
     about (merge-method.py wait); any other mix is refused as before.
+    #1544: in a product, the engine's controls and a widening
+    (autonomy.controls) ask the second review the same way
+    (autonomy.engine_asks, engine_refusal), with the evidence of #1391
+    beside them; a `security` or `person-merges` label keeps them a
+    person's. Its rules are the base branch's: the caller reads POLICY
+    there, and G7 runs from central.
     #1421 C6: MAIN_GUARD (engine_guard) is whether main's rules require its
     own verdict (engine_merge_ready);
     without it, the engine's change that touches a control or widens is
@@ -8677,7 +8683,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     elif product:
         held = autonomy.controls(policy, files, ["unknown"] if widening is None else list(widening))
         if held:
-            return False, autonomy.say_reasons(held)
+            # #1544: a control or a widening asks the second review, as in
+            # the engine (#1421), never a person; but a `security` (or
+            # another `person-merges`) label keeps it a person's.
+            labelled = autonomy.person_reasons(policy, [], list(issue_labels or []) + list(pr_labels or []), [], [])
+            if labelled:
+                return False, autonomy.say_reasons(labelled + held)
+            engine = autonomy.engine_asks(policy, files, ["unknown"] if widening is None else list(widening))
         reasons = autonomy.person_reasons(policy, files, list(issue_labels or []) + list(pr_labels or []), [], sensitive)
         asks = autonomy.asks_of(reasons, [] if review_reasons is False else review_reasons)
         if critical:
@@ -8702,7 +8714,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # path is a person's, but in the reproduced bug's lane when the change
     # widens no permission, lane or limit; then its own caps apply.
     may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening),
-                                            second=engine_own)
+                                            second=engine_own or bool(engine))
     if not may and policy.get("engine") and policy.get("where") and not person_lane:
         # #1421 C9: in the engine, a change of an issue accepted by policy
         # that touches a control or widens asks for `accepted` on its issue;
@@ -8805,7 +8817,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             return False, "; ".join(f"{i}: {why}" for i, why in unmet_elsewhere) + " (G6)"
         if waits:
             return False, ELSEWHERE_WAIT + ", ".join(f"{i} {url}" for i, url in waits) + " (G6)"
-    if engine and main_guard is False:
+    if engine_own and engine and main_guard is False:
         return False, (f"{DECIDED_FROM_MAIN}it changes {'; '.join(engine)[:300]}, which only the verdict from main "
                        f"(merge-verdict.yml, dilux-gate's check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
     passed = ", its required check green at the head" if head_checks is not None else ""
