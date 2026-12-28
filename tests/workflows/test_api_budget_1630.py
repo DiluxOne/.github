@@ -290,3 +290,91 @@ def test_c4_a_changed_view_is_written_as_today(monkeypatch, tmp_path):
 def test_c4_no_view_yet_is_created_and_pinned(monkeypatch, tmp_path):
     writes, _ = publish(monkeypatch, tmp_path, None, "# What waits\n")
     assert [c[:2] for c in writes] == [("label", "create"), ("issue", "create"), ("issue", "pin")]
+
+
+# --- C5: the #802 migration --------------------------------------------------
+
+def label(name, issues=0, prs=0):
+    return {"name": name, "issues": {"totalCount": issues}, "pullRequests": {"totalCount": prs}}
+
+
+def test_c5_migration_pending_only_for_an_old_label_with_an_open_item():
+    receipts = load("receipts_1630_c5", "scripts/receipts.py")
+    pending = receipts.migration_pending
+    assert pending([]) is False
+    assert pending([label("autopilot:continue", 3, 2), label("autopilot:waiting"), label("autopilot:run-2")]) is False
+    assert pending([label("autopilot:waiting", issues=1)]) is True
+    assert pending([label("autopilot:round-3", prs=1)]) is True
+    assert pending([label("autopilot:core-wait", issues=None)]) is True, "a count it cannot read is pending"
+
+
+def graphql_answer(repos, next_page=False, labels_next=False):
+    return {"data": {"repositoryOwner": {"repositories": {
+        "pageInfo": {"hasNextPage": next_page, "endCursor": "c1" if next_page else None},
+        "nodes": [{"nameWithOwner": r, "labels": {"pageInfo": {"hasNextPage": labels_next}, "nodes": ls}} for r, ls in repos.items()]}}}}
+
+
+def pending_verb(monkeypatch, answers, *args):
+    receipts = load("receipts_1630_c5v", "scripts/receipts.py")
+    asked = []
+
+    def gh(*a, data=None):
+        asked.append(a)
+        got = answers[min(len(asked), len(answers)) - 1]
+        if isinstance(got, Exception):
+            raise got
+        return got
+    monkeypatch.setattr(receipts, "gh", gh)
+    return receipts.main(["migrate-pending", *args]), asked
+
+
+def test_c5_nothing_left_across_the_owner_says_so(monkeypatch):
+    clean = graphql_answer({"o/a": [label("autopilot:continue", 1)], "o/b": []})
+    rc, asked = pending_verb(monkeypatch, [clean], "--owner", "o")
+    assert rc == 1 and len(asked) == 1 and asked[0][0] == "graphql"
+
+
+def test_c5_one_old_label_with_an_open_item_on_a_later_page_searches(monkeypatch):
+    first = graphql_answer({"o/a": []}, next_page=True)
+    second = graphql_answer({"o/b": [label("autopilot:catchup", issues=1)]})
+    rc, asked = pending_verb(monkeypatch, [first, second], "--owner", "o")
+    assert rc == 0 and len(asked) == 2
+    assert any(a == "after=c1" for a in asked[1])
+
+
+def test_c5_what_is_uncertain_searches(monkeypatch):
+    assert pending_verb(monkeypatch, [RuntimeError("HTTP 502")], "--owner", "o")[0] == 0
+    assert pending_verb(monkeypatch, [{"errors": [{"message": "x"}]}], "--owner", "o")[0] == 0
+    assert pending_verb(monkeypatch, [graphql_answer({"o/a": []}, labels_next=True)], "--owner", "o")[0] == 0
+    many = graphql_answer({"o/a": []}, next_page=True)
+    rc, asked = pending_verb(monkeypatch, [many], "--owner", "o")
+    assert rc == 0, "a list that reaches its page cap is pending"
+    assert pending_verb(monkeypatch, [{}], "--bad")[0] == 0
+
+
+def test_c5_one_repository(monkeypatch):
+    answer = {"data": {"repository": {"labels": {"pageInfo": {"hasNextPage": False}, "nodes": [label("autopilot:waiting")]}}}}
+    rc, asked = pending_verb(monkeypatch, [answer], "--repo", "o/r")
+    assert rc == 1 and any(a == "owner=o" for a in asked[0]) and any(a == "name=r" for a in asked[0])
+
+
+def migration_step(tmp_path, graphql):
+    import steps
+    gh = ('case "$*" in\n'
+          f"  \"api graphql\"*) printf '%s' '{json.dumps(graphql)}' ;;\n"
+          '  "search"*) ;;\n'
+          "esac\n")
+    s = steps.step("autopilot-sweep.yml", "The flow's old labels onto the boards", job="sweep")
+    ran = steps.run(s, tmp_path, stubs={"gh": gh}, env={"REPO": "", "OWNER": "o"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    return ran
+
+
+def test_c5_the_sweep_makes_no_search_when_nothing_is_left(tmp_path):
+    ran = migration_step(tmp_path, graphql_answer({"o/a": [label("autopilot:continue", 2)]}))
+    assert not [c for c in ran.of("gh") if c[:1] == ["search"]], ran.stdout
+
+
+def test_c5_the_sweep_searches_when_an_item_is_left(tmp_path):
+    ran = migration_step(tmp_path, graphql_answer({"o/a": [label("autopilot:waiting", issues=1)]}))
+    assert [c for c in ran.of("gh") if c[:1] == ["search"]], ran.stdout

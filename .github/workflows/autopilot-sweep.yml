@@ -584,6 +584,13 @@ jobs:
           # Scripts older than #802 (a REF before it) have no migration.
           grep -q '^FLOW_KEYS' .dx-central/scripts/receipts.py || { echo "The scripts at this ref keep the flow in labels: nothing to move."; exit 0; }
           if [ -n "$REPO" ]; then where=(--repo "$REPO"); else where=(--owner "$OWNER"); fi
+          # #1630 C5: one GraphQL read of the open items of each autopilot:
+          # label first; when none carries a label the migration moves, no
+          # search. Any doubt (exit 0) searches, as before.
+          if grep -q '"migrate-pending"' .dx-central/scripts/receipts.py; then
+            rc=0; python3 .dx-central/scripts/receipts.py migrate-pending "${where[@]}" || rc=$?
+            [ "$rc" -ne 1 ] || { echo "No open item carries the flow's old labels: nothing to move."; exit 0; }
+          fi
           # Search gives 1000 at most: a list that reaches it is said, and
           # the rest are caught by the runs themselves (autopilot.yml
           # migrates its own items) or the next sweep.
