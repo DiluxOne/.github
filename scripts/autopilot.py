@@ -9474,7 +9474,7 @@ def work_impact(spec_text, kind, repo):
 
 
 def prompt_work(repo, number, pr, branch, prd_text, unticked, resumed, ev=None, mode="full", answered="", notes=("", ()), prepr_failed=False, impact="",
-                workflows_redo=False, sealed_at="", retry=False):
+                workflows_redo=False, sealed_at="", retry=False, dependabot=None):
     todo = "\n".join(f"   - {cid}: {text}" + (f" (test: {test})" if test else "") for cid, text, test in unticked) or "   (none: every box is ticked; only the checks and the finish below are left)"
     first = "the reproduction test's commit, which you build on" if ev else "its first, empty commit"
     start = ("This run continues earlier work: the branch already has the commits of the ticked criteria. Read `git log` and the pull request first, and do not redo them."
@@ -9483,6 +9483,16 @@ def prompt_work(repo, number, pr, branch, prd_text, unticked, resumed, ev=None, 
     implement = "Fix the code the reproduction test exercises; the test is already committed (add a test of your own only where the Spec names one)." if ev else TEST_FIRST_STEP
     run_it = f"Run the reproduction test in the sandbox (`{repro_command(ev, 'HEAD')}`) and the repository's own tests. Fix what fails." if ev else "Run the tests that cover it. Fix what fails."
     ready = " It refuses unless the reproduction test passes in the sandbox." if ev else ""
+    if dependabot:
+        # #1494: the engine started the branch at Dependabot's head.
+        num, head = dependabot[0], str(dependabot[1] or "")[:12]
+        start += (f"\n\nThe branch already holds Dependabot's update #{num}" + (f" (its head `{head}`)" if head else "")
+                  + ", under the empty start commit, set by the engine before this run: never merge Dependabot's branch, and never "
+                  "push to it.")
+        if dependabot_issue_branch(prd_text) and "starts at the head of its branch" not in str(prd_text):
+            # An issue opened before #1494: its sealed PRD still says to
+            # start from that branch and merge it.
+            start += " This line overrides the PRD's sentence about Dependabot's branch: the update is in already."
     if prepr_failed:
         # #673: the last run's `make pre-pr`, run in full after its step.
         start += (f"\n\nThe last run's `make pre-pr`, run in full after the agent's step, did not pass: what failed, and the last lines of its output, are in `{IO_DIR}/{PREPR_NOTE}` "
@@ -18523,6 +18533,8 @@ def _too_old_apply(repo, pr, head, old, state, call, board, renew):
 # request as any (head_check_steps); once one is still red after its
 # re-runs, it opens one Task issue that names it, lane-accepted
 # (autonomy.dependabot_accepts). The autopilot works that issue on its own
+# branch, which starts at Dependabot's head (#1494, dependabot_start, set by
+# autopilot.yml's draft step), so the agent never merges Dependabot's
 # branch; its pull request supersedes Dependabot's, which the sweep closes
 # with a link to it. When it cannot (its run stops, or the issue closes
 # unfinished), the sweep closes Dependabot's, the issue and the autopilot's
@@ -18562,9 +18574,52 @@ def dependabot_group_key(branch):
 
 def dependabot_issue_branch(body):
     """The Dependabot branch a lane issue's BODY names (dependabot_red_issue's
-    "start from its branch `<branch>`"), or "" (#1525). Pure."""
-    m = re.search(r"start from its branch `(dependabot/[^`\s]+)`", str(body or ""))
+    "starts at the head of its branch `<branch>`", #1494, or the wording of
+    the issues opened before it, "start from its branch `<branch>`"), or ""
+    (#1525). Pure."""
+    m = re.search(r"(?:start from|starts at the head of) its branch `(dependabot/[^`\s]+)`", str(body or ""))
     return m.group(1) if m else ""
+
+
+def dependabot_of(body):
+    """(Dependabot's pull request number, its head's first 12 hex or "") a
+    lane issue's BODY names (its mark, and the Scope's "its head"), for the
+    work's prompt (#1494); None for an issue without the lane's mark.
+    Pure."""
+    m = autonomy.DEPENDABOT_MARKER.search(str(body or ""))
+    if not m or m.group(1) != DEPENDABOT_LANE:
+        return None
+    head = re.search(r"its head `([0-9a-f]{7,40})`", str(body or ""))
+    return int(m.group(2)), head.group(1)[:12] if head else ""
+
+
+def dependabot_start(body, pr, repo):
+    """(head sha, why) where the round of a lane issue (BODY, with the lane's
+    mark) starts its branch (#1494): Dependabot's head of its pull request
+    PR (the API's, as `gh pr view` gives it), so the agent never merges
+    Dependabot's branch. The head only when PR is the one the mark names,
+    open, opened by Dependabot, on a `dependabot/` branch of REPO itself
+    (never a fork's code) and a full sha; else (None, why). (None, "") for
+    a BODY without the mark. Pure."""
+    m = autonomy.DEPENDABOT_MARKER.search(str(body or ""))
+    if not m or m.group(1) != DEPENDABOT_LANE:
+        return None, ""
+    number = int(m.group(2))
+    pr = pr if isinstance(pr, dict) else {}
+    if str(pr.get("number")) != str(number):
+        return None, f"the pull request read is not Dependabot's #{number} the issue names"
+    if str(pr.get("state") or "").upper() != "OPEN":
+        return None, f"Dependabot's #{number} is not open"
+    if not is_dependabot(pr):
+        return None, f"#{number} is not a pull request of Dependabot"
+    if pr.get("isCrossRepository") is not False:
+        return None, f"the head of #{number} is not on a branch of {repo}"
+    if not re.fullmatch(r"dependabot/[A-Za-z0-9_./-]+", str(pr.get("headRefName") or "")):
+        return None, f"the head of #{number} is not on a Dependabot branch"
+    sha = str(pr.get("headRefOid") or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return None, f"the head of #{number} could not be read"
+    return sha, f"Dependabot's #{number} at {sha[:12]}"
 
 
 def dependabot_group_link(issue):
@@ -18582,6 +18637,24 @@ def dependabot_red_files(pr):
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else -1
 
 
+def dependabot_red_own(commits, issue_number):
+    """The number of the autopilot's own commits on its pull request of a
+    lane issue (the review of #1853): COMMITS, gh's `commits` of it, oldest
+    first; those after its last start commit (`chore(autopilot): start on
+    #ISSUE_NUMBER`), merges of the default branch not counted. Its branch
+    starts at Dependabot's head (#1494), so its files alone (#1654) say
+    nothing of the work. None when no start commit is found, -1 when
+    COMMITS is not a list. Pure."""
+    if not isinstance(commits, list):
+        return -1
+    start = f"chore(autopilot): start on #{issue_number}"
+    heads = [str((c or {}).get("messageHeadline") or "") if isinstance(c, dict) else "" for c in commits]
+    at = [i for i, h in enumerate(heads) if h.strip() == start]
+    if not at:
+        return None
+    return sum(1 for h in heads[at[-1] + 1:] if not h.startswith("Merge "))
+
+
 def dependabot_red_step(repo, pr, head_steps, issue):
     """(what, why) for a Dependabot pull request PR of REPO (#1392 C8):
     `rerun` while its red checks have re-runs left (HEAD_STEPS,
@@ -18591,9 +18664,11 @@ def dependabot_red_step(repo, pr, head_steps, issue):
     `supersede` it (closed with a link) once the
     autopilot's own pull request of that issue (ISSUE, the open or closed
     one that names it: number, url, state, stateReason, labels, prs, stop)
-    is open or merged and changes files (its `changedFiles`, #1654): while
-    it changes none, or they could not be read, "" and the next sweep looks
-    again; `close` it with the issue when the autopilot cannot
+    is open or merged and changes files (its `changedFiles`, #1654), and,
+    when open, holds a commit of its own after its start (its `own`,
+    dependabot_red_own, as its branch starts at Dependabot's head, #1494):
+    while it changes none, holds none, or they could not be read, "" and
+    the next sweep looks again; `close` it with the issue when the autopilot cannot
     (its stop, `needs-human`, or the issue closed unfinished); "" for
     nothing, with why. Never in the organisation's own repository, never a
     pull request Dependabot did not open. Pure."""
@@ -18615,8 +18690,19 @@ def dependabot_red_step(repo, pr, head_steps, issue):
             # update; an empty draft, or one whose files could not be read,
             # leaves Dependabot's open, and the next sweep looks again.
             carries = [p for p in mine if dependabot_red_files(p) > 0]
+            # The review of #1853: an open one whose branch holds only
+            # Dependabot's update (`own`, dependabot_red_own, set by
+            # dependabot_red_items; None or absent when there is no start
+            # commit to count from) carries no work of its own yet.
+            done = [p for p in carries if str(p.get("state") or "").upper() != "OPEN" or p.get("own") is None
+                    or (isinstance(p.get("own"), int) and not isinstance(p.get("own"), bool) and p["own"] > 0)]
+            if done:
+                return "supersede", done[0].get("url") or where
+            bare = [p for p in carries if p.get("own") == 0 and not isinstance(p.get("own"), bool)]
+            if bare:
+                return "", f"its pull request {bare[0].get('url') or where} holds Dependabot's update and no commit of its own yet"
             if carries:
-                return "supersede", carries[0].get("url") or where
+                return "", f"the commits of its pull request {carries[0].get('url') or where} could not be read"
             empty = [p for p in mine if dependabot_red_files(p) == 0]
             if empty:
                 return "", f"its pull request {empty[0].get('url') or where} changes no files yet"
@@ -18664,9 +18750,10 @@ def dependabot_red_issue(repo, pr, fix_steps):
             lines += ["", fenced(out.splitlines()[-40:])]
         lines.append("")
     lines += ["### Scope", "",
-              f"- Make the code work with the version Dependabot's #{number} brings: start from its branch {code_span(branch)}"
+              f"- Make the code work with the version Dependabot's #{number} brings, and fix what the new version breaks. This "
+              f"issue's branch already starts at the head of its branch {code_span(branch)}"
               + (f" (its head `{sha[:12]}`)" if re.fullmatch(r"[0-9a-f]{40}", sha) else "")
-              + ", merged into this issue's own branch, and fix what the new version breaks.",
+              + ", set by the engine before the work starts (#1494): the update is in it. Never merge Dependabot's branch.",
               f"- This issue's pull request supersedes #{number}: the sweep closes #{number} with a link to it. Never push to "
               "Dependabot's branch.",
               "- When it cannot be made to work, stop with the reason and what would let the version in (a release that fixes it, "
@@ -18738,6 +18825,16 @@ def dependabot_red_items(repo, read=None):
         group = groups.get(dependabot_group_key(p.get("headRefName"))) if i is None else None
         if group:
             p["group_issue"] = group
+    for _, i in out:
+        # The review of #1853: the own commits of its open pull requests, as
+        # their files count Dependabot's too (the branch starts at its head, #1494).
+        for p in (i or {}).get("prs") or []:
+            if str(p.get("state") or "").upper() == "OPEN" and "own" not in p:
+                try:
+                    view = json.loads(read("pr", "view", str(p["number"]), "--repo", repo, "--json", "commits") or "{}")
+                    p["own"] = dependabot_red_own(view.get("commits") if isinstance(view, dict) else None, i["number"])
+                except (RuntimeError, OSError, ValueError, KeyError):
+                    p["own"] = -1
     for _, i in out:
         # #1429: the open lane issue the autopilot has not taken yet, with
         # its seal and board, for its hand-off (dependabot_red_accept_step).
@@ -19706,6 +19803,26 @@ def main(argv):
         rec = adopted_record(issue_comments(repo, number))
         if rec:
             print(json.dumps({**rec, "trailer": co_author(rec)}))
+        return 0
+    if argv[:1] == ["dependabot-start"]:
+        # #1494: where a `dependabot-red` issue's branch starts (BODY, the
+        # issue's), as JSON {pr, sha, branch}; nothing for an issue without
+        # the lane's mark; exit 1 with why on stdout when the mark is there
+        # and Dependabot's head cannot be used or read.
+        body = open(os.environ["BODY"], encoding="utf-8").read() if os.environ.get("BODY") else ""
+        m = autonomy.DEPENDABOT_MARKER.search(body)
+        if not m or m.group(1) != DEPENDABOT_LANE:
+            return 0
+        try:
+            got = pr_json(repo, m.group(2), "number,state,author,headRefName,headRefOid,isCrossRepository")
+        except (RuntimeError, ValueError, OSError) as err:
+            print(f"Dependabot's #{m.group(2)} could not be read: {' '.join(str(err).split())[:200]}")
+            return 1
+        sha, why = dependabot_start(body, got, repo)
+        if not sha:
+            print(why)
+            return 1
+        print(json.dumps({"pr": int(m.group(2)), "sha": sha, "branch": got["headRefName"]}))
         return 0
     if argv[:1] == ["unaccepted"]:
         # #1189: removing `accepted` holds the issue. Exit 1 with the
@@ -22302,7 +22419,8 @@ def main(argv):
         impact = work_impact(read_io("spec.md") or spec_of(body), notes[0], repo)
         lost_left = bool(os.environ.get(IO_ENV)) and os.path.exists(os.path.join(os.environ[IO_ENV], LOST_NOTE))
         print(with_lost(prompt_work(repo, number, pr, os.environ["BRANCH"], schema.part_text(body, "prd"), left, any(ticked.values()), ev, mode_of(pol),
-                                    answered, notes, prepr_left, impact, workflows_redo=redo, sealed_at=os.environ.get("SEALED_AT", ""), retry=retry),
+                                    answered, notes, prepr_left, impact, workflows_redo=redo, sealed_at=os.environ.get("SEALED_AT", ""), retry=retry,
+                                    dependabot=dependabot_of(body)),
                         lost_left))
         return 0
     if argv[:2] == ["prompt", "fix"]:

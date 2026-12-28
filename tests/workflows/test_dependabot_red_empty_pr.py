@@ -72,6 +72,9 @@ def sweep(ap, monkeypatch, mine):
         if args[:2] == ("pr", "view") and "state,url" in args:
             # #1684: Dependabot's pull request, still open.
             return json.dumps({"state": "OPEN", "url": dependabot_pr()["url"]})
+        if args[:2] == ("pr", "view") and "commits" in args:
+            # The review of #1853: the autopilot's own commits after its start.
+            return json.dumps({"commits": [{"messageHeadline": "chore(autopilot): start on #30"}, {"messageHeadline": "fix(deps): the new version"}]})
         if args[0] == "api":
             return "[]"
         return ""
