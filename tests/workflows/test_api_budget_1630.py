@@ -87,7 +87,25 @@ def test_c1_the_state_is_read_again_just_before_a_start(tmp_path, monkeypatch):
     gh.jobs["14"] = ["Autopilot (fix) · may it run · #9"]
     assert busy(gh, 9, monkeypatch, cache, fresh=True) == ["14"]
     assert len(gh.lists()) == 4, gh.calls
-    assert [len(gh.jobs_of(r)) for r in ("11", "12", "13", "14")] == [1, 1, 1, 1]
+    # 11 and 12 have their prep job, kept; 13 has none, so the fresh read
+    # reads its jobs again (its called jobs may not have been listed yet).
+    assert [len(gh.jobs_of(r)) for r in ("11", "12", "13", "14")] == [1, 1, 2, 1]
+
+
+def test_c1_a_run_listed_before_its_prep_job_is_read_again_before_a_start(tmp_path, monkeypatch):
+    # autopilot.yml is a reusable workflow: GitHub may list the caller's
+    # job before the called prep job. The partial list is kept for the
+    # pass, but the fresh read just before a start reads it again.
+    gh = GitHub(runs={"in_progress": ["21"]}, jobs={"21": ["autopilot-start"]})
+    cache = tmp_path / "runs.json"
+    assert busy(gh, 9, monkeypatch, cache) == []
+    gh.jobs["21"] = ["autopilot-start", "autopilot-start / Autopilot (start) · may it run · #9"]
+    assert busy(gh, 9, monkeypatch, cache) == []  # within the pass: kept
+    assert busy(gh, 9, monkeypatch, cache, fresh=True) == ["21"]
+    assert len(gh.jobs_of("21")) == 2, gh.calls
+    # Now it has its prep job: a later fresh read keeps it.
+    assert busy(gh, 9, monkeypatch, cache, fresh=True) == ["21"]
+    assert len(gh.jobs_of("21")) == 2, gh.calls
 
 
 def test_c1_a_run_whose_jobs_are_not_listed_yet_is_read_again(tmp_path, monkeypatch):

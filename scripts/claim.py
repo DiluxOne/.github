@@ -611,6 +611,12 @@ def search_count(*query):
     return int(gh("api", "-X", "GET", "search/issues", "-f", "q=" + " ".join(query), "--jq", ".total_count").strip() or 0)
 
 
+# #1630 C1: the name of autopilot.yml's prep job, of any item, bare or
+# behind its caller's job (`<caller-job> / Autopilot (fix) · may it run ·
+# #8`), as autopilot.py's AUTOPILOT_PREP.
+PREP_JOB = re.compile(r"(?:^|/ )Autopilot \((?:start|continue|fix)\) · may it run · #\d+$")
+
+
 def autopilot_runs(repo, number, cache_path=""):
     """The autopilot's runs in progress for the issue: their prep job is
     named for it (autopilot.yml). The jobs come from the API: `gh run view`
@@ -623,21 +629,25 @@ def autopilot_runs(repo, number, cache_path=""):
     kept per repository, so a pass reads a run's jobs once. DX_RUNS_FRESH=1
     reads the state again (just before a run is started or touched); the
     job names of a run already seen still come from the file, as the prep
-    job's name never changes. An empty list of jobs is not kept (GitHub may
-    not list a queued run's jobs yet). A read that fails raises as before,
-    and nothing of it is kept."""
+    job's name never changes. That holds only for a list that already has
+    a prep job: autopilot.yml is a reusable workflow, and GitHub may list a
+    run's caller jobs before the called ones, so with DX_RUNS_FRESH=1 a run
+    whose kept names have no prep job is read again. An empty list of jobs
+    is not kept (GitHub may not list a queued run's jobs yet). A read that
+    fails raises as before, and nothing of it is kept."""
     path = cache_path or ""
     cache = _runs_cache_read(path) if path else {}
     entry = cache.get(repo) if isinstance(cache.get(repo), dict) else {}
     jobs_seen = entry.get("jobs") if isinstance(entry.get("jobs"), dict) else {}
     ids = entry.get("runs")
-    if not path or not isinstance(ids, list) or os.environ.get("DX_RUNS_FRESH") == "1":
+    fresh = os.environ.get("DX_RUNS_FRESH") == "1"
+    if not path or not isinstance(ids, list) or fresh:
         ids = [rid for status in ("in_progress", "queued")
                for rid in gh("run", "list", "--repo", repo, "--status", status, "--limit", "50", "--json", "databaseId", "--jq", ".[].databaseId", check=False).split()]
     runs = []
     for rid in ids:
         names = jobs_seen.get(rid)
-        if not isinstance(names, list) or not names:
+        if not isinstance(names, list) or not names or (fresh and not any(PREP_JOB.search(n) for n in names)):
             names = gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", "--paginate", "--jq", ".jobs[].name", check=False).splitlines()
             if names:
                 jobs_seen[rid] = names
