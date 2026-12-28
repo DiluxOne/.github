@@ -3299,7 +3299,7 @@ OPEN_PRS = """query($o: String!, $n: String!, $endCursor: String) {
   repository(owner: $o, name: $n) { pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: UPDATED_AT, direction: DESC}) {
     pageInfo { hasNextPage endCursor }
     nodes {
-    number isDraft headRefOid headRefName baseRefName isCrossRepository author { login } labels(first: 30) { nodes { name } }
+    number isDraft headRefOid headRefName baseRefName isCrossRepository mergeStateStatus author { login } labels(first: 30) { nodes { name } }
     commits(last: 1) { nodes { commit { oid committedDate statusCheckRollup { state contexts(first: 100) {
       pageInfo { hasNextPage endCursor }
       nodes { __typename ... on CheckRun { name status conclusion } ... on StatusContext { context state } } } } } } } } } }
@@ -4449,8 +4449,11 @@ def _conflict_candidate(repo, node, latest_ref, pol, var):
     conflict_stop_left (#1860), what is cheap read first. Raises when
     GitHub cannot be read."""
     n = node["number"]
+    # The list's merge state first (#1860): one GitHub has not worked out
+    # yet (UNKNOWN) is left for the next sweep, as engine_stop_step leaves
+    # it; the pull request's own read confirms it below.
     pr = {"labels": _labels(node), "own": autopilots_own(node) and node.get("isCrossRepository") is False,
-          "merge": "DIRTY", "by_bot": True, "kind": "silent"}
+          "merge": node.get("mergeStateStatus"), "by_bot": True, "kind": "silent"}
     lean = {"accepted": True, "labels": [], "busy": False}
     if "needs-human" not in pr["labels"] or not pr["own"] or CLAIMED in pr["labels"]:
         return "it is not a stop of the autopilot's own", None, None

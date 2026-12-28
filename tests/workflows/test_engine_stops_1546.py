@@ -382,9 +382,7 @@ def test_c5_a_stop_that_is_not_the_engine_s_runs_nothing(tmp_path, monkeypatch, 
     w = World(tmp_path, monkeypatch, {"stop_kind": kind, "stop_ref": A, "runs": runs(1)})
     before = w.text()
     assert w.sweep() == 0
-    # #1860: an `agent` or `other` stop is read for a round of its own in
-    # conflict with main; this one is not in conflict, so nothing more.
-    assert [c for c in w.calls if c[:2] not in (["api", "graphql"], ["pr", "view"])] == []
+    assert [c for c in w.calls if c[:2] != ["api", "graphql"]] == []
     assert w.text() == before
     assert w.sweep("decision-rerun") == 0 and not w.writes()
 

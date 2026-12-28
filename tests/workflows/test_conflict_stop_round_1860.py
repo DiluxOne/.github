@@ -22,6 +22,8 @@ def load():
     spec = importlib.util.spec_from_file_location("autopilot_1860", ROOT / "scripts" / "autopilot.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    assert callable(getattr(mod, "conflict_stop_left", None)), "autopilot.py gives a stop in conflict with main no round"
+    assert callable(getattr(mod, "conflict_stop_pick", None)), "autopilot.py picks no stop in conflict with main"
     return mod
 
 
@@ -57,7 +59,7 @@ class World:
                 ap.set_board("o/r", n, "pr", **board)
         for w in waiting:
             ap.set_board("o/r", w, capacity_wait="Waits for capacity: the repository runs 2 of 2")
-        self.waiting, self.calls, self.refuse = list(waiting), [], refuse
+        self.waiting, self.calls, self.refuse, self.merge = list(waiting), [], refuse, merge
         monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda *a, **k: {"autopilot-runs": cap})
 
         def read_accepted(repo, number, pol, var):
@@ -100,7 +102,7 @@ class World:
         monkeypatch.setattr(ap, "gh", gh)
 
     def node(self, n):
-        return {"number": n, "isDraft": True, "headRefOid": HEAD, "headRefName": f"fix/{self.prs[n][1]}-x", "baseRefName": "main",
+        return {"number": n, "isDraft": True, "headRefOid": HEAD, "mergeStateStatus": self.merge, "headRefName": f"fix/{self.prs[n][1]}-x", "baseRefName": "main",
                 "isCrossRepository": False, "author": {"login": "dilux-bot"}, "labels": {"nodes": [{"name": x} for x in self.labels[n]]},
                 "commits": {"nodes": []}}
 
@@ -335,3 +337,11 @@ def test_c7_an_accepted_issue_with_no_wait_holds_nothing(tmp_path, monkeypatch):
 def test_c7_pick_is_none_while_one_waits():
     ap = load()
     assert ap.conflict_stop_pick([30, 12], [40]) is None
+
+
+def test_c1_a_merge_state_github_has_not_worked_out_is_left_unread(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent"), 7)}, merge="UNKNOWN")
+    assert w.sweep() == 0
+    assert w.continued() == [] and "needs-human" in w.labels[8]
+    assert not [c for c in w.calls if c[:2] == ["pr", "view"]]
+    assert "mergeStateStatus" in w.ap.OPEN_PRS
