@@ -338,6 +338,9 @@ def lane_issue(mine, **kw):
 
 def test_the_autopilots_own_commits_count_only_after_its_start():
     ap = load("autopilot_1853_own")
+    # Looked up so that the base, which has no such count, fails an assertion (#845).
+    own = getattr(ap, "dependabot_red_own", None)
+    assert callable(own), "the sweep counts no commit of the autopilot's own"
     assert ap.dependabot_red_own([UPDATE, START], 30) == 0
     assert ap.dependabot_red_own([UPDATE, START, MERGE], 30) == 0
     assert ap.dependabot_red_own([UPDATE, START, WORK], 30) == 1
@@ -393,7 +396,7 @@ def test_the_sweep_reads_the_commits_of_each_open_autopilot_pull_request():
 
     for commits, own in (([UPDATE, START], 0), ([UPDATE, START, WORK], 1), (None, -1)):
         pairs = ap.dependabot_red_items(REPO, read_with(commits))
-        assert pairs[0][1]["prs"][0]["own"] == own, commits
+        assert pairs[0][1]["prs"][0].get("own") == own, commits
 
 
 def test_a_lane_round_whose_helper_says_nothing_opens_no_draft(tmp_path):
