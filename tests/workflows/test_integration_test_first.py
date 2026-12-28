@@ -31,8 +31,9 @@ def load(name):
 TF = load("test-first")
 WAYS = load("repro-ways")
 PACK = WAYS.read(str(KIND / "pack.yml"))
-RUN = ('npx wp-env run tests-cli sh -c "cd wp-content/plugins/${PWD##*/} && php vendor/bin/phpunit -c phpunit-integration.xml '
-       '--log-junit build/dx-repro-junit.xml {test}"')
+# The folder wp-env mounts the plugin under, from .wp-env.json (#1815).
+RUN = (f'npx wp-env run tests-cli sh -c "cd wp-content/plugins/$(python3 {KIND}/plugin-folder.py) && php vendor/bin/phpunit '
+       '-c phpunit-integration.xml --log-junit build/dx-repro-junit.xml {test}"')
 
 
 class Repo:
