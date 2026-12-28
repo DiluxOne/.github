@@ -204,3 +204,46 @@ def test_c2_a_stop_of_another_kind_gets_none(tmp_path, monkeypatch):
     issue = {"accepted": True, "labels": ["accepted"], "busy": False}
     for kind in ap.ENGINE_STOPS:
         assert ap.conflict_stop_left(pr, stopped(kind), True, LATEST, issue, 5), kind
+
+
+# C3 -------------------------------------------------------------------------
+
+def test_c3_a_round_under_the_latest_release_is_not_given_again(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent", conflict_rounds=1, conflict_round_ref=LATEST), 7)})
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+
+
+def test_c3_two_rounds_in_all_are_the_most(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("agent", conflict_rounds=2, conflict_round_ref=OLD), 7)})
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+
+
+def test_c3_a_board_whose_count_is_no_number_gets_none():
+    ap = load()
+    pr = {"labels": ["autopilot", "needs-human"], "own": True, "merge": "DIRTY", "by_bot": True, "body": BODY.format(issue=7)}
+    issue = {"accepted": True, "labels": ["accepted"], "busy": False}
+    assert ap.conflict_stop_left(pr, stopped("silent", conflict_rounds="0"), True, LATEST, issue, 5)
+    assert ap.conflict_stop_left(pr, stopped("silent", conflict_rounds=True), True, LATEST, issue, 5)
+
+
+def test_c3_the_count_outlives_the_stop_and_its_rounds(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent"), 7)})
+    assert w.sweep() == 0 and w.continued() == [7]
+    # The round ends in the same stop, under the release it ran on.
+    w.issue_labels[7] = ["accepted"]
+    w.labels[8].append("needs-human")
+    w.ap.set_board("o/r", 8, "pr", **w.ap.stop_pairs("silent", LATEST, HEAD))
+    assert w.sweep() == 0 and w.continued() == [], "once per release"
+    # A newer release: its second round, and then no third.
+    newer, newest = "e" * 40, "f" * 40
+    for latest, want in ((newer, [7]), (newest, [])):
+        monkeypatch.setenv("LATEST_REF", latest)
+        assert w.sweep() == 0 and w.continued() == want, latest
+        st = w.board(8)
+        w.issue_labels[7] = ["accepted"]
+        if "needs-human" not in w.labels[8]:
+            w.labels[8].append("needs-human")
+            w.ap.set_board("o/r", 8, "pr", **w.ap.stop_pairs("silent", latest, HEAD))
+    assert st.get("conflict_rounds") == 2, st
