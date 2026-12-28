@@ -308,3 +308,30 @@ def test_c6_pick_is_the_lowest_number():
     ap = load()
     assert ap.conflict_stop_pick([30, 12, 21], []) == 12
     assert ap.conflict_stop_pick([], []) is None
+
+
+# C7 -------------------------------------------------------------------------
+
+def test_c7_an_accepted_issue_waiting_for_a_place_holds_every_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {12: (stopped("silent"), 11), 21: (stopped("agent"), 20)}, waiting=(40,))
+    assert w.sweep() == 0
+    assert w.continued() == []
+    assert "needs-human" in w.labels[12] and "needs-human" in w.labels[21]
+    assert ["issue", "list"] == next(c for c in w.calls if c[:2] == ["issue", "list"])[:2]
+
+
+def test_c7_waiting_issues_that_cannot_be_read_hold_the_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {12: (stopped("silent"), 11)}, refuse="issue list")
+    assert w.sweep() == 1
+    assert w.continued() == [] and "needs-human" in w.labels[12]
+
+
+def test_c7_an_accepted_issue_with_no_wait_holds_nothing(tmp_path, monkeypatch):
+    # #900 is accepted and open, its board with no `capacity_wait`.
+    w = World(tmp_path, monkeypatch, {12: (stopped("silent"), 11)})
+    assert w.sweep() == 0 and w.continued() == [11]
+
+
+def test_c7_pick_is_none_while_one_waits():
+    ap = load()
+    assert ap.conflict_stop_pick([30, 12], [40]) is None
