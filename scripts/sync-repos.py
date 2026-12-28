@@ -177,7 +177,14 @@ archived and not excluded in repos.yml:
             of its latest pull request (#562): one that does not, or that no
             workflow can be found for, keeps it off, and the drift check
             names the check and the workflow; else the queue would wait for
-            checks that never run.
+            checks that never run. Nor (#1809) while a workflow that runs on
+            `merge_group` can run more jobs at once than org.yml
+            `max-jobs-per-run` (100; a repository's exception in repos.yml),
+            each file counted whole by scripts/run-jobs.py, or its count
+            cannot be told (a matrix computed at run time with no
+            `max-parallel`, a called workflow that cannot be read): it names
+            the workflow, its count and the limit, keeps the queue off and
+            ends normally. A queue already on is never turned off for this.
   environments  the environments of this repository that hold a key
             (#1529, org.yml `environments`: `engine-merge`, dilux-gate's,
             and `release`, dilux-release's): each limited to its branches
@@ -231,6 +238,15 @@ archived and not excluded in repos.yml:
             still in "org: main", "org: required workflow" covering the test
             repository, an organisation ruleset with no `ref_name`, and a
             required workflow at a ref other than the current major.
+            And (#1809), from the rules that apply to the default branch
+            (`repos/{repo}/rules/branches/{branch}`, read access alone,
+            which the organisation's rulesets' HTTP 403 does not hide): a
+            repository that is to have a merge queue and has none, with the
+            command that turns it on, and each check its repos.yml
+            `required-checks` names that the branch does not require; and
+            each workflow that can run more jobs at once than its limit
+            (org.yml `max-jobs-per-run`, its repos.yml exception), or whose
+            count cannot be told. It only reports.
 
   retire-labels  the reproduction's retired labels (#801: `bug:unconfirmed`,
             `layer:*`, `could-not-reproduce`, `repro:no-way`) off every
