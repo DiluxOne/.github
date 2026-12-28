@@ -107,6 +107,20 @@ class World:
             return ""
 
         monkeypatch.setattr(ap, "gh", fake_gh)
+        # #1547: issue #7 accepted by the one predicate, no run of it in
+        # progress, unless a test says otherwise.
+        self.accepted = (True, "a person's `accepted`")
+        self.busy = []
+        self.asked = []
+
+        def fake_accepted(repo, number, pol, var):
+            self.asked.append(number)
+            if isinstance(self.accepted, Exception):
+                raise self.accepted
+            return (*self.accepted, {"number": number})
+
+        monkeypatch.setattr(ap, "accepted_now", fake_accepted)
+        monkeypatch.setattr(ap, "runs_busy", lambda repo, number, *a, **k: list(self.busy))
 
     def reran(self):
         """The runs asked to run their failed jobs again."""
@@ -239,23 +253,47 @@ def python3_stub(latest="exit 0", sweep="exit 0"):
     """A python3 that answers engine-ref.py latest and autopilot.py sweep."""
     return f'''case "$1" in
   *engine-ref.py) {latest} ;;
-  *autopilot.py) echo "LATEST_REF=$LATEST_REF GITHUB_REPOSITORY=$GITHUB_REPOSITORY" >> "$RUNNER_TEMP/env"; {sweep} ;;
+  *autopilot.py) echo "LATEST_REF=$LATEST_REF GITHUB_REPOSITORY=$GITHUB_REPOSITORY" >> "$RUNNER_TEMP/env"
+    echo "$REPO_AUTONOMY" > "$RUNNER_TEMP/autonomy-path"; {sweep} ;;
 esac'''
+
+
+# The repository's .github/autonomy.yml, as gh api reads it (#1547).
+GH_AUTONOMY = 'echo "lanes: {}"'
+GH_NO_AUTONOMY = 'echo "gh: Not Found (HTTP 404)" >&2; exit 1'
+GH_UNREAD = 'echo "gh: Bad Gateway (HTTP 502)" >&2; exit 1'
 
 
 def test_the_sweep_runs_the_step_with_the_latest_release(tmp_path):
     s = step("autopilot-sweep.yml", STEP)
     assert "${{ matrix.repo }}" not in s["run"], "untrusted values reach run: through env: alone"
-    ran = run(s, tmp_path, exprs={"matrix.repo": "o/x"}, stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}")})
+    ran = run(s, tmp_path, exprs={"matrix.repo": "o/x", "vars.DX_AUTOPILOT": "on"},
+              stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}"), "gh": GH_AUTONOMY})
     assert ran.code == 0, ran.stdout + ran.stderr
     sweeps = [c for c in ran.of("python3") if c[0].endswith("autopilot.py")]
     assert sweeps == [[".dx-central/scripts/autopilot.py", "sweep", "setup-rerun"]], ran.calls
     assert (ran.temp / "env").read_text().split() == [f"LATEST_REF={ENGINE_C}", "GITHUB_REPOSITORY=o/x"]
+    # #1547: the repository's own policy, for the acceptance the sweep's
+    # other re-runs and continues hold on.
+    assert s["env"].get("DX_AUTOPILOT") == "${{ vars.DX_AUTOPILOT }}"
+    assert ["api", "repos/o/x/contents/.github/autonomy.yml", "-H", "Accept: application/vnd.github.raw"] in ran.of("gh"), ran.calls
+    path = Path((ran.temp / "autonomy-path").read_text().strip())
+    assert path.read_text().strip() == "lanes: {}"
+
+
+def test_no_autonomy_file_is_an_empty_policy_and_an_unread_one_reruns_nothing(tmp_path):
+    s = step("autopilot-sweep.yml", STEP)
+    ran = run(s, tmp_path / "a", exprs={"matrix.repo": "o/x"}, stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}"), "gh": GH_NO_AUTONOMY})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert Path((ran.temp / "autonomy-path").read_text().strip()).read_text() == ""
+    ran = run(s, tmp_path / "b", exprs={"matrix.repo": "o/x"}, stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}"), "gh": GH_UNREAD})
+    assert ran.code == 1 and "::error::o/x" in ran.stdout
+    assert not [c for c in ran.of("python3") if c[0].endswith("autopilot.py")], ran.calls
 
 
 def test_an_unread_release_sweeps_with_no_ref(tmp_path):
     ran = run(step("autopilot-sweep.yml", STEP), tmp_path, exprs={"matrix.repo": "o/x"},
-              stubs={"python3": python3_stub(latest="exit 1")})
+              stubs={"python3": python3_stub(latest="exit 1"), "gh": GH_AUTONOMY})
     assert ran.code == 0, ran.stdout + ran.stderr
     assert "::warning::" in ran.stdout
     assert (ran.temp / "env").read_text().split() == ["LATEST_REF=", "GITHUB_REPOSITORY=o/x"]
@@ -263,7 +301,7 @@ def test_an_unread_release_sweeps_with_no_ref(tmp_path):
 
 def test_a_failed_sweep_fails_the_step(tmp_path):
     ran = run(step("autopilot-sweep.yml", STEP), tmp_path, exprs={"matrix.repo": "o/x"},
-              stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}", sweep="exit 1")})
+              stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}", sweep="exit 1"), "gh": GH_AUTONOMY})
     assert ran.code == 1 and "::error::o/x" in ran.stdout
 
 
@@ -272,8 +310,8 @@ def test_scripts_older_than_1515_rerun_nothing(tmp_path):
     work.mkdir(parents=True)
     (work / "autopilot.py").write_text("# old\n")
     ran = run(step("autopilot-sweep.yml", STEP), tmp_path, exprs={"matrix.repo": "o/x"},
-              stubs={"python3": python3_stub()}, central=False)
-    assert ran.code == 0 and ran.of("python3") == []
+              stubs={"python3": python3_stub(), "gh": GH_AUTONOMY}, central=False)
+    assert ran.code == 0 and ran.of("python3") == [] and ran.of("gh") == []
 
 
 # C2 -------------------------------------------------------------------------
@@ -391,3 +429,65 @@ def test_a_board_edited_by_hand_or_a_persons_pull_request_reruns_nothing():
     ap = autopilot()
     assert ap.setup_rerun(pr(), {}, LABELS, ENGINE_C)[0] == ""
     assert ap.setup_rerun(pr(author="someone"), stopped(), LABELS, ENGINE_C)[0] == ""
+
+
+# #1547 -----------------------------------------------------------------------
+# The hold every other re-run and continue of the sweep keeps: nothing for a
+# pull request whose issue the one predicate does not say is accepted.
+
+def test_an_issue_not_accepted_is_held_no_rerun(tmp_path, monkeypatch, capsys):
+    w = World(tmp_path, monkeypatch, pr(), board=stopped())
+    w.accepted = (False, "nobody accepted it\nmore")
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert w.asked == [7]
+    assert not w.reran(), w.calls
+    assert not w.board().get("setup_rerun_head"), "nothing written: the pass after `accepted` is back goes on"
+    assert "#8: held: its issue #7 is not accepted (nobody accepted it): no check re-run, no continue asked" in capsys.readouterr().out
+    # Accepted again: the next pass re-runs it.
+    w.accepted = (True, "a person's `accepted`")
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert w.reran() == ["repos/o/r/actions/runs/55/rerun-failed-jobs"]
+
+
+def test_an_issue_not_accepted_is_held_no_continue(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(green_nodes()), board=stopped(setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B))
+    w.accepted = (False, "its text changed after the seal")
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not any("autopilot:continue" in c for c in w.calls), w.calls
+    assert not any(c[:3] == ["api", "-X", "DELETE"] for c in w.calls), w.calls
+    assert w.board().get("setup_stop"), "the record stays"
+
+
+def test_an_acceptance_that_cannot_be_read_waits_for_the_next_pass(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(), board=stopped())
+    w.accepted = RuntimeError("HTTP 502")
+    assert w.ap.main(["sweep", "setup-rerun"]) == 1
+    assert not w.reran() and not w.board().get("setup_rerun_head"), w.calls
+
+
+def test_a_pull_request_closing_no_issue_or_several_reruns_nothing(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(), board=stopped())
+    real = w.ap.gh
+
+    def none_closed(*args, input_text=None):
+        if [str(x) for x in args[:3]] == ["pr", "view", "8"]:
+            return json.dumps({"closingIssuesReferences": []})
+        return real(*args, input_text=input_text)
+
+    monkeypatch.setattr(w.ap, "gh", none_closed)
+    assert w.ap.main(["sweep", "setup-rerun"]) == 1
+    assert not w.reran() and w.asked == []
+
+
+def test_a_claimed_or_a_forks_pull_request_or_a_run_in_progress_reruns_nothing(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(labels=("autopilot", "needs-human", "claimed")), board=stopped())
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not w.reran()
+    w.node = dict(pr(), isCrossRepository=True)
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not w.reran()
+    # Never under its issue's run (#934): left for the next pass.
+    w.node = pr()
+    w.busy = [123]
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not w.reran() and not w.board().get("setup_rerun_head")

@@ -3878,15 +3878,16 @@ def engine_commit():
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def setup_rerun_apply(repo, node, board, what, latest_ref):
+def setup_rerun_apply(repo, node, board, what, latest_ref, issue):
     """The sweep's action on pull request NODE for setup_rerun's WHAT
-    (#1515): `rerun`, the failed jobs of each completed run at its head that
-    ended in failure or timed_out (the newest of each workflow) run again,
-    after `setup_rerun_head`/`setup_rerun_ref` go on its board, so a refusal,
-    or a board that cannot be written, is not asked again every hour; `continue`,
-    `autopilot:continue` on the issue it closes first, then the engine's
-    `needs-human` off and the stop's keys cleared. Raises when its runs, or
-    the issue it closes, cannot be read, or a label cannot be set."""
+    (#1515), once its ISSUE is accepted (sweep_setup_rerun): `rerun`, the
+    failed jobs of each completed run at its head that ended in failure or
+    timed_out (the newest of each workflow) run again, after
+    `setup_rerun_head`/`setup_rerun_ref` go on its board, so a refusal, or a
+    board that cannot be written, is not asked again every hour; `continue`,
+    `autopilot:continue` on ISSUE first, then the engine's `needs-human` off
+    and the stop's keys cleared. Raises when its runs cannot be read, or a
+    label cannot be set."""
     n, head = node.get("number"), str(node.get("headRefOid") or "")
     if what == "rerun":
         runs = latest_runs(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs"))
@@ -3904,31 +3905,33 @@ def setup_rerun_apply(repo, node, board, what, latest_ref):
                 print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
         return
     if what == "continue":
-        issues = [i.get("number") for i in pr_json(repo, n, "closingIssuesReferences").get("closingIssuesReferences") or [] if isinstance(i, dict)]
-        if len(issues) != 1:
-            raise RuntimeError(f"#{n} closes {len(issues)} issues, not one: no continue is asked for")
-        gh("issue", "edit", str(issues[0]), "--repo", repo, "--add-label", "autopilot:continue")
+        gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
         why = remove_needs_human(repo, n)
         if why:
             raise RuntimeError(f"#{n}: needs-human could not be taken off ({why})")
         with contextlib.redirect_stdout(sys.stderr):
             set_board(repo, n, "pr", **{k: None for k in SETUP_KEYS})
-        print(f"#{n}: needs-human off and autopilot:continue on #{issues[0]}.")
+        print(f"#{n}: needs-human off and autopilot:continue on #{issue}.")
 
 
-def sweep_setup_rerun(repo, latest_ref):
+def sweep_setup_rerun(repo, latest_ref, pol, var):
     """`sweep setup-rerun` (#1515): for each open autopilot pull request of
     REPO that carries `needs-human`, setup_rerun on its board, and
-    setup_rerun_apply for `rerun` or `continue`. A board edited by hand
-    re-runs nothing (#802). Returns the pull requests it could not
+    setup_rerun_apply for `rerun` or `continue`, as the sweep's other
+    re-runs and continues: only for the one issue it closes when the one
+    predicate says it is accepted (#1547, accepted_now with POL and VAR),
+    never on a claimed or a fork's pull request, nor under its issue's run
+    (#934). Held, nothing is done or written, and the pass after `accepted`
+    is back goes on; unread, the next pass tries again. A board edited by
+    hand re-runs nothing (#802). Returns the pull requests it could not
     handle."""
     owner, _, name = repo.partition("/")
     failed = []
     for node in open_pr_nodes(owner, name):
-        if not isinstance(node, dict) or not autopilots_own(node):
+        if not isinstance(node, dict) or not autopilots_own(node) or node.get("isCrossRepository") is not False:
             continue
-        labels = [l.get("name") for l in (node.get("labels") or {}).get("nodes") or [] if isinstance(l, dict)]
-        if "needs-human" not in labels:
+        labels = _labels(node)
+        if "needs-human" not in labels or CLAIMED in labels:
             continue
         n, head = node.get("number"), str(node.get("headRefOid") or "")
         try:
@@ -3951,8 +3954,20 @@ def sweep_setup_rerun(repo, latest_ref):
         if not what:
             continue
         try:
-            setup_rerun_apply(repo, node, st, what, latest_ref)
-        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            issues = [i.get("number") for i in pr_json(repo, n, "closingIssuesReferences").get("closingIssuesReferences") or []
+                      if isinstance(i, dict) and i.get("number")]
+            if len(issues) != 1:
+                raise RuntimeError(f"#{n} closes {len(issues)} issues, not one: nothing is re-run or continued")
+            ok, held, _ = accepted_now(repo, issues[0], pol, var)
+            if not ok:
+                held = str(held or "nobody accepted it").split("\n")[0]
+                print(f"#{n}: held: its issue #{issues[0]} is not accepted ({held[:200]}): no check re-run, no continue asked")
+                continue
+            if runs_busy(repo, issues[0]):
+                print(f"#{n}: left for the next pass: its issue's autopilot run is in progress")
+                continue
+            setup_rerun_apply(repo, node, st, what, latest_ref, issues[0])
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
             print(f"::warning::#{n}: {str(err)[:200]}; the next sweep tries again.")
             failed.append(n)
     return list(dict.fromkeys(failed))
@@ -20859,10 +20874,11 @@ def main(argv):
         # #1515: the open autopilot pull requests of GITHUB_REPOSITORY a
         # failure of the way's set-up stopped, whose failed checks run
         # again once LATEST_REF (the latest release's commit) is newer than
-        # the engine that stopped them (sweep_setup_rerun). Exit 1 when one
-        # could not be handled.
+        # the engine that stopped them, for an accepted issue alone (#1547:
+        # REPO_AUTONOMY, DX_AUTOPILOT as engine-stops reads them;
+        # sweep_setup_rerun). Exit 1 when one could not be handled.
         try:
-            failed = sweep_setup_rerun(repo, os.environ.get("LATEST_REF", "").strip())
+            failed = sweep_setup_rerun(repo, os.environ.get("LATEST_REF", "").strip(), autonomy.policy_in_force(), os.environ.get("DX_AUTOPILOT", ""))
         except (RuntimeError, ValueError) as err:
             print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1

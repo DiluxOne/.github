@@ -181,7 +181,8 @@ name: Autopilot in step with main
 # sweep setup-rerun, the step "Run again the checks an engine set-up
 # failure stopped", the same token's actions: write); once they pass, its
 # engine's `needs-human` comes off and `autopilot:continue` goes on its
-# issue. A stop on the change's own failure is never re-run.
+# issue, an accepted one alone (#1547), never on a claimed pull request nor
+# under its issue's run. A stop on the change's own failure is never re-run.
 # One whose decision waited for a required check still queued or in
 # progress at its head (#1623, `check_wait` on its board, or, before that,
 # a person's merge asked only for such a check) is decided again once
@@ -1212,18 +1213,30 @@ jobs:
       # off and `autopilot:continue` goes on its issue; red again, nothing
       # until a newer release. A stop on the change's own failure records
       # nothing and is never re-run; a board edited by hand re-runs nothing.
+      # #1547: as every other re-run and continue of the sweep, only for an
+      # issue the one predicate says is accepted (its repository's
+      # .github/autonomy.yml, read as the step above reads it), never on a
+      # claimed pull request nor under its issue's run; held, it is left as
+      # it is, with one line.
       - name: Run again the checks an engine set-up failure stopped
         if: ${{ !cancelled() }}
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           REPO: ${{ matrix.repo }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
         run: |
           set -euo pipefail
           # Scripts older than #1515 have no such re-run.
           grep -q 'setup-rerun' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref re-run no set-up stop."; exit 0; }
           # The latest release's commit; unread, nothing is re-run this hour.
           latest=$(python3 .dx-central/scripts/engine-ref.py latest) || { echo "::warning::The latest release could not be read: no set-up stop is re-run this hour."; latest=""; }
-          LATEST_REF="$latest" GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep setup-rerun \
+          # Its own policy, for the acceptance: none is an empty one; one
+          # that cannot be read re-runs nothing this hour.
+          if ! gh api "repos/$REPO/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/setup-autonomy.yml" 2> "$RUNNER_TEMP/setup-autonomy.err"; then
+            grep -q "HTTP 404" "$RUNNER_TEMP/setup-autonomy.err" || { echo "::error::$REPO: its .github/autonomy.yml could not be read; no set-up stop is re-run this hour."; exit 1; }
+            : > "$RUNNER_TEMP/setup-autonomy.yml"
+          fi
+          LATEST_REF="$latest" GITHUB_REPOSITORY="$REPO" REPO_AUTONOMY="$RUNNER_TEMP/setup-autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep setup-rerun \
             || { echo "::error::$REPO: a set-up stop could not be re-run; the next sweep tries again."; exit 1; }
 
       # #1500: a required workflow (the base's `workflows` rules) that
