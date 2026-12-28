@@ -1,0 +1,207 @@
+"""#1515: a pull request the autopilot stopped because the way's set-up
+failed ("Setting up the way failed", "Setting up took longer than the
+way's N minutes", which repro-run.sh prints) is no longer left to a person
+once the engine is fixed. `checks-stop` records the cause, the head and the
+engine's commit on the pull request's board; the hourly sweep (`sweep
+setup-rerun`) re-runs its failed checks once after a newer release, and
+continues the round when they pass. A stop on the change's own failure is
+never re-run. Pure `setup_stop_cause` and `setup_rerun`; `checks-stop` and
+`sweep setup-rerun` run here with gh stood in; the wiring is read from the
+workflow."""
+import importlib.util
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SWEEP = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8")
+HEAD = "a" * 40
+ENGINE_A = "b" * 40
+ENGINE_B = "c" * 40
+ENGINE_C = "d" * 40
+SETUP = ("Test first: `tests/test_x.py` could not run at the base: Setting up the way failed "
+         "(npm ci, exit 1): the repository's environment, not the report.")
+SLOW = "Test first: `tests/test_x.py` could not run at the head: Setting up took longer than the way's 15 minutes (npx wp-env start)."
+OWN_SETUP = ("Test first: `tests/test_x.py` could not run at the head: The repository's own test setup failed around the test "
+             "(its setup or teardown project, before or after it): the environment, not the test or the report.")
+
+
+def autopilot():
+    spec = importlib.util.spec_from_file_location("autopilot_setup_rerun", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # At the base neither exists: each test fails on this assertion.
+    assert callable(getattr(mod, "setup_stop_cause", None)) and callable(getattr(mod, "setup_rerun", None)), \
+        "autopilot.py has no setup_stop_cause / setup_rerun"
+    return mod
+
+
+def green_nodes():
+    return [{"__typename": "CheckRun", "name": "Test first", "status": "COMPLETED", "conclusion": "SUCCESS"},
+            {"__typename": "StatusContext", "context": "ci/x", "state": "SUCCESS"}]
+
+
+def red_nodes():
+    return [{"__typename": "CheckRun", "name": "Test first", "status": "COMPLETED", "conclusion": "FAILURE"},
+            {"__typename": "StatusContext", "context": "ci/x", "state": "SUCCESS"}]
+
+
+def running_nodes():
+    return [{"__typename": "CheckRun", "name": "Test first", "status": "IN_PROGRESS", "conclusion": None}]
+
+
+def pr(nodes=None, head=HEAD, number=8, labels=("autopilot", "needs-human"), author="dilux-bot[bot]", draft=False):
+    """An open pull request as the sweep's GraphQL (OPEN_PRS) reads it."""
+    nodes = red_nodes() if nodes is None else nodes
+    state = "SUCCESS" if all(n.get("conclusion", "SUCCESS") == "SUCCESS" and n.get("state", "SUCCESS") == "SUCCESS" for n in nodes) else "FAILURE"
+    return {"number": number, "isDraft": draft, "headRefOid": head, "headRefName": "fix/7-x", "isCrossRepository": False,
+            "author": {"login": author}, "labels": {"nodes": [{"name": l} for l in labels]},
+            "commits": {"nodes": [{"commit": {"oid": head, "statusCheckRollup": {
+                "state": state, "contexts": {"pageInfo": {"hasNextPage": False}, "nodes": nodes}}}}]}}
+
+
+def stopped(ref=ENGINE_A, head=HEAD, cause=SETUP, **more):
+    """The board checks-stop leaves on a stop the way's set-up caused."""
+    return dict({"setup_stop": cause, "setup_stop_head": head, "setup_stop_ref": ref}, **more)
+
+
+LABELS = ["autopilot", "needs-human"]
+
+
+class World:
+    """o/r with its open autopilot pull request #8 at HEAD, closing issue #7:
+    gh stood in, logging the calls."""
+
+    def __init__(self, tmp_path, monkeypatch, node, board=None, latest=ENGINE_B, runs=None):
+        fx = tmp_path / "fx"
+        fx.mkdir()
+        for k, v in (("RECEIPTS_FIXTURE", str(fx)), ("GITHUB_REPOSITORY", "o/r"), ("DX_BOT_APP", "dilux-bot"),
+                     ("DX_BOT_LOGIN", "dilux-bot[bot]"), ("LATEST_REF", latest), ("GITHUB_RUN_ID", "4242")):
+            monkeypatch.setenv(k, v)
+        for k in ("PR", "NUMBER", "BODY", "CHECKS_AT_HEAD"):
+            monkeypatch.delenv(k, raising=False)
+        self.ap = ap = autopilot()
+        if board:
+            ap.set_board("o/r", 8, "pr", **board)
+        self.node = node
+        self.runs = [{"id": 55, "name": "Pipeline", "workflow_id": 1, "status": "completed", "conclusion": "failure", "head_sha": HEAD,
+                      "created_at": "2026-12-01T00:00:00Z"},
+                     {"id": 56, "name": "Conventions", "workflow_id": 2, "status": "completed", "conclusion": "success", "head_sha": HEAD,
+                      "created_at": "2026-12-01T00:00:00Z"}] if runs is None else runs
+        self.calls = []
+
+        def fake_gh(*args, input_text=None):
+            a = [str(x) for x in args]
+            self.calls.append(a)
+            if a[:2] == ["api", "graphql"]:
+                return json.dumps([{"data": {"repository": {"pullRequests": {"pageInfo": {"hasNextPage": False}, "nodes": [self.node]}}}}])
+            if a[:1] == ["api"] and a[1].startswith("repos/o/r/actions/runs?"):
+                return json.dumps([{"workflow_runs": self.runs, "total_count": len(self.runs)}])
+            if a[:3] == ["pr", "view", "8"]:
+                return json.dumps({"number": 8, "body": "## Why\n\nCloses #7.\n", "headRefName": "fix/7-x", "isCrossRepository": False,
+                                   "author": {"login": "dilux-bot[bot]"}, "labels": [{"name": "autopilot"}, {"name": "needs-human"}],
+                                   "closingIssuesReferences": [{"number": 7}], "headRefOid": HEAD})
+            return ""
+
+        monkeypatch.setattr(ap, "gh", fake_gh)
+
+    def reran(self):
+        """The runs asked to run their failed jobs again."""
+        return [c[3] for c in self.calls if c[:3] == ["api", "-X", "POST"] and c[3].endswith("/rerun-failed-jobs")]
+
+    def board(self):
+        st, intact = self.ap.board_state("o/r", 8, "pr")
+        assert intact
+        return st
+
+
+# C1 -------------------------------------------------------------------------
+
+def test_the_cause_names_the_ways_setup_alone():
+    ap = autopilot()
+    assert ap.setup_stop_cause({"reasons": [SETUP], "lines": ["x"]}).startswith("Test first: `tests/test_x.py` could not run at the base: Setting up the way failed")
+    assert "took longer than the way's 15 minutes" in ap.setup_stop_cause({"reasons": [SLOW], "lines": ["x"]})
+    # The repository's own test setup is its fault, not the engine's.
+    assert ap.setup_stop_cause({"reasons": [OWN_SETUP], "lines": ["x"]}) == ""
+    assert ap.setup_stop_cause({}) == "" and ap.setup_stop_cause(None) == ""
+    # Untrusted log text: scrubbed and cut to 300 characters.
+    long = SETUP + " ghp_" + "A" * 36 + " " + "y" * 400
+    got = ap.setup_stop_cause({"reasons": [long], "lines": ["x"]})
+    assert len(got) <= 300 and "ghp_" + "A" * 36 not in got
+
+
+def test_a_stop_on_the_setup_under_an_older_engine_is_rerun():
+    ap = autopilot()
+    assert ap.setup_rerun(pr(), stopped(), LABELS, ENGINE_B)[0] == "rerun"
+    # Once per head and release.
+    assert ap.setup_rerun(pr(), stopped(setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B), LABELS, ENGINE_B)[0] == ""
+
+
+def test_nothing_without_a_newer_release_or_off_the_autopilots_own():
+    ap = autopilot()
+    # The same engine that stopped it: nothing has changed.
+    assert ap.setup_rerun(pr(), stopped(ref=ENGINE_B), LABELS, ENGINE_B)[0] == ""
+    # The latest release could not be read.
+    assert ap.setup_rerun(pr(), stopped(), LABELS, "")[0] == ""
+    # Not the autopilot's own pull request.
+    assert ap.setup_rerun(pr(author="someone"), stopped(), LABELS, ENGINE_B)[0] == ""
+    assert ap.setup_rerun(pr(labels=("needs-human",)), stopped(), LABELS, ENGINE_B)[0] == ""
+    # needs-human already off: a person or the engine has taken it on.
+    assert ap.setup_rerun(pr(), stopped(), ["autopilot"], ENGINE_B)[0] == ""
+    # A new head: its own checks decide.
+    assert ap.setup_rerun(pr(head="e" * 40), stopped(), LABELS, ENGINE_B)[0] == ""
+    # Checks still running.
+    assert ap.setup_rerun(pr(running_nodes()), stopped(), LABELS, ENGINE_B)[0] == ""
+
+
+def test_checks_stop_records_the_cause_the_head_and_the_engine(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr())
+    monkeypatch.setenv("PR", "8")
+    job = {"id": 900, "name": "test-first / Test first", "html_url": "https://x/900"}
+    monkeypatch.setattr(w.ap, "failed_checks_of", lambda repo, n: [job])
+    log = SETUP + "\nLast error lines of `tests/test_x.py` at the base:\n```\nnpm ERR! boom\n```\n"
+    monkeypatch.setattr(w.ap, "job_log", lambda repo, j: (log, ""))
+    monkeypatch.setattr(w.ap, "engine_commit", lambda: ENGINE_A)
+    assert w.ap.main(["checks-stop"]) == 0
+    st = w.board()
+    assert st.get("setup_stop", "").startswith("Test first: `tests/test_x.py` could not run at the base: Setting up the way failed")
+    assert st.get("setup_stop_head") == HEAD and st.get("setup_stop_ref") == ENGINE_A
+
+
+def test_the_sweep_reruns_the_failed_runs_once_and_records_it(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(), board=stopped())
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert w.reran() == ["repos/o/r/actions/runs/55/rerun-failed-jobs"], w.calls
+    st = w.board()
+    assert st.get("setup_rerun_head") == HEAD and st.get("setup_rerun_ref") == ENGINE_B
+    # The next sweep, its checks red again under the same release: nothing.
+    w.calls.clear()
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not w.reran(), w.calls
+
+
+def test_a_rerun_github_refuses_is_recorded_and_not_asked_every_hour(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(), board=stopped())
+    real = w.ap.gh
+
+    def refusing(*args, input_text=None):
+        if [str(x) for x in args[:3]] == ["api", "-X", "POST"]:
+            w.calls.append([str(x) for x in args])
+            raise RuntimeError("HTTP 403: Unable to retry this workflow run because it was created over a month ago")
+        return real(*args, input_text=input_text)
+
+    monkeypatch.setattr(w.ap, "gh", refusing)
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert w.board().get("setup_rerun_ref") == ENGINE_B
+    w.calls.clear()
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not w.reran()
+
+
+def test_the_sweep_runs_the_step_with_the_latest_release():
+    step = SWEEP.split("- name: Run again the checks an engine set-up failure stopped", 1)
+    assert len(step) == 2, "autopilot-sweep.yml has no step for #1515"
+    body = step[1].split("\n      - name:", 1)[0]
+    assert "grep -q 'setup-rerun'" in body
+    assert "engine-ref.py latest" in body and 'LATEST_REF="$latest"' in body
+    assert "sweep setup-rerun" in body
+    assert "${{ matrix.repo }}" not in body.split("run: |", 1)[1], "untrusted values reach run: through env: alone"

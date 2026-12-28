@@ -2932,6 +2932,84 @@ def decision_rerun(pr, board, latest_ref, now=None):
     return "", "nothing waits on a decision"
 
 
+# #1515: the reasons of a "Test first" that could not run which blame the
+# way's set-up (repro-run.sh's `limit`), the engine's environment; never
+# "the repository's own test setup failed", the repository's own.
+SETUP_STOP_RE = re.compile(r"Setting up the way failed \(|Setting up took longer than the way's \d+ minutes")
+# The board's keys of such a stop and of its one re-run per head and release.
+SETUP_KEYS = ("setup_stop", "setup_stop_head", "setup_stop_ref", "setup_rerun_head", "setup_rerun_ref")
+
+
+def setup_stop_cause(found):
+    """The reason of a "Test first" that could not run (#1515, FOUND as
+    test_first_unrunnable gives it) that blames the way's set-up, scrubbed
+    and cut to 300 characters (untrusted log text); "" when none does.
+    Pure."""
+    for reason in (found if isinstance(found, dict) else {}).get("reasons") or []:
+        if isinstance(reason, str) and SETUP_STOP_RE.search(reason):
+            return scrub(reason)[:300]
+    return ""
+
+
+def checks_running(rollup):
+    """Whether a check of the head's rollup is still queued, in progress or
+    pending, or more were listed than read (#1515). Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict) or (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return True
+    for c in contexts.get("nodes") or []:
+        if not isinstance(c, dict):
+            return True
+        if c.get("__typename") == "StatusContext" or "context" in c:
+            if str(c.get("state") or "").upper() in ("PENDING", "EXPECTED", ""):
+                return True
+        elif str(c.get("status") or "").upper() != "COMPLETED":
+            return True
+    return False
+
+
+def setup_rerun(pr, board, labels, latest_ref):
+    """What the hourly sweep does with an open pull request the autopilot
+    stopped because the way's set-up failed (#1515, `sweep setup-rerun`):
+    `rerun` its failed checks when it is the autopilot's own
+    (autopilots_own), carries `needs-human`, its board records such a stop
+    at its head (`setup_stop`, `setup_stop_head`) under an engine
+    (`setup_stop_ref`) that is not the latest release's commit
+    (`latest_ref`), no check runs, and it was not re-run at this head on
+    that release yet (`setup_rerun_head`/`setup_rerun_ref`); `continue`
+    once a re-run was made at this head and every check finished green
+    (the engine's `needs-human` off, `autopilot:continue` on its issue);
+    "" otherwise: checks running, red again on the same release (nothing
+    until a newer one), a new head, no record (a stop on the change's own
+    failure records none), a person's `needs-human`. `pr`: the sweep's
+    GraphQL node; `board`: its board, intact; `labels`: the pull
+    request's. Returns (what, why). Pure."""
+    pr = pr if isinstance(pr, dict) else {}
+    board = board if isinstance(board, dict) else {}
+    head = str(pr.get("headRefOid") or "")
+    if not head or not board.get("setup_stop") or board.get("setup_stop_head") != head:
+        return "", "no stop on the way's set-up is recorded at its head"
+    if not autopilots_own(pr):
+        return "", "not the autopilot's own pull request"
+    if "needs-human" not in (labels or []):
+        return "", "it no longer carries needs-human"
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup") or {}
+    if checks_running(rollup):
+        return "", "a check of its head runs, or could not all be read"
+    latest = str(latest_ref or "")
+    if board.get("setup_rerun_head") == head:
+        if checks_done_green(rollup):
+            return "continue", "its checks passed once re-run on a newer engine: the round goes on"
+        if board.get("setup_rerun_ref") == latest or not latest:
+            return "", "its checks failed again once re-run on the latest release: nothing until a newer one"
+    if not latest:
+        return "", "the latest release could not be read"
+    if board.get("setup_stop_ref") == latest:
+        return "", "it stopped under the latest release: nothing until a newer one"
+    return "rerun", "the way's set-up failed under an older engine: its failed checks run again on the latest release"
+
+
 def decision_job(runs, jobs_of):
     """(run id, job id) of the merge decision to re-run (#1274): the head's
     last workflow run (`runs`, newest first, as the API lists them) that
@@ -3787,6 +3865,94 @@ def sweep_decision_rerun(repo, latest_ref):
             print(f"::warning::#{n}: GitHub refused to re-run its decision ({detail}): a full review is asked for instead.")
             if not stale_rereview(repo, n, head, st, digest):
                 failed.append(n)
+    return list(dict.fromkeys(failed))
+
+
+def engine_commit():
+    """The commit of DiluxOne/.github these scripts were checked out at
+    (#1515, as merge-method.py's engine_ref), "" when it cannot be told."""
+    try:
+        r = subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True)
+    except OSError:
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def setup_rerun_apply(repo, node, board, what, latest_ref):
+    """The sweep's action on pull request NODE for setup_rerun's WHAT
+    (#1515): `rerun`, the failed jobs of each completed run at its head that
+    ended in failure or timed_out (the newest of each workflow) run again,
+    and `setup_rerun_head`/`setup_rerun_ref` go on its board even when GitHub
+    refuses, so a refusal is not asked again every hour; `continue`,
+    `autopilot:continue` on the issue it closes first, then the engine's
+    `needs-human` off and the stop's keys cleared. Raises when its runs, or
+    the issue it closes, cannot be read, or a label cannot be set."""
+    n, head = node.get("number"), str(node.get("headRefOid") or "")
+    if what == "rerun":
+        runs = latest_runs(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs"))
+        for r in runs:
+            if r.get("head_sha", head) != head or r.get("status") != "completed" or r.get("conclusion") not in ("failure", "timed_out"):
+                continue
+            try:
+                gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{r['id']}/rerun-failed-jobs")
+                print(f"#{n}: run {r['id']} ({r.get('name')}) runs its failed jobs again on the latest release.")
+            except RuntimeError as err:
+                print(f"::warning::#{n}: run {r['id']} could not run again ({str(err)[:200]})")
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, n, "pr", setup_rerun_head=head, setup_rerun_ref=latest_ref)
+        return
+    if what == "continue":
+        issues = [i.get("number") for i in pr_json(repo, n, "number").get("closingIssuesReferences") or [] if isinstance(i, dict)]
+        if len(issues) != 1:
+            raise RuntimeError(f"#{n} closes {len(issues)} issues, not one: no continue is asked for")
+        gh("issue", "edit", str(issues[0]), "--repo", repo, "--add-label", "autopilot:continue")
+        why = remove_needs_human(repo, n)
+        if why:
+            raise RuntimeError(f"#{n}: needs-human could not be taken off ({why})")
+        with contextlib.redirect_stdout(sys.stderr):
+            set_board(repo, n, "pr", **{k: None for k in SETUP_KEYS})
+        print(f"#{n}: needs-human off and autopilot:continue on #{issues[0]}.")
+
+
+def sweep_setup_rerun(repo, latest_ref):
+    """`sweep setup-rerun` (#1515): for each open autopilot pull request of
+    REPO that carries `needs-human`, setup_rerun on its board, and
+    setup_rerun_apply for `rerun` or `continue`. A board edited by hand
+    re-runs nothing (#802). Returns the pull requests it could not
+    handle."""
+    owner, _, name = repo.partition("/")
+    failed = []
+    for node in open_pr_nodes(owner, name):
+        if not isinstance(node, dict) or not autopilots_own(node):
+            continue
+        labels = [l.get("name") for l in (node.get("labels") or {}).get("nodes") or [] if isinstance(l, dict)]
+        if "needs-human" not in labels:
+            continue
+        n, head = node.get("number"), str(node.get("headRefOid") or "")
+        try:
+            st, intact = board_state(repo, n, "pr")
+        except RuntimeError as err:
+            print(f"::warning::#{n}: {str(err)[:200]}")
+            failed.append(n)
+            continue
+        if not intact:
+            print(f"#{n}: its board was edited by hand: nothing re-run.")
+            continue
+        if not st.get("setup_stop"):
+            continue
+        commits = (node.get("commits") or {}).get("nodes") or []
+        short = rollup_rest(gh, repo, n, ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup"), head)
+        if short:
+            print(f"#{n}: more checks than were read: {short}.")
+        what, why = setup_rerun(node, st, labels, latest_ref)
+        print(f"#{n}: {what or 'nothing'}: {why}")
+        if not what:
+            continue
+        try:
+            setup_rerun_apply(repo, node, st, what, latest_ref)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{n}: {str(err)[:200]}; the next sweep tries again.")
+            failed.append(n)
     return list(dict.fromkeys(failed))
 
 
@@ -14378,6 +14544,18 @@ Clamp the value in Sum::add.
           (elsewhere_wait_of(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)", "h1"), elsewhere_wait_of("the review is blocking", "h1"),
            fixable_refusal(f"{ELSEWHERE_WAIT}C4 https://github.com/o/x/issues/5 (G6)")),
           ({"head": "h1", "ids": ["C4"], "urls": ["https://github.com/o/x/issues/5"]}, None, ""))
+    node1515 = {"headRefOid": "h1", "author": {"login": BOT_LOGINS[1]}, "labels": {"nodes": [{"name": "autopilot"}]},
+                "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {}, "nodes": [
+                    {"__typename": "CheckRun", "name": "t", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
+    stop1515 = {"setup_stop": "Setting up the way failed (x, exit 1)", "setup_stop_head": "h1", "setup_stop_ref": "A"}
+    check("#1515 setup_stop_cause: the way's set-up alone, not the repository's own",
+          [setup_stop_cause({"reasons": [r]}) != "" for r in ("Setting up the way failed (npm ci, exit 1): x",
+                                                              "Setting up took longer than the way's 15 minutes (x).",
+                                                              "The repository's own test setup failed around the test")], [True, True, False])
+    check("#1515 setup_rerun: once per head and release, never without a record or under the same engine",
+          [setup_rerun(node1515, b, ["needs-human"], r)[0] for b, r in
+           ((stop1515, "B"), (dict(stop1515, setup_rerun_head="h1", setup_rerun_ref="B"), "B"), ({}, "B"), (stop1515, "A"))],
+          ["rerun", "", "", ""])
     check("#1274 decision_rerun: green, a check expected, once per head",
           [decision_rerun(green, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1"})], ["rerun", ""])
     green1623 = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {
@@ -20137,10 +20315,23 @@ def main(argv):
         except (RuntimeError, ValueError, KeyError) as err:
             print(f"the run's jobs could not be read ({str(err)[:200]})", file=sys.stderr)
             return 2
-        stop = checks_stop([(j, *job_log(repo, j["id"])) for j in failed])
+        logs = [(j, *job_log(repo, j["id"])) for j in failed]
+        stop = checks_stop(logs)
         if not stop:
             print("the failed checks leave something in the change to fix", file=sys.stderr)
             return 1
+        # #1515: a stop the way's set-up caused records its cause, the head
+        # and the engine's commit, which the sweep's setup-rerun compares
+        # with the latest release; any other stop clears them. Best effort:
+        # the stop is posted whatever the board says.
+        cause = setup_stop_cause(test_first_unrunnable("\n".join(text for job, text, error in logs
+                                                                  if str(job.get("name") or "").startswith(TEST_FIRST_JOB))))
+        try:
+            head = pr_json(repo, pr, "headRefOid")["headRefOid"] if cause else None
+            with contextlib.redirect_stdout(sys.stderr):
+                set_board(repo, pr, "pr", setup_stop=cause or None, setup_stop_head=head, setup_stop_ref=(engine_commit() or None) if cause else None)
+        except (RuntimeError, ValueError, KeyError, TypeError) as err:
+            print(f"::warning::#{pr}: the stop on the way's set-up could not be recorded on its board ({str(err)[:200]})", file=sys.stderr)
         print(stop)
         return 0
     if argv[:1] == ["superseded"]:
@@ -20655,6 +20846,18 @@ def main(argv):
         # release's commit (scripts/engine-ref.py latest; empty, only C1).
         try:
             failed = sweep_decision_rerun(repo, os.environ.get("LATEST_REF", "").strip())
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
+    if argv[:2] == ["sweep", "setup-rerun"]:
+        # #1515: the open autopilot pull requests of GITHUB_REPOSITORY a
+        # failure of the way's set-up stopped, whose failed checks run
+        # again once LATEST_REF (the latest release's commit) is newer than
+        # the engine that stopped them (sweep_setup_rerun). Exit 1 when one
+        # could not be handled.
+        try:
+            failed = sweep_setup_rerun(repo, os.environ.get("LATEST_REF", "").strip())
         except (RuntimeError, ValueError) as err:
             print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1

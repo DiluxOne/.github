@@ -1562,7 +1562,10 @@ jobs:
             # spent its automatic reviews, logs none of which could be
             # read): no round, no agent; the pull request goes to a person,
             # with what the log says, or gh's error, quoted. A read of the
-            # run's jobs that fails (exit 2) goes on as before.
+            # run's jobs that fails (exit 2) goes on as before. A stop the
+            # way's set-up caused (#1515) records its cause, the head and
+            # the engine's commit on the board, so the hourly sweep re-runs
+            # its failed checks once a newer release is out.
             if [ "${QUEUE:-}" != true ]; then
               rc=0; python3 .dx-central/scripts/autopilot.py checks-stop > "$RUNNER_TEMP/checks-stop.md" || rc=$?
               # Its stop comment, marked, or no stop.
