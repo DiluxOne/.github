@@ -132,3 +132,66 @@ def test_c2_the_pure_reader_gathers_every_required_context():
     sync = load()
     assert sync.required_from_rules([checks_rule("a", "b"), QUEUE_RULE, checks_rule("c")]) == {"a", "b", "c"}
     assert sync.required_from_rules([]) == set()
+
+
+def whole_drift(monkeypatch, rules, conf, rules_fail=False):
+    """drift() of a public repository repos.yml lists, as the daily check
+    runs it, with its own rulesets readable and the organisation's HTTP
+    403 (the token it has today)."""
+    sync = load()
+    calls = []
+    base = fake_gh(rules, calls, rules_fail)
+
+    def gh(*args, check=True, input_text=None):
+        joined = " ".join(args)
+        if args[:2] == ("label", "list"):
+            calls.append(joined)
+            return Out("[]")
+        if joined == "api repos/o/r":
+            calls.append(joined)
+            return Out("{}")
+        if joined.startswith("api --paginate --slurp repos/o/r/rulesets"):
+            calls.append(joined)
+            return Out("[[]]")
+        return base(*args, check=check, input_text=input_text)
+    monkeypatch.setattr(sync, "ORG", "o")
+    monkeypatch.setattr(sync, "ORG_RULESETS", None)
+    monkeypatch.setattr(sync, "gh", gh)
+    monkeypatch.setattr(sync, "listed", lambda name: conf["repos"].get(name))
+    repo = {"name": "r", "visibility": "PUBLIC", "defaultBranchRef": {"name": "main"}}
+    return sync.drift(repo, conf, [], "", current=7), calls
+
+
+def test_c3_with_the_organisations_rulesets_403_it_still_tells_the_queue_and_the_checks(monkeypatch):
+    conf = {"repos": {"r": {"pre-pr": False, "required-checks": ["a", "b"]}}}
+    found, calls = whole_drift(monkeypatch, [checks_rule("a")], conf)
+    # The organisation's rulesets were tried, and failed, as today.
+    assert any("orgs/o/rulesets" in c for c in calls), calls
+    assert any("its rulesets could not be checked" in l for l in found), found
+    # Still: no queue, and `b` not required, `a` required.
+    assert any("has no merge queue" in l and "merge-queue --repo r" in l for l in found), found
+    lacking = [l for l in found if "does not require" in l and "required-checks" in l]
+    assert len(lacking) == 1 and "`b`" in lacking[0] and "`a`" not in lacking[0], found
+
+
+def test_c3_in_step_with_the_organisations_rulesets_403_says_nothing_missing(monkeypatch):
+    conf = {"repos": {"r": {"pre-pr": False, "required-checks": ["a", "b"]}}}
+    found, _ = whole_drift(monkeypatch, [QUEUE_RULE, checks_rule("a", "b")], conf)
+    assert not any("has no merge queue" in l for l in found), found
+    assert not any("required-checks" in l and "does not require" in l for l in found), found
+
+
+def test_c3_the_branch_rules_read_never_touches_the_organisations_rulesets(monkeypatch):
+    conf = {"repos": {"r": {"required-checks": ["a"]}}}
+    _, found, calls = run(monkeypatch, [QUEUE_RULE, checks_rule("a")], conf)
+    assert found == []
+    assert not any("orgs/o/rulesets" in c for c in calls), calls
+
+
+def test_c3_a_branch_whose_rules_cannot_be_read_is_said_never_taken_for_missing(monkeypatch):
+    conf = {"repos": {"r": {"required-checks": ["a"]}}}
+    _, found, _ = run(monkeypatch, [], conf, rules_fail=True)
+    assert len(found) == 1, found
+    assert "could not be read" in found[0]
+    assert "merge queue" in found[0] and "required checks" in found[0]
+    assert "has no merge queue" not in found[0] and "does not require" not in found[0]
