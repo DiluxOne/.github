@@ -12210,6 +12210,11 @@ A class on html.
            "`/claim`" in more_reply("spent", "u", "8", 15) and "closes the pull request" in more_reply("spent", "u", "8", 15),
            more_plan(True, {}, True, 5, False, False)["reply"], more_plan(True, {}, False, 5, True, False)["reply"]),
           ({"go": True, "reply": "extended", "cap": 15}, "spent", True, "below", "hand"))
+    check("#1642 C1 C2: a ready pull request whose rounds are spent gets one round as an extension, none past the last; a draft is still below",
+          (more_plan(True, {}, True, 5, False, False, True, True), more_plan(True, {"extensions": [ext856] * 2}, True, 5, False, False, True, True)["reply"],
+           more_plan(True, {}, True, 5, False, False, False, True)["reply"], more_plan(True, {}, True, 5, False, False, True, False)["reply"],
+           "one more round" in more_reply("round", "u", "8", 10, n=1)),
+          ({"go": True, "reply": "round", "cap": 10}, "spent", "below", "resumed", True))
     check("#856 C5: the cap's comment names /autopilot more while an extension is left, never after",
           ("`/autopilot more <hint>`" in cap_comment("the cap is 5"), "/autopilot more" in cap_comment("the cap is 15", 5, False),
            cap_comment("the cap is 5").startswith(CAP)), (True, False, True))
@@ -12703,6 +12708,10 @@ A class on html.
           ("spent its 5 rounds and its checks still fail" in rounds_spent(5, True), "review" in rounds_spent(5, True),
            "spent its 5 rounds and the review still blocks" in rounds_spent(5), rounds_spent(5).endswith(AI_LINE), rounds_spent(5, True).endswith(AI_LINE)),
           (True, False, True, True, True))
+    check("#1642 C4: the rounds stop names /autopilot more while an extension is left, never after",
+          ("`/autopilot more <hint>`" in rounds_spent(5), "`/autopilot more <hint>`" in rounds_spent(5, True),
+           "/autopilot more" in rounds_spent(5, more=False), "/autopilot more" in rounds_spent(5, True, False)),
+          (True, True, False, False))
     # #561 C9: a person's open pull request that closes the issue holds it:
     # the autopilot does not start, and the board names them.
     held9 = ns(prs=[theirs561], spec=True)
