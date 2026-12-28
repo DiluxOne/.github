@@ -31,20 +31,28 @@ RUNS = {"in_progress": ["11", "12"], "queued": ["13"]}
 JOBS = {"11": ["Autopilot (continue) · may it run · #7", "Autopilot (continue) · the agent"],
         "12": ["Autopilot (start) · may it run · #8"],
         "13": ["review / Claude review"]}
+OLD = "2026-01-01T00:00:00Z"  # a run created long ago: its list of jobs is whole
+
+
+def now_iso():
+    import datetime
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class GitHub:
     """gh stood in: the runs queued or in progress and each run's jobs, with
     every call kept."""
 
-    def __init__(self, runs=None, jobs=None):
+    def __init__(self, runs=None, jobs=None, created=None):
         self.runs, self.jobs, self.calls = dict(runs or RUNS), dict(jobs or JOBS), []
+        self.created = dict(created or {})
 
     def __call__(self, *args, input_text=None):
         self.calls.append(args)
         if args[:2] == ("run", "list"):
             status = args[args.index("--status") + 1]
-            return "".join(f"{r}\n" for r in self.runs.get(status, []))
+            assert "databaseId,createdAt" in args, args
+            return "".join(f"{r} {self.created.get(r, OLD)}\n" for r in self.runs.get(status, []))
         m = re.match(rf"repos/{REPO}/actions/runs/(\d+)/jobs", args[1])
         assert m, args
         return "".join(f"{n}\n" for n in self.jobs.get(m.group(1), []))
@@ -87,16 +95,48 @@ def test_c1_the_state_is_read_again_just_before_a_start(tmp_path, monkeypatch):
     gh.jobs["14"] = ["Autopilot (fix) · may it run · #9"]
     assert busy(gh, 9, monkeypatch, cache, fresh=True) == ["14"]
     assert len(gh.lists()) == 4, gh.calls
-    # 11 and 12 have their prep job, kept; 13 has none, so the fresh read
-    # reads its jobs again (its called jobs may not have been listed yet).
-    assert [len(gh.jobs_of(r)) for r in ("11", "12", "13", "14")] == [1, 1, 2, 1]
+    # 11 and 12 have their prep job, 13 (a review, not the autopilot's) was
+    # read when it was old: all are kept, each run's jobs read once.
+    assert [len(gh.jobs_of(r)) for r in ("11", "12", "13", "14")] == [1, 1, 1, 1]
+
+
+def test_c1_a_run_not_the_autopilots_is_read_once_even_with_fresh_reads(tmp_path, monkeypatch):
+    # The review of #1811: a run that can never have a prep job (CI, a
+    # review) is not read again by every fresh read of the pass.
+    gh, cache = GitHub(), tmp_path / "runs.json"
+    assert busy(gh, 9, monkeypatch, cache) == []
+    for _ in range(3):
+        assert busy(gh, 9, monkeypatch, cache, fresh=True) == []
+    assert len(gh.jobs_of("13")) == 1, gh.calls
+
+
+def test_c1_a_young_run_read_again_settles_once_old(tmp_path, monkeypatch):
+    # A young run without a prep job is read again before a start; once it
+    # is read old, its list is whole and kept.
+    gh = GitHub(runs={"in_progress": ["31"]}, jobs={"31": ["ci / unit"]}, created={"31": now_iso()})
+    cache = tmp_path / "runs.json"
+    assert busy(gh, 9, monkeypatch, cache, fresh=True) == []
+    assert busy(gh, 9, monkeypatch, cache, fresh=True) == []
+    assert len(gh.jobs_of("31")) == 2, gh.calls
+    gh.created["31"] = OLD
+    assert busy(gh, 9, monkeypatch, cache, fresh=True) == []
+    assert busy(gh, 9, monkeypatch, cache, fresh=True) == []
+    assert len(gh.jobs_of("31")) == 3, gh.calls
+
+
+def test_c1_prep_job_is_autopilots_own():
+    # The review of #1811: claim.py's PREP_JOB and autopilot.py's
+    # AUTOPILOT_PREP must name the same jobs.
+    claim = load("claim_1630", "scripts/claim.py")
+    ap = load("autopilot_1630_prep", "scripts/autopilot.py")
+    assert claim.PREP_JOB.pattern == ap.AUTOPILOT_PREP.pattern
 
 
 def test_c1_a_run_listed_before_its_prep_job_is_read_again_before_a_start(tmp_path, monkeypatch):
     # autopilot.yml is a reusable workflow: GitHub may list the caller's
     # job before the called prep job. The partial list is kept for the
     # pass, but the fresh read just before a start reads it again.
-    gh = GitHub(runs={"in_progress": ["21"]}, jobs={"21": ["autopilot-start"]})
+    gh = GitHub(runs={"in_progress": ["21"]}, jobs={"21": ["autopilot-start"]}, created={"21": now_iso()})
     cache = tmp_path / "runs.json"
     assert busy(gh, 9, monkeypatch, cache) == []
     gh.jobs["21"] = ["autopilot-start", "autopilot-start / Autopilot (start) · may it run · #9"]

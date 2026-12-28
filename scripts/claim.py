@@ -629,34 +629,68 @@ def autopilot_runs(repo, number, cache_path=""):
     kept per repository, so a pass reads a run's jobs once. DX_RUNS_FRESH=1
     reads the state again (just before a run is started or touched); the
     job names of a run already seen still come from the file, as the prep
-    job's name never changes. That holds only for a list that already has
-    a prep job: autopilot.yml is a reusable workflow, and GitHub may list a
-    run's caller jobs before the called ones, so with DX_RUNS_FRESH=1 a run
-    whose kept names have no prep job is read again. An empty list of jobs
-    is not kept (GitHub may not list a queued run's jobs yet). A read that
-    fails raises as before, and nothing of it is kept."""
+    job's name never changes. A list read while its run was young
+    (RUN_SETTLES seconds from its createdAt, or of a run whose createdAt is
+    unknown) and without a prep job may be partial: autopilot.yml is a
+    reusable workflow, and GitHub may list a run's caller jobs before the
+    called ones. With DX_RUNS_FRESH=1 such a run is read again, and only
+    such a run: a list read later than that, or that holds a prep job, is
+    settled and kept, so a run that is not the autopilot's (CI, review) is
+    not read again on every fresh read. An empty list of jobs is not kept
+    (GitHub may not list a queued run's jobs yet). A read that fails raises
+    as before, and nothing of it is kept."""
     path = cache_path or ""
     cache = _runs_cache_read(path) if path else {}
     entry = cache.get(repo) if isinstance(cache.get(repo), dict) else {}
     jobs_seen = entry.get("jobs") if isinstance(entry.get("jobs"), dict) else {}
+    settled = entry.get("settled") if isinstance(entry.get("settled"), dict) else {}
+    created = entry.get("created") if isinstance(entry.get("created"), dict) else {}
     ids = entry.get("runs")
     fresh = os.environ.get("DX_RUNS_FRESH") == "1"
     if not path or not isinstance(ids, list) or fresh:
-        ids = [rid for status in ("in_progress", "queued")
-               for rid in gh("run", "list", "--repo", repo, "--status", status, "--limit", "50", "--json", "databaseId", "--jq", ".[].databaseId", check=False).split()]
+        ids = []
+        for status in ("in_progress", "queued"):
+            out = gh("run", "list", "--repo", repo, "--status", status, "--limit", "50", "--json", "databaseId,createdAt",
+                     "--jq", '.[] | "\\(.databaseId) \\(.createdAt)"', check=False)
+            for line in out.splitlines():
+                parts = line.split()
+                if parts:
+                    ids.append(parts[0])
+                    if len(parts) > 1:
+                        created[parts[0]] = parts[1]
     runs = []
     for rid in ids:
         names = jobs_seen.get(rid)
-        if not isinstance(names, list) or not names or (fresh and not any(PREP_JOB.search(n) for n in names)):
+        if not isinstance(names, list) or not names or (fresh and not settled.get(rid)):
             names = gh("api", f"repos/{repo}/actions/runs/{rid}/jobs?filter=latest&per_page=100", "--paginate", "--jq", ".jobs[].name", check=False).splitlines()
             if names:
                 jobs_seen[rid] = names
+                settled[rid] = any(PREP_JOB.search(n) for n in names) or _run_settled(created.get(rid))
         if re.search(r"Autopilot \((start|continue|fix)\) · may it run · #" + str(number) + r"$", "\n".join(names), re.M):
             runs.append(rid)
     if path:
-        cache[repo] = {"runs": ids, "jobs": jobs_seen}
+        cache[repo] = {"runs": ids, "jobs": jobs_seen, "settled": settled, "created": created}
         _runs_cache_write(path, cache)
     return runs
+
+
+# #1630 C1: the age after which a run's list of jobs is whole. autopilot.yml's
+# prep job is its first, listed seconds after the run is created.
+RUN_SETTLES = 300
+
+
+def _run_settled(created_at, now=None):
+    """#1630 C1: whether a list of jobs read now is whole: its run was
+    created RUN_SETTLES seconds ago or more. An unknown or unreadable
+    createdAt is a young run (read again before a start, rule 13)."""
+    try:
+        at = datetime.datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        return False
+    now = now if now is not None else datetime.datetime.now(datetime.timezone.utc)
+    return (now - at).total_seconds() >= RUN_SETTLES
 
 
 def _runs_cache_read(path):
