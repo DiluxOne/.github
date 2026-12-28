@@ -697,9 +697,9 @@ jobs:
             head_at=""; board_at=""; issue_board_at=""
             if [ "$(jq -r .isDraft <<<"$pr")" = true ]; then
               head_at=$(gh api "repos/$repo/commits/$(jq -r .headRefOid <<<"$pr")" --jq .commit.committer.date 2>/dev/null) || head_at=""
-              board_at=$(gh api "repos/$repo/issues/$n/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .updated_at' 2>/dev/null | tail -n 1) || board_at=""
+              board_at=$(gh api "repos/$repo/issues/$n/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .updated_at' 2>/dev/null | tail -n 1) || board_at=""
               if [ -n "$issue" ]; then
-                issue_board_at=$(gh api "repos/$repo/issues/$issue/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .updated_at' 2>/dev/null | tail -n 1) || issue_board_at=""
+                issue_board_at=$(gh api "repos/$repo/issues/$issue/comments?per_page=100" --paginate --jq '.[] | select(.user.type == "Bot" and (.body | startswith("<!-- dx-board -->"))) | .updated_at' 2>/dev/null | tail -n 1) || issue_board_at=""
               fi
             fi
             # #1323 C1: the pull request's board, for a `workflows` entry

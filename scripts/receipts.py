@@ -1240,7 +1240,7 @@ def bot_comments(repo, number):
         if os.path.exists(os.path.join(base, "board.md")):
             out.append((os.path.join(base, "board.md"), open(os.path.join(base, "board.md"), encoding="utf-8").read()))
         return out
-    out = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments",
+    out = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
                           "--jq", '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '"))) | {id, body}'],
                          capture_output=True, text=True)
     if out.returncode != 0:

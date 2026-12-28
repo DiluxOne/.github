@@ -214,3 +214,38 @@ def test_c2_refresh_board_skips_the_same_text(monkeypatch, tmp_path):
 def test_c2_refresh_board_writes_a_new_text(monkeypatch, tmp_path):
     assert refresh(monkeypatch, tmp_path, [(4, "BOARD before")]) == [("api", "-X", "PATCH", f"repos/{REPO}/issues/comments/4", "-f", "body=BOARD")]
     assert refresh(monkeypatch, tmp_path, [])[0][:2] == ("issue", "comment")
+
+
+# --- C3: comments 100 at a time ----------------------------------------------
+
+def test_c3_bot_comments_asks_for_100_at_a_time(monkeypatch):
+    import subprocess
+    receipts = load("receipts_1630_c3", "scripts/receipts.py")
+    asked = []
+
+    def run(cmd, **kw):
+        asked.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    monkeypatch.delenv("RECEIPTS_FIXTURE", raising=False)
+    monkeypatch.setattr(receipts.subprocess, "run", run)
+    receipts.bot_comments(REPO, 7)
+    assert [a for c in asked for a in c if "/comments" in a] == [f"repos/{REPO}/issues/7/comments?per_page=100"]
+
+
+def test_c3_refresh_board_asks_for_100_at_a_time(monkeypatch, tmp_path):
+    import subprocess
+    ap = load("autopilot_1630_c3", "scripts/autopilot.py")
+    asked = []
+    monkeypatch.setattr(ap.subprocess, "run", lambda cmd, **kw: subprocess.CompletedProcess(cmd, 0, stdout="B", stderr=""))
+    monkeypatch.setattr(ap, "gh", lambda *a, **k: asked.append(a) or "")
+    monkeypatch.setenv("RUNNER_TEMP", str(tmp_path))
+    ap._refresh_board(REPO, 7)
+    assert [c[1] for c in asked if c[0] == "api" and "/comments" in c[1]] == [f"repos/{REPO}/issues/7/comments?per_page=100"]
+
+
+@pytest.mark.parametrize("name", ["autopilot-sweep.yml", "issue-accepted.yml"])
+def test_c3_the_workflows_board_reads_ask_for_100_at_a_time(name):
+    reads = [l for l in workflow(name).splitlines() if "/comments" in l and "dx-board" in l and "gh api" in l]
+    assert reads, name
+    for line in reads:
+        assert re.search(r'/comments\?per_page=100"', line), line

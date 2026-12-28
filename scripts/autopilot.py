@@ -14843,7 +14843,7 @@ def _refresh_board(repo, number):
                            capture_output=True, text=True, check=True).stdout.strip()
     # #1630 C2: the board's id and body read together; the same text is not
     # written again.
-    found = [json.loads(line) for line in gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq",
+    found = [json.loads(line) for line in gh("api", f"repos/{repo}/issues/{number}/comments?per_page=100", "--paginate", "--jq",
              '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '")) and (.body | startswith("<!-- dx-board -->"))) | {id, body}').splitlines()
              if line.strip()]
     if found:
