@@ -172,3 +172,35 @@ def test_c1_a_round_that_cannot_be_asked_is_put_back(tmp_path, monkeypatch):
     assert "needs-human" in w.labels[8] and w.continued() == []
     st = w.board(8)
     assert st.get("stop_kind") == "silent" and not st.get("conflict_rounds"), st
+
+
+# C2 -------------------------------------------------------------------------
+
+def test_c2_the_agent_s_stop_in_conflict_gets_one_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("agent"), 7)})
+    assert w.sweep() == 0
+    assert "needs-human" not in w.labels[8] and w.continued() == [7]
+    assert w.board(8).get("conflict_rounds") == 1
+
+
+def test_c2_an_older_board_with_no_kind_is_read_from_the_agent_s_stop_comment(tmp_path, monkeypatch):
+    ap = load()
+    stop = {"body": ap.STOP + "\n**The autopilot stopped here.** It needs a decision.", "createdAt": "2026-12-01T10:00:00Z",
+            "author": {"login": "app/dilux-bot"}}
+    w = World(tmp_path, monkeypatch, {8: (stopped("other"), 7)}, comments=[stop])
+    assert w.sweep() == 0
+    assert "needs-human" not in w.labels[8] and w.continued() == [7]
+
+
+def test_c2_a_stop_of_another_kind_gets_none(tmp_path, monkeypatch):
+    for kind in ("test", "rounds", "other"):
+        (tmp_path / kind).mkdir()
+        w = World(tmp_path / kind, monkeypatch, {8: (stopped(kind), 7)})
+        assert w.sweep() == 0
+        assert "needs-human" in w.labels[8] and w.continued() == [], kind
+    # The engine's own (#1546) have their pass, not this one.
+    ap = load()
+    pr = {"labels": ["autopilot", "needs-human"], "own": True, "merge": "DIRTY", "by_bot": True, "body": BODY.format(issue=7)}
+    issue = {"accepted": True, "labels": ["accepted"], "busy": False}
+    for kind in ap.ENGINE_STOPS:
+        assert ap.conflict_stop_left(pr, stopped(kind), True, LATEST, issue, 5), kind
