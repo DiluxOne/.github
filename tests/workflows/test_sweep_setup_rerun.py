@@ -269,3 +269,56 @@ def test_the_sweep_reruns_nothing_until_a_newer_release(tmp_path, monkeypatch):
     assert w.ap.main(["sweep", "setup-rerun"]) == 0
     assert w.reran() == ["repos/o/r/actions/runs/55/rerun-failed-jobs"]
     assert w.board().get("setup_rerun_ref") == ENGINE_C
+
+
+# C4 -------------------------------------------------------------------------
+
+def checks_stop_with(w, monkeypatch, log, name="test-first / Test first"):
+    monkeypatch.setenv("PR", "8")
+    job = {"id": 900, "name": name, "html_url": "https://x/900"}
+    monkeypatch.setattr(w.ap, "failed_checks_of", lambda repo, n: [job])
+    monkeypatch.setattr(w.ap, "job_log", lambda repo, j: (log, ""))
+    monkeypatch.setattr(w.ap, "engine_commit", lambda: ENGINE_A)
+    return w.ap.main(["checks-stop"])
+
+
+def test_a_stop_on_the_changes_own_failure_is_never_rerun(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr())
+    # The change's own failing test: no stop at all (a fix round), nothing recorded.
+    assert checks_stop_with(w, monkeypatch, "FAILED tests/test_x.py::test_y - AssertionError: 1 != 2\n") == 1
+    assert not w.board().get("setup_stop")
+    # A release ships: the sweep re-runs nothing.
+    monkeypatch.setenv("LATEST_REF", ENGINE_C)
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not w.reran() and not any("autopilot:continue" in c for c in w.calls), w.calls
+
+
+def test_a_stop_on_the_repositorys_own_test_setup_is_never_rerun(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr())
+    log = OWN_SETUP + "\nLast error lines of `tests/test_x.py` at the head:\n```\nteardown failed\n```\n"
+    # A stop, but not the engine's: nothing recorded.
+    assert checks_stop_with(w, monkeypatch, log) == 0
+    assert not w.board().get("setup_stop")
+    monkeypatch.setenv("LATEST_REF", ENGINE_C)
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert not w.reran(), w.calls
+
+
+def test_another_stop_at_the_head_clears_an_older_setup_record(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(), board=stopped())
+    log = OWN_SETUP + "\nLast error lines of `tests/test_x.py` at the head:\n```\nteardown failed\n```\n"
+    assert checks_stop_with(w, monkeypatch, log) == 0
+    st = w.board()
+    assert not st.get("setup_stop") and not st.get("setup_stop_head") and not st.get("setup_stop_ref")
+    assert ap_rerun(w) == ""
+
+
+def ap_rerun(w):
+    st = w.board()
+    return w.ap.setup_rerun(pr(), st, LABELS, ENGINE_C)[0]
+
+
+def test_a_board_edited_by_hand_or_a_persons_pull_request_reruns_nothing():
+    ap = autopilot()
+    assert ap.setup_rerun(pr(), {}, LABELS, ENGINE_C)[0] == ""
+    assert ap.setup_rerun(pr(author="someone"), stopped(), LABELS, ENGINE_C)[0] == ""
