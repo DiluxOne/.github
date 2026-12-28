@@ -31,7 +31,15 @@ def load(name, file):
 
 
 def jobs():
+    assert (ROOT / "scripts" / "run-jobs.py").is_file(), "there is no scripts/run-jobs.py"
     return load("run_jobs_1809", "run-jobs.py")
+
+
+def need(mod, name):
+    """MOD's NAME, asserted there: a function this change adds fails the
+    test on an assertion where it is missing, not on an AttributeError."""
+    assert hasattr(mod, name), f"{mod.__name__} has no `{name}`"
+    return getattr(mod, name)
 
 
 def nothing(repo, path, ref):
@@ -39,7 +47,7 @@ def nothing(repo, path, ref):
 
 
 def count(text, read=nothing):
-    return jobs().count(text, read)
+    return need(jobs(), "count")(text, read)
 
 
 def test_c5_a_job_with_no_matrix_counts_one_and_needs_is_ignored():
@@ -132,7 +140,7 @@ SMALL = "on: pull_request\njobs:\n  a: {runs-on: x}\n"
 def test_c5_the_lines_name_the_workflow_the_number_and_the_limit():
     sync = load("sync_repos_c5", "sync-repos.py")
     files = {".github/workflows/big.yml": BIG, ".github/workflows/runtime.yml": RUNTIME, ".github/workflows/small.yml": SMALL}
-    lines = sync.job_lines(files, nothing, 100)
+    lines = need(sync, "job_lines")(files, nothing, 100)
     assert len(lines) == 2, lines
     big = next(l for l in lines if "big.yml" in l)
     assert "`.github/workflows/big.yml`" in big and "121" in big and "100" in big and "max-jobs-per-run" in big
@@ -183,9 +191,9 @@ def test_c5_drift_reports_a_workflow_over_the_organisations_limit(monkeypatch):
 def test_c5_the_organisations_limit_is_org_yml_100():
     import yaml
     data = yaml.safe_load((ROOT / "org.yml").read_text(encoding="utf-8"))
-    assert data["max-jobs-per-run"] == 100
+    assert data.get("max-jobs-per-run") == 100
     sync = load("sync_repos_c5l", "sync-repos.py")
-    assert sync.job_limit("anything", {"repos": {"anything": {}}}, data) == 100
+    assert need(sync, "job_limit")("anything", {"repos": {"anything": {}}}, data) == 100
 
 
 # C7: a repository's exception in repos.yml wins over org.yml's limit.
@@ -204,14 +212,15 @@ def test_c7_drift_holds_a_repository_to_its_own_limit(monkeypatch):
 
 def test_c7_the_exception_wins_over_org_yml():
     sync = load("sync_repos_c7", "sync-repos.py")
-    assert sync.job_limit("r", {"repos": {"r": {"max-jobs-per-run": 150}}}, {"max-jobs-per-run": 100}) == 150
-    assert sync.job_limit("r", {"repos": {"r": {}}}, {"max-jobs-per-run": 100}) == 100
+    job_limit = need(sync, "job_limit")
+    assert job_limit("r", {"repos": {"r": {"max-jobs-per-run": 150}}}, {"max-jobs-per-run": 100}) == 150
+    assert job_limit("r", {"repos": {"r": {}}}, {"max-jobs-per-run": 100}) == 100
 
 
 def test_c7_dilux_agentic_workflow_says_150():
     import yaml
     conf = yaml.safe_load((ROOT / "repos.yml").read_text(encoding="utf-8"))
-    assert conf["repos"]["dilux-agentic-workflow"]["max-jobs-per-run"] == 150
+    assert conf["repos"]["dilux-agentic-workflow"].get("max-jobs-per-run") == 150
 
 
 def test_c7_repos_config_takes_a_positive_whole_number_and_refuses_the_rest():

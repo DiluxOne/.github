@@ -26,6 +26,13 @@ def load():
     return mod
 
 
+def need(mod, name):
+    """MOD's NAME, asserted there: a function this change adds fails the
+    test on an assertion where it is missing, not on an AttributeError."""
+    assert hasattr(mod, name), f"{mod.__name__} has no `{name}`"
+    return getattr(mod, name)
+
+
 class Out:
     def __init__(self, stdout="", returncode=0, stderr=""):
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
@@ -66,7 +73,7 @@ def run(monkeypatch, rules, conf, visibility="PUBLIC", rules_fail=False, listed=
     monkeypatch.setattr(sync, "gh", fake_gh(rules, calls, rules_fail))
     monkeypatch.setattr(sync, "listed", lambda name: (conf.get("repos") or {}).get(name, {}) if listed else None)
     repo = {"name": "r", "visibility": visibility, "defaultBranchRef": {"name": "main"}}
-    return sync, sync.branch_drift(repo, conf, "main"), calls
+    return sync, need(sync, "branch_drift")(repo, conf, "main"), calls
 
 
 def test_c1_a_public_listed_repository_with_no_queue_is_reported_with_the_command(monkeypatch):
@@ -93,9 +100,10 @@ def test_c1_an_exception_off_or_an_unlisted_repository_is_not_reported(monkeypat
 
 def test_c1_the_pure_reader_finds_the_queue_rule():
     sync = load()
-    assert sync.has_queue([QUEUE_RULE]) is True
-    assert sync.has_queue([checks_rule("a")]) is False
-    assert sync.has_queue([]) is False
+    has_queue = need(sync, "has_queue")
+    assert has_queue([QUEUE_RULE]) is True
+    assert has_queue([checks_rule("a")]) is False
+    assert has_queue([]) is False
 
 
 def test_c1_drift_calls_it():
@@ -130,8 +138,9 @@ def test_c2_a_private_repository_with_no_queue_wanted_is_still_checked_for_its_c
 
 def test_c2_the_pure_reader_gathers_every_required_context():
     sync = load()
-    assert sync.required_from_rules([checks_rule("a", "b"), QUEUE_RULE, checks_rule("c")]) == {"a", "b", "c"}
-    assert sync.required_from_rules([]) == set()
+    required_from_rules = need(sync, "required_from_rules")
+    assert required_from_rules([checks_rule("a", "b"), QUEUE_RULE, checks_rule("c")]) == {"a", "b", "c"}
+    assert required_from_rules([]) == set()
 
 
 def whole_drift(monkeypatch, rules, conf, rules_fail=False):

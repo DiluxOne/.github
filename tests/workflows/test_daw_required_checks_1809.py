@@ -25,7 +25,9 @@ def test_c4_its_required_checks_are_exactly_the_six():
 
 
 def test_c4_none_of_them_is_a_mutations_check():
-    assert not any("mutation" in c.lower() for c in entry()["required-checks"])
+    got = entry().get("required-checks") or []
+    assert got, "no `required-checks`"
+    assert not any("mutation" in c.lower() for c in got)
 
 
 def test_c4_the_sync_reads_them_as_its_required_checks():

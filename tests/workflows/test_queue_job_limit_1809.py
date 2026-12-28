@@ -22,6 +22,13 @@ def load():
     return mod
 
 
+def need(mod, name):
+    """MOD's NAME, asserted there: a function this change adds fails the
+    test on an assertion where it is missing, not on an AttributeError."""
+    assert hasattr(mod, name), f"{mod.__name__} has no `{name}`"
+    return getattr(mod, name)
+
+
 class Out:
     def __init__(self, stdout="", returncode=0, stderr=""):
         self.stdout, self.returncode, self.stderr = stdout, returncode, stderr
@@ -116,5 +123,5 @@ def test_c6_a_queue_already_on_is_never_turned_off_for_this(monkeypatch):
 def test_c6_the_pure_hold_counts_the_whole_file():
     sync = load()
     files = {".github/workflows/a.yml": matrix(150), ".github/workflows/b.yml": RUNTIME, ".github/workflows/c.yml": matrix(150, on="push")}
-    held = sync.queue_job_blockers(files, lambda *a: None, 100)
+    held = need(sync, "queue_job_blockers")(files, lambda *a: None, 100)
     assert [(p, n) for p, n, _ in held] == [(".github/workflows/a.yml", 151), (".github/workflows/b.yml", None)]
