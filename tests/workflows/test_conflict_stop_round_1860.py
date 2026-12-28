@@ -1,0 +1,174 @@
+"""#1860: an autopilot pull request that stopped (`needs-human`, the bot's)
+and then fell in conflict with main gets one round from the hourly sweep
+(`sweep engine-stops`), when its last stop is a run that ended without a
+result (`silent`) or the agent's own (`agent`), once per release and at most
+twice over its life, while runs are left, its issue is accepted and no
+accepted issue of the repository waits for a place to start; the oldest
+first, one per repository and sweep. The deciders are pure
+(conflict_stop_left, conflict_stop_pick); the sweep runs with gh stood in
+and the boards on disk (RECEIPTS_FIXTURE). The numbers are invented."""
+import importlib.util
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+HEAD = "a" * 40
+OLD, LATEST = "b" * 40, "c" * 40
+BOT = "dilux-bot[bot]"
+BODY = "Closes #{issue}\n\n<!-- dx-checklist -->\n- [x] **C1** one\n- [ ] **C2** two\n<!-- /dx-checklist -->\n"
+
+
+def load():
+    spec = importlib.util.spec_from_file_location("autopilot_1860", ROOT / "scripts" / "autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def runs(n):
+    return [{"n": i, "free": False} for i in range(1, n + 1)]
+
+
+def stopped(kind="silent", **more):
+    return dict({"stop_kind": kind, "stop_ref": OLD, "stop_head": HEAD, "runs": runs(2)}, **more)
+
+
+class World:
+    """o/r with open autopilot pull requests in conflict with main, each
+    stopped by the bot: PRS maps each number to (its board, its issue)."""
+
+    def __init__(self, tmp_path, monkeypatch, prs, merge="DIRTY", by=BOT, accepted=True, issue_labels=("accepted",), cap=5,
+                 waiting=(), busy=(), comments=(), refuse=""):
+        fx = tmp_path / "fx"
+        fx.mkdir()
+        for k, v in (("RECEIPTS_FIXTURE", str(fx)), ("GITHUB_REPOSITORY", "o/r"), ("DX_BOT_APP", "dilux-bot"),
+                     ("DX_BOT_LOGIN", BOT), ("LATEST_REF", LATEST)):
+            monkeypatch.setenv(k, v)
+        for k in ("PR", "NUMBER", "BODY", "REPO_AUTONOMY"):
+            monkeypatch.delenv(k, raising=False)
+        self.ap = ap = load()
+        assert callable(getattr(ap, "conflict_stop_left", None)), "autopilot.py gives a stop in conflict with main no round"
+        assert callable(getattr(ap, "conflict_stop_pick", None)), "autopilot.py picks no stop in conflict with main"
+        self.prs = dict(prs)
+        self.labels = {n: ["autopilot", "needs-human"] for n in self.prs}
+        self.issue_labels = {issue: list(issue_labels) for _, issue in self.prs.values()}
+        for n, (board, issue) in self.prs.items():
+            if board:
+                ap.set_board("o/r", n, "pr", **board)
+        for w in waiting:
+            ap.set_board("o/r", w, capacity_wait="Waits for capacity: the repository runs 2 of 2")
+        self.waiting, self.calls, self.refuse = list(waiting), [], refuse
+        monkeypatch.setattr(ap.autonomy, "policy_in_force", lambda *a, **k: {"autopilot-runs": cap})
+
+        def read_accepted(repo, number, pol, var):
+            return accepted, "said so", {"number": number, "labels": {"nodes": [{"name": x} for x in self.issue_labels.get(number, [])]}}
+        monkeypatch.setattr(ap, "accepted_now", read_accepted)
+        monkeypatch.setattr(ap, "runs_busy", lambda repo, number, run=None, cache="": [1] if number in busy else [])
+        monkeypatch.setattr(ap, "refresh_board", lambda repo, number: None)
+        monkeypatch.setattr(ap, "ask_waits", lambda repo, numbers: None)
+
+        def gh(*args, input_text=None):
+            a = [str(x) for x in args]
+            self.calls.append(a)
+            line = " ".join(a)
+            if self.refuse and self.refuse in line:
+                raise RuntimeError("HTTP 502")
+            if a[:2] == ["api", "graphql"]:
+                return json.dumps([{"data": {"repository": {"pullRequests": {"nodes": [self.node(n) for n in self.prs]}}}}])
+            if a[:2] == ["pr", "view"]:
+                n = int(a[2])
+                return json.dumps({"number": n, "body": BODY.format(issue=self.prs[n][1]), "headRefOid": HEAD, "mergeStateStatus": merge,
+                                   "comments": list(comments), "closingIssuesReferences": [{"number": self.prs[n][1]}]})
+            if a[:1] == ["api"] and a[1].startswith("repos/o/r/issues/") and a[1].endswith("/events"):
+                return json.dumps([[{"event": "labeled", "label": {"name": "needs-human"}, "actor": {"login": by}}]])
+            if a[:3] == ["api", "-X", "DELETE"] and a[3].endswith("/labels/needs-human"):
+                n = int(a[3].split("/")[-3])
+                self.labels[n] = [x for x in self.labels[n] if x != "needs-human"]
+                return ""
+            if a[:2] == ["pr", "edit"] and "--add-label" in a:
+                self.labels[int(a[2])].append(a[-1])
+                return ""
+            if a[:2] == ["issue", "list"]:
+                return json.dumps([{"number": w} for w in self.waiting] + [{"number": 900}])
+            if a[:2] == ["issue", "edit"]:
+                n, name = int(a[2]), a[-1]
+                self.issue_labels[n] = [x for x in self.issue_labels.get(n, []) if x != name] + ([name] if "--add-label" in a else [])
+                return ""
+            if a[:2] == ["label", "create"]:
+                return ""
+            raise AssertionError(f"unexpected gh call: {a}")
+        monkeypatch.setattr(ap, "gh", gh)
+
+    def node(self, n):
+        return {"number": n, "isDraft": True, "headRefOid": HEAD, "headRefName": f"fix/{self.prs[n][1]}-x", "baseRefName": "main",
+                "isCrossRepository": False, "author": {"login": "dilux-bot"}, "labels": {"nodes": [{"name": x} for x in self.labels[n]]},
+                "commits": {"nodes": []}}
+
+    def sweep(self):
+        self.calls.clear()
+        return self.ap.main(["sweep", "engine-stops"])
+
+    def board(self, n):
+        st, intact = self.ap.board_state("o/r", n, "pr")
+        assert intact
+        return st
+
+    def continued(self):
+        """The issues the sweep asked a continue on."""
+        return sorted(i for i, names in self.issue_labels.items() if "autopilot:continue" in names)
+
+
+# C1 -------------------------------------------------------------------------
+
+def test_c1_a_silent_stop_in_conflict_gets_one_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent"), 7)})
+    assert w.sweep() == 0
+    assert "needs-human" not in w.labels[8]
+    assert w.continued() == [7]
+    st = w.board(8)
+    assert (st.get("conflict_rounds"), st.get("conflict_round_ref")) == (1, LATEST), st
+    assert not st.get("stop_kind") and not st.get("stop_ref"), "the stop is over while the round runs"
+
+
+def test_c1_an_older_board_that_says_other_is_read_from_its_silent_comment(tmp_path, monkeypatch):
+    ap = load()
+    silent = {"body": ap.SILENT + "\nThe run ended without a result.", "createdAt": "2026-12-01T10:00:00Z", "author": {"login": "app/dilux-bot"}}
+    w = World(tmp_path, monkeypatch, {8: (stopped("other"), 7)}, comments=[silent])
+    assert w.sweep() == 0
+    assert "needs-human" not in w.labels[8] and w.continued() == [7]
+
+
+def test_c1_the_silent_end_records_its_own_kind():
+    ap = load()
+    assert "silent" in ap.STOP_KINDS
+    silent = {"body": ap.SILENT + "\nThe run ended without a result.", "createdAt": "2026-12-01T10:00:00Z", "author": {"login": "app/dilux-bot"}}
+    assert ap.stop_kind_of([silent], {}, HEAD) == "silent"
+    src = (ROOT / "scripts" / "autopilot.py").read_text(encoding="utf-8")
+    end = src[src.index('        elif v == "silent":\n            # #1345 C2'):]
+    assert 'record_stop(repo, pr, "silent", info["headRefOid"])' in end[:800]
+
+
+def test_c1_pure_a_silent_stop_of_an_older_release_is_left_nothing():
+    ap = load()
+    pr = {"labels": ["autopilot", "needs-human"], "own": True, "merge": "DIRTY", "by_bot": True, "body": BODY.format(issue=7)}
+    issue = {"accepted": True, "labels": ["accepted"], "busy": False}
+    assert ap.conflict_stop_left(pr, stopped("silent"), True, LATEST, issue, 5) == ""
+    assert ap.conflict_stop_left(dict(pr, merge="CLEAN"), stopped("silent"), True, LATEST, issue, 5)
+    assert ap.conflict_stop_left(pr, stopped("silent", stop_ref=LATEST), True, LATEST, issue, 5), "stopped under the latest release"
+    assert ap.conflict_stop_left(pr, stopped("silent"), False, LATEST, issue, 5), "a board edited by hand"
+    assert ap.conflict_stop_left(pr, stopped("silent", rate_limited=True), True, LATEST, issue, 5), "a pass of its own"
+    assert ap.conflict_stop_left(pr, stopped("cap"), True, LATEST, issue, 5), "the runs cap is out of scope"
+
+
+def test_c1_a_clean_pull_request_gets_no_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent"), 7)}, merge="CLEAN")
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels[8] and w.continued() == []
+
+
+def test_c1_a_round_that_cannot_be_asked_is_put_back(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {8: (stopped("silent"), 7)}, refuse="--add-label autopilot:continue")
+    assert w.sweep() == 1
+    assert "needs-human" in w.labels[8] and w.continued() == []
+    st = w.board(8)
+    assert st.get("stop_kind") == "silent" and not st.get("conflict_rounds"), st

@@ -3981,10 +3981,13 @@ def sweep_setup_rerun(repo, latest_ref, pol, var):
 # `stop_swept_head`): a finding of the review or its circles (`g6`), G7's
 # refusal (`g7`), the runs cap (`cap`). The others are never run again: the
 # change's own failing check (`test`), the agent's (`agent`), the rounds cap
-# (`rounds`), anything else (`other`). A merge decision that failed or asked a
-# person with no `needs-human` has its own record (`decision_ref`, #1477).
+# (`rounds`), a run that ended without a result (`silent`, #1860), anything
+# else (`other`). A merge decision that failed or asked a person with no
+# `needs-human` has its own record (`decision_ref`, #1477). An `agent` or
+# `silent` stop in conflict with main gets its own round (#1860,
+# conflict_stop_left).
 ENGINE_STOPS = ("g6", "g7", "cap")
-STOP_KINDS = ENGINE_STOPS + ("test", "agent", "rounds", "other")
+STOP_KINDS = ENGINE_STOPS + ("test", "agent", "rounds", "silent", "other")
 # `stop_refusal` (#1749): the kind of G7's refusal (fixable_refusal) the
 # stop itself was for, at its `stop_head`, or None when it records none.
 STOP_RECORD = ("stop_kind", "stop_ref", "stop_head", "stop_redecide_ref", "stop_confirmed_ref", "stop_refusal")
@@ -4039,7 +4042,8 @@ def g7_refused(board, head):
 def stop_kind_of(comments, board, head):
     """The kind of a stop its board does not record (#1546 C6), from the
     last of dilux-bot's comments that ended a run with a person (stop_cause;
-    anyone else's is never read). One no cause names is `other`. Pure."""
+    anyone else's is never read). A run that ended without a result is
+    `silent` (#1860); one no cause names is `other`. Pure."""
     ends = [(_at(c), i, str(c.get("body") or "")) for i, c in enumerate(comments or []) if isinstance(c, dict) and _login(c) in BOT_LOGINS]
     body = max((e for e in ends if stop_cause(e[2]) not in ("", "silent, retried")), default=("", 0, ""))[2]
     cause = stop_cause(body)
@@ -4049,6 +4053,8 @@ def stop_kind_of(comments, board, head):
         return "g6"
     if cause in ("", "the agent's stop") and g7_refused(board, head):
         return "g7"
+    if cause == "silent, to a person":
+        return "silent"
     return "agent" if cause == "the agent's stop" else "other"
 
 
@@ -4306,7 +4312,8 @@ def sweep_engine_stops(repo, latest_ref, pol, var):
     """`sweep engine-stops` (#1546): each open pull request of the
     autopilot's own in REPO that a rule of the engine stopped under a release
     older than LATEST_REF (engine_stop_step), and each whose board asks for
-    an acceptance its issue has (C3). POL and VAR as accepted_now reads them.
+    an acceptance its issue has (C3); then one round for the oldest stop in
+    conflict with main that conflict_stop_left allows (#1860). POL and VAR as accepted_now reads them.
     Returns the pull requests it could not handle: the next sweep tries them
     again."""
     if not latest_ref:
@@ -4314,14 +4321,15 @@ def sweep_engine_stops(repo, latest_ref, pol, var):
         return []
     owner, _, name = repo.partition("/")
     failed = []
-    for node in open_pr_nodes(owner, name):
+    nodes = open_pr_nodes(owner, name)
+    for node in nodes:
         if isinstance(node, dict) and autopilots_own(node) and node.get("isCrossRepository") is False and CLAIMED not in _labels(node):
             try:
                 _engine_stop(repo, node, latest_ref, pol, var)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
                 print(f"::warning::#{node.get('number')}: its stop could not be decided again ({str(err)[:200]}); the next sweep tries again.")
                 failed.append(node.get("number"))
-    return failed
+    return failed + sweep_conflict_stops(repo, nodes, latest_ref, pol, var)
 
 
 def _engine_stop(repo, node, latest_ref, pol, var):
@@ -4361,6 +4369,171 @@ def _engine_stop(repo, node, latest_ref, pol, var):
         if what == "redecide" and kind == "g6":
             rereview_apply(repo, n, head, info.get("body") or "", st, force=True)
         set_board(repo, n, "pr", **changes)
+
+
+# #1860: the stops in conflict with main that get a round of their own: the
+# agent's and a run that ended without a result. At most CONFLICT_ROUNDS of
+# them over a pull request's life (`conflict_rounds` on its board), one per
+# release (`conflict_round_ref`); stop_over leaves both.
+CONFLICT_STOPS = ("agent", "silent")
+CONFLICT_ROUNDS = 2
+
+
+def conflict_stop_left(pr, board, intact, latest_ref, issue, policy_cap=5):
+    """Why a stopped pull request in conflict with main gets no round of
+    its own (#1860), "" when it gets one. PR: labels, own (the autopilot's,
+    not from a fork, not claimed), merge (mergeStateStatus), by_bot (the
+    bot added `needs-human` last), body, kind (stop_kind_of, read when the
+    board records none or `other`); BOARD, INTACT, its board; ISSUE, the
+    one it closes: accepted, labels, busy (a run in progress). Pure."""
+    board = board if isinstance(board, dict) else {}
+    labels = [str(l) for l in pr.get("labels") or []]
+    head = board.get("stop_head")
+    if not pr.get("own") or CLAIMED in labels:
+        return "it is not the autopilot's own"
+    if "needs-human" not in labels:
+        return "it is not stopped"
+    if str(pr.get("merge") or "").upper() != "DIRTY":
+        return "it is not in conflict with main"
+    if not intact:
+        return "its board was edited by hand"
+    if any(board.get(k) for k in STOP_ELSEWHERE) or any(head and board.get(k) == head for k in STOP_ELSEWHERE_AT):
+        return "its stop has a pass of its own"
+    kind = board.get("stop_kind")
+    kind = pr.get("kind") if kind in (None, "", "other") else kind
+    if kind not in CONFLICT_STOPS:
+        return f"its stop ({kind or 'other'}) is not the agent's nor a run without a result"
+    if not latest_ref or not board.get("stop_ref") or board.get("stop_ref") == latest_ref:
+        return "it stopped under the latest release"
+    rounds = board.get("conflict_rounds") or 0
+    if not isinstance(rounds, int) or isinstance(rounds, bool) or rounds >= CONFLICT_ROUNDS:
+        return f"it had its {CONFLICT_ROUNDS} rounds for a stop in conflict"
+    if board.get("conflict_round_ref") == latest_ref:
+        return "it had its round under the latest release"
+    ok, why = may_continue([l for l in labels if l != "needs-human"], pr.get("body") or "", run_numbers(board)[1], runs_cap(policy_cap, board))
+    if not ok:
+        return why
+    if not pr.get("by_bot"):
+        return "a person added needs-human: it is theirs"
+    issue = issue if isinstance(issue, dict) else {}
+    if not issue.get("accepted") or CLAIMED in (issue.get("labels") or []) or issue.get("busy"):
+        return "its issue is not accepted, is claimed or has a run in progress"
+    return ""
+
+
+def conflict_stop_pick(candidates, waiting):
+    """The one pull request of CANDIDATES (numbers) that gets its round in
+    this sweep (#1860): the oldest, the lowest number; None when there is
+    none, or when an accepted issue of the repository waits for a place to
+    start (WAITING, truthy). Pure."""
+    got = sorted(n for n in candidates or [] if isinstance(n, int))
+    return None if waiting or not got else got[0]
+
+
+def capacity_waiting(repo):
+    """The open accepted issues of REPO whose board says they wait for a
+    place to start (`capacity_wait`, #1439 C1), #1860. Raises when they
+    cannot be read."""
+    got = json.loads(gh("issue", "list", "--repo", repo, "--state", "open", "--search", "is:issue is:open label:accepted",
+                        "--json", "number", "--limit", "1000") or "[]")
+    waiting = []
+    for item in got if isinstance(got, list) else []:
+        n = item.get("number") if isinstance(item, dict) else None
+        if isinstance(n, int) and board_state(repo, n)[0].get("capacity_wait"):
+            waiting.append(n)
+    return waiting
+
+
+def _conflict_candidate(repo, node, latest_ref, pol, var):
+    """(why not, the issue, the board) of one open pull request for
+    conflict_stop_left (#1860), what is cheap read first. Raises when
+    GitHub cannot be read."""
+    n = node["number"]
+    pr = {"labels": _labels(node), "own": autopilots_own(node) and node.get("isCrossRepository") is False,
+          "merge": "DIRTY", "by_bot": True, "kind": "silent"}
+    lean = {"accepted": True, "labels": [], "busy": False}
+    if "needs-human" not in pr["labels"] or not pr["own"] or CLAIMED in pr["labels"]:
+        return "it is not a stop of the autopilot's own", None, None
+    st, intact = board_state(repo, n, "pr")
+    policy_cap = int(pol.get("autopilot-runs", 5))
+    # The board alone first, with what is not read yet as allowing it.
+    cheap = conflict_stop_left(dict(pr, body=BODY_ANY), st, intact, latest_ref, lean, policy_cap)
+    if cheap:
+        return cheap, None, None
+    info = pr_json(repo, n, "body,mergeStateStatus,closingIssuesReferences,comments")
+    pr.update(body=info.get("body"), merge=info.get("mergeStateStatus"),
+              kind=stop_kind_of(info.get("comments"), st, str(node.get("headRefOid") or "")))
+    issues = [i["number"] for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    left = conflict_stop_left(pr, st, intact, latest_ref, lean, policy_cap)
+    if left:
+        return left, None, None
+    if len(issues) != 1:
+        return "it closes no one issue", None, None
+    pr["by_bot"] = stopped_by_bot(repo, n)
+    accepted, _, got = accepted_now(repo, issues[0], pol, var)
+    issue = {"accepted": accepted, "labels": _labels(got), "busy": bool(runs_busy(repo, issues[0]))}
+    return conflict_stop_left(pr, st, intact, latest_ref, issue, policy_cap), issues[0], st
+
+
+# A checklist with a criterion left, for the cheap pass of
+# _conflict_candidate before the body is read.
+BODY_ANY = "<!-- dx-checklist -->\n- [ ] **C1** -\n<!-- /dx-checklist -->\n"
+
+
+def conflict_stop_resume(repo, pr, issue, board, latest_ref, head):
+    """The round of a stop in conflict with main (#1860): its count and
+    release on the board, the stop over, `needs-human` off and the continue
+    asked (stop_resume: all of it put back when one fails). The continue
+    is a run like any other, and a draft's or a fix round's merges main
+    first. Raises when it cannot."""
+    rounds = board.get("conflict_rounds") if isinstance(board.get("conflict_rounds"), int) else 0
+    changes = {"conflict_rounds": rounds + 1, "conflict_round_ref": latest_ref, "stop_swept_ref": latest_ref, "stop_swept_head": head or None,
+               **stop_over()}
+    stop_resume(repo, pr, issue, board, changes)
+
+
+def sweep_conflict_stops(repo, nodes, latest_ref, pol, var):
+    """#1860: of the open pull requests NODES of REPO, those stopped in
+    conflict with main that conflict_stop_left allows; the oldest gets its
+    round (conflict_stop_pick), none while an accepted issue of REPO waits
+    for a place to start (capacity_waiting). Returns those it could not
+    handle: the next sweep tries again."""
+    if not latest_ref:
+        return []
+    found, failed = {}, []
+    for node in nodes or []:
+        if not isinstance(node, dict) or not isinstance(node.get("number"), int):
+            continue
+        try:
+            why, issue, board = _conflict_candidate(repo, node, latest_ref, pol, var)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{node.get('number')}: whether its stop in conflict gets a round could not be read ({str(err)[:200]}); the next sweep tries again.")
+            failed.append(node.get("number"))
+            continue
+        if why:
+            continue
+        found[node["number"]] = (issue, board, str(node.get("headRefOid") or ""))
+    if not found:
+        return failed
+    try:
+        waiting = capacity_waiting(repo)
+    except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+        print(f"::warning::The accepted issues that wait for a place could not be read ({str(err)[:200]}): no stop in conflict gets a round this hour.")
+        return failed + sorted(found)
+    pick = conflict_stop_pick(list(found), waiting)
+    if pick is None:
+        print(f"Stops in conflict with main left for a later sweep ({', '.join(f'#{n}' for n in sorted(found))}): "
+              f"accepted issues wait for a place to start ({', '.join(f'#{n}' for n in waiting)}).")
+        return failed
+    issue, board, head = found[pick]
+    try:
+        conflict_stop_resume(repo, pick, issue, board, latest_ref, head)
+    except RuntimeError as err:
+        print(f"::warning::#{pick}: its round for a stop in conflict could not be asked ({str(err)[:200]}); the next sweep tries again.")
+        return failed + [pick]
+    print(f"#{pick}: stopped in conflict with main under an older release: needs-human came off and one round is asked on #{issue}"
+          f" (round {(board.get('conflict_rounds') or 0) + 1} of {CONFLICT_ROUNDS}).")
+    return failed
 
 
 def accepted_now(repo, number, pol, var):
@@ -22388,7 +22561,9 @@ def main(argv):
             gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check, tried))
             said()
             if pr:
-                record_stop(repo, pr, "other", info["headRefOid"])
+                # #1860: a kind of its own, which a conflict with main
+                # brings back for one round (conflict_stop_left).
+                record_stop(repo, pr, "silent", info["headRefOid"])
             gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
             # #1345: a person has it now; after their answer the streak
             # starts again.
