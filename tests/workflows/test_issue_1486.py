@@ -89,6 +89,49 @@ def test_c2_a_delegated_sub_issues_pull_request_still_holds_it(monkeypatch):
         assert busy == 1473 and written == [], (draft, got, written)
 
 
+# `gh issue view --json`'s fields (gh 2.107.0, the runners' gh): the stand-in
+# above answers any field, so the fields core_others asks for are checked here.
+GH_ISSUE_FIELDS = {
+    "assignees", "author", "blockedBy", "blocking", "body", "closed", "closedAt", "closedByPullRequestsReferences",
+    "comments", "createdAt", "id", "isPinned", "issueType", "labels", "milestone", "number", "parent", "projectCards",
+    "projectItems", "reactionGroups", "state", "stateReason", "subIssues", "subIssuesSummary", "title", "updatedAt", "url",
+}
+
+
+def asked_fields(ap, core):
+    asked = []
+
+    def read(*args):
+        if args[:2] == ("issue", "view"):
+            asked.extend(args[args.index("--json") + 1].split(","))
+        return json.dumps({"labels": [], "state": "OPEN", "parent": None, "body": ""})
+
+    ap.core_others("o/r", [pull(1473, 1400, True)], read=read, blocked_of=lambda repo, n: [],
+                   board_of=lambda repo, n: ({}, True), write=lambda repo, n, **k: None, lanes=[],
+                   core=CORE if core else None, diff_of=lambda n: "")
+    return asked
+
+
+def test_c2_the_issue_read_asks_gh_only_for_fields_it_offers():
+    ap = autopilot()
+    for core in (False, True):
+        asked = asked_fields(ap, core)
+        assert "parent" in asked and set(asked) <= GH_ISSUE_FIELDS, (core, asked)
+
+
+def test_c2_the_pinned_field_list_is_gh_s_own():
+    import shutil
+    import subprocess
+    import pytest
+    if not shutil.which("gh"):
+        pytest.skip("gh is not installed here")
+    out = subprocess.run(["gh", "issue", "view", "--json"], capture_output=True, text=True, timeout=60)
+    offered = set(re.findall(r"^\s+(\w+)\s*$", out.stdout + out.stderr, re.M))
+    if not offered:
+        pytest.skip("this gh does not list its fields")
+    assert {"labels", "state", "body", "parent"} <= offered, sorted(offered)
+
+
 def streak_of(ap, board, comments):
     """The run end's count of silent ends in a row: the board's and the
     pull request's own retries, the higher."""
