@@ -453,9 +453,10 @@ repro:
     # the "Test first" check runs it here, on the network that suite uses,
     # never on a single site, where its fixtures fail before any assertion.
     # The browser way's setup, then the tests site turned into a
-    # subdirectory network with the plugin network-activated
-    # (network-setup.sh, which is what the "E2E (network)" job of
-    # plugin-tests-wp.yml does), and the run through the repository's
+    # subdirectory network with the plugins it requires
+    # (`requires-plugins-from`, in the order declared, #1846), then the
+    # plugin, network-activated (network-setup.sh, which is what the "E2E
+    # (network)" job of plugin-tests-wp.yml does), and the run through the repository's
     # playwright.network.config.ts (playwright.dx-repro-network.config.ts).
     # Declared after `browser`, so a reproduction, which takes the first way
     # of its layer, still runs on the single site.

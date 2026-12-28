@@ -13,7 +13,17 @@
 #      into the container as base64 on the command line (a fixed text: no
 #      input reaches the container's shell), or a site's /wp-admin/ is a
 #      404 and a browser cannot reach the network's other sites;
-#   3. the plugin activated with --network, under the name wp-env mounts
+#   3. the plugins the repository requires (#1846), its
+#      `requires-plugins-from` in the order declared, each once, activated
+#      with --network in one WP-CLI call before the plugin: REQUIRES when
+#      the environment has it, else the checkout's caller of
+#      plugin-tests-wp.yml (or plugin-checks-wp.yml) as scripts/pre-pr.py
+#      required-plugins reads it; their slugs as scripts/required-plugins.sh
+#      slugs validates them, with OWNER from the environment, else the
+#      checkout's `origin`, else DiluxOne. One that cannot be activated
+#      fails the set-up, naming them, before the plugin is activated;
+#      nothing declared activates nothing more;
+#   4. the plugin activated with --network, under the name wp-env mounts
 #      it under (#1823): SLUG (the checkout's folder name), unless the
 #      `mappings` of .wp-env.json, with .wp-env.override.json merged over
 #      it as wp-env does, map exactly one `wp-content/plugins/<name>` to
@@ -27,6 +37,29 @@
 set -euo pipefail
 
 wp() { npx wp-env run tests-cli wp "$@"; }
+
+central=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+
+# The slugs of the plugins the checkout requires (#1846), space-separated,
+# in the order declared; nothing when none is declared. Fails, saying so,
+# when they cannot be read or are not valid.
+required_slugs() {
+  local req owner url
+  if [ -n "${REQUIRES:-}" ]; then
+    req=$REQUIRES
+  else
+    req=$(python3 "$central/scripts/pre-pr.py" required-plugins .) \
+      || { echo "::error::network-setup.sh: the required plugins (requires-plugins-from) of the checkout could not be read." >&2; return 1; }
+  fi
+  [ -n "$(printf '%s' "$req" | tr -d '[:space:],')" ] || return 0
+  owner=${OWNER:-}
+  if [ -z "$owner" ]; then
+    url=$(git remote get-url origin 2>/dev/null || true)
+    owner=${url%/*}; owner=${owner##*[:/]}
+  fi
+  REQUIRES=$req OWNER=${owner:-DiluxOne} bash "$central/scripts/required-plugins.sh" slugs \
+    || { echo "::error::network-setup.sh: the required plugins (requires-plugins-from) are not valid; the error above says why." >&2; return 1; }
+}
 
 # The name wp-env mounts the checkout under, from the mappings of
 # .wp-env.json and .wp-env.override.json (the override's entry winning);
@@ -57,13 +90,16 @@ mapped_name() {
 }
 
 setup() {
-  local slug=${1:-} htaccess mapped
+  local slug=${1:-} htaccess mapped required
+  local -a slugs=()
   [[ "$slug" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::network-setup.sh: not a plugin folder name: '$slug'" >&2; return 2; }
   mapped=$(mapped_name)
   if [ -n "$mapped" ]; then
     [[ "$mapped" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::network-setup.sh: the .wp-env.json mapping names no plugin folder: '$mapped'" >&2; return 2; }
     slug=$mapped
   fi
+  required=$(required_slugs) || return 1
+  read -r -a slugs <<<"$required"
   wp core is-installed --network >/dev/null 2>&1 || wp core multisite-convert --title="Tests network"
   wp core is-installed --network >/dev/null 2>&1 \
     || { echo "::error::The tests site is not a network after converting it. WP-CLI's output above says why; the usual cause is a database that is not fresh (a wp-env volume kept from an earlier run, whose network already exists)." >&2; return 1; }
@@ -83,6 +119,10 @@ RewriteRule . index.php [L]
 HTACCESS
 )
   npx wp-env run tests-cli bash -c "echo $htaccess | base64 -d > /var/www/html/.htaccess"
+  if [ "${#slugs[@]}" -gt 0 ]; then
+    wp plugin activate "${slugs[@]}" --network \
+      || { echo "::error::The required plugins (${slugs[*]}) could not all be network-activated: WP-CLI's output above names the one that failed. $slug is not activated without them." >&2; return 1; }
+  fi
   wp plugin activate "$slug" --network
 }
 
@@ -91,6 +131,8 @@ self_test() {
   script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
   d=$(mktemp -d)
   mkdir -p "$d/bin"
+  # From a scratch folder: no caller of the folder it was started in is read.
+  cd "$d"
   # The stub: logs every call; `is-installed --network` answers from a
   # state file the conversion writes, unless NO_NETWORK says it never takes.
   cat > "$d/bin/npx" <<'STUB'
@@ -99,16 +141,19 @@ printf '%s\n' "$*" >> "$LOG"
 case "$*" in
   *"core is-installed --network"*) [ -f "$STATE" ] ;;
   *"core multisite-convert"*) [ -n "${NO_NETWORK:-}" ] || : > "$STATE" ;;
+  *"plugin activate"*)
+    if [ -n "${FAIL_ON:-}" ] && [[ " $* " == *" $FAIL_ON "* ]]; then echo "Error: '$FAIL_ON' not found." >&2; exit 1; fi ;;
   *"bash -c echo "*) printf '%s\n' "$*" | sed -n 's/.*echo \([A-Za-z0-9+\/=]*\) | base64 -d.*/\1/p' | base64 -d > "$HTACCESS" ;;
   *) : ;;
 esac
 STUB
   chmod +x "$d/bin/npx"
+  local -a extra=()
   t() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (want $3, got $2)"; fail=1; fi; }
   each() {
     : > "$d/log"
     rc=0
-    PATH="$d/bin:$PATH" LOG="$d/log" STATE="$d/state" HTACCESS="$d/htaccess" bash "$script" "$@" >/dev/null 2>"$d/err" || rc=$?
+    env -u REQUIRES -u OWNER PATH="$d/bin:$PATH" LOG="$d/log" STATE="$d/state" HTACCESS="$d/htaccess" "${extra[@]}" bash "$script" "$@" >/dev/null 2>"$d/err" || rc=$?
   }
 
   rm -f "$d/state"
@@ -174,6 +219,35 @@ STUB
   in_co my-plugin
   t "an empty mapping is not the checkout" "$(activated)" my-plugin
 
+  # The plugins the repository requires (#1846): activated with --network,
+  # in the order declared, before the plugin; one that fails stops it.
+  rm -f "$co/.wp-env.json"
+  mkdir -p "$co/.github/workflows"
+  printf '%s\n' 'jobs:' '  tests:' '    uses: DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7' '    with:' '      requires-plugins-from: |' '        base=DiluxOne/base-wp@main' '        extra=DiluxOne/extra-wp@main' > "$co/.github/workflows/tests.yml"
+  extra=(REQUIRES=$'base=DiluxOne/base-wp@main\nextra=DiluxOne/extra-wp@main,base=DiluxOne/base-wp@main' OWNER=DiluxOne)
+  in_co my-plugin
+  t "#1846 the required plugins, once, in order, then the plugin" "$(grep 'plugin activate' "$d/log" | tr '\n' '|')" "wp-env run tests-cli wp plugin activate base extra --network|wp-env run tests-cli wp plugin activate my-plugin --network|"
+  t "#1846 and it succeeds" "$rc" 0
+  extra=(REQUIRES=base=DiluxOne/base-wp@main OWNER=DiluxOne FAIL_ON=base)
+  in_co my-plugin
+  t "#1846 a required plugin that cannot be activated fails" "$rc" 1
+  t "#1846 naming it" "$(grep -c '::error::The required plugins (base)' "$d/err")" 1
+  t "#1846 and the plugin is not activated" "$(grep -c 'activate my-plugin' "$d/log")" 0
+  extra=(REQUIRES=base=Other/base-wp@main OWNER=DiluxOne)
+  in_co my-plugin
+  t "#1846 a required plugin of another owner is refused" "$rc" 1
+  t "#1846 before anything runs" "$(wc -l < "$d/log" | tr -d ' ')" 0
+  if python3 -c 'import yaml' 2>/dev/null; then
+    extra=(OWNER=DiluxOne)
+    in_co my-plugin
+    t "#1846 without REQUIRES, the caller's requires-plugins-from" "$(activated | head -1)" "base extra"
+  fi
+  rm -rf "$co/.github"
+  extra=()
+  in_co my-plugin
+  t "#1846 nothing declared activates the plugin alone" "$(activated)" my-plugin
+
+  cd /
   rm -rf "$d"
   if [ "$fail" -eq 0 ]; then echo "all tests passed"; else return 1; fi
 }
