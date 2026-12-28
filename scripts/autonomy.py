@@ -2257,9 +2257,12 @@ def self_test():
     check("#1421 a person's issue in the engine passes the golden rule only with the second review",
           [constitution_merge(here_pol, lane, ["policy/autonomy.yml"], ["x: widens"], second=s)[0]
            for lane in PERSON_LANES for s in (False, True)], [False, True, False, True])
-    check("#1421 the second review lets no other lane nor a product through",
+    # #1544: a product's control passes with the second review too.
+    check("#1421 the second review lets no other lane through; #1544 a product's control it does",
           (constitution_merge(here_pol, "platform", ["policy/autonomy.yml"], [], second=True)[0],
-           constitution_merge(there_pol, "human-issue", [".github/autonomy.yml"], [], second=True)[0]), (False, False))
+           constitution_merge(there_pol, "platform", [".github/autonomy.yml"], [], second=True)[0],
+           constitution_merge(there_pol, "human-issue", [".github/autonomy.yml"], [])[0],
+           constitution_merge(there_pol, "human-issue", [".github/autonomy.yml"], [], second=True)[0]), (False, False, False, True))
     check("#1421 engine_asks: each control and each widening, unknown included; nothing asks nothing",
           (engine_asks(here_pol, ["policy/autonomy.yml", "scripts/x.py"], ["a: b"]), engine_asks(here_pol, ["scripts/x.py"], None),
            engine_asks(here_pol, ["scripts/x.py"], [])),
