@@ -3,6 +3,7 @@ nothing. Each criterion keeps what is written, who is mentioned and which
 token is used as today; only calls whose answer is already known are left
 out."""
 import importlib.util
+import inspect
 import json
 import re
 from pathlib import Path
@@ -61,7 +62,9 @@ def busy(gh, number, monkeypatch, cache, fresh=False):
         monkeypatch.setenv("DX_RUNS_FRESH", "1")
     else:
         monkeypatch.delenv("DX_RUNS_FRESH", raising=False)
-    return load("autopilot_1630", "scripts/autopilot.py").runs_busy(REPO, number, gh, cache=str(cache))
+    ap = load("autopilot_1630", "scripts/autopilot.py")
+    assert "cache" in inspect.signature(ap.runs_busy).parameters, "runs_busy takes the pass's cache"
+    return ap.runs_busy(REPO, number, gh, cache=str(cache))
 
 
 def test_c1_each_runs_jobs_are_read_once_in_a_pass(tmp_path, monkeypatch):
@@ -106,6 +109,7 @@ def test_c1_the_cache_is_one_repositorys(tmp_path, monkeypatch):
     gh, cache = GitHub(), tmp_path / "runs.json"
     assert busy(gh, 7, monkeypatch, cache) == ["11"]
     ap = load("autopilot_1630_other", "scripts/autopilot.py")
+    assert "cache" in inspect.signature(ap.runs_busy).parameters
     other = []
 
     def elsewhere(*args, input_text=None):
@@ -302,6 +306,7 @@ def label(name, issues=0, prs=0):
 
 def test_c5_migration_pending_only_for_an_old_label_with_an_open_item():
     receipts = load("receipts_1630_c5", "scripts/receipts.py")
+    assert hasattr(receipts, "migration_pending"), "receipts.py says whether the migration is pending"
     pending = receipts.migration_pending
     assert pending([]) is False
     assert pending([label("autopilot:continue", 3, 2), label("autopilot:waiting"), label("autopilot:run-2")]) is False
