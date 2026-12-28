@@ -439,7 +439,8 @@ def constitution_merge(policy, lane_name, protected, widening, second=False):
     widening, with its lane's caps; nothing else changes. #1544: in a
     product (is_product), SECOND lets the engine's controls there
     (CONTROLS_ELSEWHERE) and a widening through the same way; its other
-    protected paths keep #1344's rule. Pure."""
+    protected paths keep #1344's rule, and its caps are never wider than
+    the lane's own `merge`. Pure."""
     lane = (policy.get("lanes") or {}).get(lane_name) or {}
     if not protected:
         return True, lane.get("merge") or {}
@@ -467,8 +468,11 @@ def constitution_merge(policy, lane_name, protected, widening, second=False):
                 caps = None
             elif second:
                 # #1544: the second review is asked for each control and
-                # each widening (engine_asks), as in the engine.
-                return True, caps
+                # each widening (engine_asks), as in the engine; never
+                # wider than the lane's own `merge` (C4: the base's rule,
+                # which a stricter repository may have lowered).
+                own = lane.get("merge") or {}
+                return True, {k: stricter_level(caps.get(k, "none"), own.get(k, "none")) for k in ("max-risk", "max-complexity")}
         else:
             held = [f for f in protected if any(fnmatch.fnmatch(f, p) for p in policy.get("person-only") or PERSON_ONLY_ALWAYS)]
             if held:
