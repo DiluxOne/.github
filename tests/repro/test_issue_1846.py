@@ -78,3 +78,9 @@ def test_c1_one_required_plugin_is_network_activated_before_the_plugin(tmp_path)
     rc, err, calls = run_setup(tmp_path, "base-plugin=DiluxOne/base-plugin@main")
     assert rc == 0, err
     assert calls == [activate("base-plugin"), activate("example-plugin")]
+
+
+def test_c2_two_required_plugins_are_network_activated_in_the_order_declared(tmp_path):
+    rc, err, calls = run_setup(tmp_path, "zeta-plugin=DiluxOne/zeta@main,\nalpha-plugin=DiluxOne/alpha@v1")
+    assert rc == 0, err
+    assert calls == [activate("zeta-plugin"), activate("alpha-plugin"), activate("example-plugin")]
