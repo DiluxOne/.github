@@ -291,3 +291,20 @@ def test_c5_a_person_s_needs_human_stays(tmp_path, monkeypatch):
     assert "needs-human" in w.labels[8] and w.continued() == []
     assert not [c for c in w.calls if c[:3] == ["api", "-X", "DELETE"]]
     assert not w.board(8).get("conflict_rounds")
+
+
+# C6 -------------------------------------------------------------------------
+
+def test_c6_only_the_oldest_of_three_gets_its_round(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, {30: (stopped("silent"), 29), 12: (stopped("agent"), 11), 21: (stopped("silent"), 20)})
+    assert w.sweep() == 0
+    assert w.continued() == [11]
+    assert "needs-human" not in w.labels[12]
+    assert "needs-human" in w.labels[21] and "needs-human" in w.labels[30]
+    assert not w.board(21).get("conflict_rounds") and not w.board(30).get("conflict_rounds")
+
+
+def test_c6_pick_is_the_lowest_number():
+    ap = load()
+    assert ap.conflict_stop_pick([30, 12, 21], []) == 12
+    assert ap.conflict_stop_pick([], []) is None
