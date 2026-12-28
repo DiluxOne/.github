@@ -6,14 +6,15 @@ engine's commit on the pull request's board; the hourly sweep (`sweep
 setup-rerun`) re-runs its failed checks once after a newer release, and
 continues the round when they pass. A stop on the change's own failure is
 never re-run. Pure `setup_stop_cause` and `setup_rerun`; `checks-stop` and
-`sweep setup-rerun` run here with gh stood in; the wiring is read from the
-workflow."""
+`sweep setup-rerun` run here with gh stood in; the sweep's step runs with
+its commands stood in (tests/workflows/steps.py)."""
 import importlib.util
 import json
 from pathlib import Path
 
+from steps import run, step
+
 ROOT = Path(__file__).resolve().parents[2]
-SWEEP = (ROOT / ".github/workflows/autopilot-sweep.yml").read_text(encoding="utf-8")
 HEAD = "a" * 40
 ENGINE_A = "b" * 40
 ENGINE_B = "c" * 40
@@ -197,14 +198,48 @@ def test_a_rerun_github_refuses_is_recorded_and_not_asked_every_hour(tmp_path, m
     assert not w.reran()
 
 
-def test_the_sweep_runs_the_step_with_the_latest_release():
-    step = SWEEP.split("- name: Run again the checks an engine set-up failure stopped", 1)
-    assert len(step) == 2, "autopilot-sweep.yml has no step for #1515"
-    body = step[1].split("\n      - name:", 1)[0]
-    assert "grep -q 'setup-rerun'" in body
-    assert "engine-ref.py latest" in body and 'LATEST_REF="$latest"' in body
-    assert "sweep setup-rerun" in body
-    assert "${{ matrix.repo }}" not in body.split("run: |", 1)[1], "untrusted values reach run: through env: alone"
+STEP = "Run again the checks an engine set-up failure stopped"
+
+
+def python3_stub(latest="exit 0", sweep="exit 0"):
+    """A python3 that answers engine-ref.py latest and autopilot.py sweep."""
+    return f'''case "$1" in
+  *engine-ref.py) {latest} ;;
+  *autopilot.py) echo "LATEST_REF=$LATEST_REF GITHUB_REPOSITORY=$GITHUB_REPOSITORY" >> "$RUNNER_TEMP/env"; {sweep} ;;
+esac'''
+
+
+def test_the_sweep_runs_the_step_with_the_latest_release(tmp_path):
+    s = step("autopilot-sweep.yml", STEP)
+    assert "${{ matrix.repo }}" not in s["run"], "untrusted values reach run: through env: alone"
+    ran = run(s, tmp_path, exprs={"matrix.repo": "o/x"}, stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}")})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    sweeps = [c for c in ran.of("python3") if c[0].endswith("autopilot.py")]
+    assert sweeps == [[".dx-central/scripts/autopilot.py", "sweep", "setup-rerun"]], ran.calls
+    assert (ran.temp / "env").read_text().split() == [f"LATEST_REF={ENGINE_C}", "GITHUB_REPOSITORY=o/x"]
+
+
+def test_an_unread_release_sweeps_with_no_ref(tmp_path):
+    ran = run(step("autopilot-sweep.yml", STEP), tmp_path, exprs={"matrix.repo": "o/x"},
+              stubs={"python3": python3_stub(latest="exit 1")})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert "::warning::" in ran.stdout
+    assert (ran.temp / "env").read_text().split() == ["LATEST_REF=", "GITHUB_REPOSITORY=o/x"]
+
+
+def test_a_failed_sweep_fails_the_step(tmp_path):
+    ran = run(step("autopilot-sweep.yml", STEP), tmp_path, exprs={"matrix.repo": "o/x"},
+              stubs={"python3": python3_stub(latest=f"echo {ENGINE_C}", sweep="exit 1")})
+    assert ran.code == 1 and "::error::o/x" in ran.stdout
+
+
+def test_scripts_older_than_1515_rerun_nothing(tmp_path):
+    work = tmp_path / "work" / ".dx-central" / "scripts"
+    work.mkdir(parents=True)
+    (work / "autopilot.py").write_text("# old\n")
+    ran = run(step("autopilot-sweep.yml", STEP), tmp_path, exprs={"matrix.repo": "o/x"},
+              stubs={"python3": python3_stub()}, central=False)
+    assert ran.code == 0 and ran.of("python3") == []
 
 
 # C2 -------------------------------------------------------------------------
