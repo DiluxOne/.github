@@ -101,7 +101,7 @@ Limits that always cut: rounds per pull request (5), runs per issue (5), what on
 | What | On its own | A maintainer |
 | --- | --- | --- |
 | Maintenance | Always, within its lanes | Only if a gate fails |
-| Product changes and organisation decisions | Accepted by a person: any risk, unless one of the four reasons holds, which in a product asks for its evidence instead (#1391); a lane's own issue: low and medium risk | A security fix, a change to access (a permission, a secret, a credential, who can get in), to the rules the engine or the agents follow, one with no way back (data deleted, a change that cannot be undone), an issue marked Critical; a lane's own issue at high risk |
+| Product changes and organisation decisions | Accepted by a person: any risk, unless one of the four reasons holds, which in a product asks for its evidence instead (#1391); a lane's own issue: within its lane's caps (low and medium risk), and in a product above them with the same evidence (#1496) | A security fix, a change to access (a permission, a secret, a credential, who can get in), to the rules the engine or the agents follow, one with no way back (data deleted, a change that cannot be undone), an issue marked Critical; in DiluxOne/.github, a lane's own issue above its lane's caps |
 | The autonomy policy, the gates, the workflows that apply them, and the rules | Never | Always |
 | Publishing a version | Never | Always |
 | Reverting what broke the default branch | Within its lane | The rest |

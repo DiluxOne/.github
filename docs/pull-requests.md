@@ -260,7 +260,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    back a test that runs the change on data and shows what is kept or
    restored, named in the Spec's tests (`- Access → <path>`) or by the
    second review, added by the pull request and run green by its
-   required check; a `fix` or `feat` also needs "Test first" green. What
+   required check; a `fix` or `feat` also needs "Test first" green. A
+   review's risk or complexity above its lane's `merge` caps asks the
+   same evidence there, in any lane (`dependabot-red` among them), never
+   a person's merge (#1496): a second review that does not block and the
+   tests green; within its caps nothing is asked, and in
+   DiluxOne/.github a cap not met stays a person's. What
    is missing is a fix round that names it; once the rounds are spent,
    the issue says which evidence is missing, with questions answered in
    words. An Access is a check lost (removed or loosened) or a grant, not
