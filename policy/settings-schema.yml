@@ -237,6 +237,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/sync-repos.py]
       issue: "#451"
       says: A repository's exception to org.yml `merge-queue`.
+    - key: repos.*.max-jobs-per-run
+      default: org.yml `max-jobs-per-run`
+      org: any
+      repo: any
+      limit: "a positive whole number"
+      read-by: [scripts/repos-config.py, scripts/sync-repos.py]
+      issue: "#1809"
+      says: A repository's exception to org.yml `max-jobs-per-run`, the most jobs one of its workflow runs may have at once.
     - key: repos.*.who-decides
       default: org.yml `who-decides`
       org: any

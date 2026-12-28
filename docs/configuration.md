@@ -44,6 +44,7 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 | Setting | Default | org | repo | Limit | Read by | Issue |
 |---|---|---|---|---|---|---|
 | `repos.*.merge-queue`: A repository's exception to org.yml `merge-queue`. | org.yml `merge-queue` | `any` | `any` | `auto`, `on` or `off` | [`repos_conf.py`](../scripts/repos_conf.py), [`sync-repos.py`](../scripts/sync-repos.py) | #451 |
+| `repos.*.max-jobs-per-run`: A repository's exception to org.yml `max-jobs-per-run`, the most jobs one of its workflow runs may have at once. | org.yml `max-jobs-per-run` | `any` | `any` | a positive whole number | [`repos-config.py`](../scripts/repos-config.py), [`sync-repos.py`](../scripts/sync-repos.py) | #1809 |
 | `repos.*.who-decides`: A repository's exception to org.yml `who-decides`. | org.yml `who-decides` | `any` | `any` | `codeowners`, `acceptor` or `writers` | [`repos_conf.py`](../scripts/repos_conf.py), [`deciders.py`](../scripts/deciders.py) | #588 |
 | `repos.*.pre-pr`: Whether a repository has `make pre-pr`. | `true` | `any` | `stricter` | `false` only for a repository with no `make pre-pr` by design | [`repos_conf.py`](../scripts/repos_conf.py), [`sync-repos.py`](../scripts/sync-repos.py) | #479 |
 | `repos.*.instruction-coherence`: A repository's exception to org.yml `instruction-coherence`. | org.yml `instruction-coherence` | `any` | `never` | `warn` or `required` | [`repos_conf.py`](../scripts/repos_conf.py), [`agent-instructions.py`](../scripts/agent-instructions.py) | #1303 |

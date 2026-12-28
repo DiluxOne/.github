@@ -186,3 +186,41 @@ def test_c5_the_organisations_limit_is_org_yml_100():
     assert data["max-jobs-per-run"] == 100
     sync = load("sync_repos_c5l", "sync-repos.py")
     assert sync.job_limit("anything", {"repos": {"anything": {}}}, data) == 100
+
+
+# C7: a repository's exception in repos.yml wins over org.yml's limit.
+
+def test_c7_drift_holds_a_repository_to_its_own_limit(monkeypatch):
+    files = {".github/workflows/big.yml": BIG}
+    conf = {"repos": {"r": {"pre-pr": False, "max-jobs-per-run": 150}}}
+    _, found = whole_drift(monkeypatch, files, conf)
+    assert not any("max-jobs-per-run" in l for l in found), found
+    conf = {"repos": {"r": {"pre-pr": False, "max-jobs-per-run": 50}}}
+    small = "on: push\njobs:\n  m:\n    runs-on: x\n    strategy:\n      matrix:\n        n: [" + ", ".join(str(i) for i in range(60)) + "]\n"
+    _, found = whole_drift(monkeypatch, {".github/workflows/mid.yml": small}, conf)
+    over = [l for l in found if "max-jobs-per-run" in l]
+    assert len(over) == 1 and "60" in over[0] and "limit of 50" in over[0], found
+
+
+def test_c7_the_exception_wins_over_org_yml():
+    sync = load("sync_repos_c7", "sync-repos.py")
+    assert sync.job_limit("r", {"repos": {"r": {"max-jobs-per-run": 150}}}, {"max-jobs-per-run": 100}) == 150
+    assert sync.job_limit("r", {"repos": {"r": {}}}, {"max-jobs-per-run": 100}) == 100
+
+
+def test_c7_dilux_agentic_workflow_says_150():
+    import yaml
+    conf = yaml.safe_load((ROOT / "repos.yml").read_text(encoding="utf-8"))
+    assert conf["repos"]["dilux-agentic-workflow"]["max-jobs-per-run"] == 150
+
+
+def test_c7_repos_config_takes_a_positive_whole_number_and_refuses_the_rest():
+    mod = load("repos_config_c7", "repos-config.py")
+    kinds, systems = mod.dirs(str(ROOT / "kinds")), mod.dirs(str(ROOT / "design-systems"))
+
+    def problems(entry):
+        return [p for p in mod.problems({"repos": {"b": {"kinds": [], **entry}}}, kinds, systems) if "max-jobs-per-run" in p]
+    assert problems({"max-jobs-per-run": 150}) == []
+    assert problems({}) == []
+    for bad in (0, -1, "150", True, 1.5):
+        assert problems({"max-jobs-per-run": bad}) == ["repos.b.max-jobs-per-run: a positive whole number"], bad

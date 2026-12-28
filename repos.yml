@@ -54,7 +54,10 @@ exclude:
 #   required-checks  the check names its default branch requires (#842):
 #                  `sync-repos.py own-checks` writes them, exactly, as its
 #                  ruleset "own checks", in place of what its kind's pack
-#                  `own-checks` would pick.
+#                  `own-checks` would pick. The daily drift check names
+#                  each one its default branch's rules do not require (#1809).
+#   max-jobs-per-run  its exception to org.yml `max-jobs-per-run` (#1809):
+#                  the most jobs one of its workflow runs may have at once.
 #   callers-hold-release  `true` when absent (#1175): its callers being
 #                  behind the candidate's templates (or unreadable) stops the
 #                  release lane before `v7` moves (scripts/release-lane.py
@@ -104,6 +107,8 @@ repos:
   dilux-agentic-workflow:   # DAW (#552); its callers do not hold a release while its own suite is red and its callers pull request cannot merge (#1175); its default branch requires these six, none of `mutations` (#1809)
     kinds: [{kind: ai-agent-plugin, paths: ["**"], roles: [front]}]
     callers-hold-release: false
+    # #1809: above org.yml's 100: with 100, its `mutations` run would take 3 to 4 hours.
+    max-jobs-per-run: 150
     required-checks: ["suite (ubuntu-latest, python 3.11)", "suite (ubuntu-latest, python 3.12)", "suite (macos-latest, python 3.11)", "suite (macos-latest, python 3.12)", "checks / Manifests of every tool", "checks / Review rules (ai-agent-plugin)"]
   diluxai-website: {kinds: [], project: 14}   # diluxai.com, the AI half of the Dilux family (#1294)
   diluxone-comments-pro-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
