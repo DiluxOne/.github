@@ -405,13 +405,16 @@ def caps_over(caps, risk, complexity):
     """The lane's `merge` CAPS that RISK and COMPLEXITY do not meet (#1496):
     [(reason, why, known)], reason "Risk" or "Complexity", why G7's refusal
     ("risk high is above the lane's medium"), known whether the level is
-    one the review rates (low, medium, high): one it does not stays a
-    refusal everywhere. [] within the caps. Pure."""
+    one the review rates (low, medium, high) and the cap one that lets
+    some level merge: a level the review does not rate, or a cap of
+    `none` (a lane closed to merging, as `release`), stays a refusal
+    everywhere. [] within the caps. Pure."""
     out = []
     for reason, level, key in (("Risk", risk, "max-risk"), ("Complexity", complexity, "max-complexity")):
         cap = caps.get(key, "none")
         if not within(level, cap):
-            out.append((reason, f"{reason.lower()} {level} is above the lane's {cap}", level in LEVELS[1:]))
+            out.append((reason, f"{reason.lower()} {level} is above the lane's {cap}",
+                        level in LEVELS[1:] and cap in LEVELS[1:]))
     return out
 
 
@@ -8777,8 +8780,9 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     #1496: in a product, risk or complexity above the lane's `merge` caps
     (caps_over), in any lane, asks for the evidence of #1391/#1397 (a
     second review at the head that does not block, and the tests green)
-    instead of a person's merge; in DiluxOne/.github, or with a level the
-    review does not rate, it is refused as before."""
+    instead of a person's merge; in DiluxOne/.github, with a level the
+    review does not rate, or with a cap of `none` (a lane closed to
+    merging), it is refused as before."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":

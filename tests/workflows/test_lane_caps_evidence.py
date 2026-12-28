@@ -110,6 +110,35 @@ def test_c1_the_second_review_is_paid_for_above_the_lane_caps():
     assert not ap.second_review_asked(THERE, files, [f"lane:{LANE}"], [], {"sha": HEAD, "reasons": reasons}, SPEC)
 
 
+def test_c1_a_cap_of_none_keeps_its_refusal():
+    # A lane closed to merging (`max-risk: none`, as `release`) is not a cap
+    # that evidence meets: it is refused as before, in a product too.
+    import copy
+    closed = copy.deepcopy(THERE)
+    closed["lanes"][LANE]["merge"]["max-risk"] = "none"
+    ok, why = decide(risk="low", complexity="low", policy=closed)
+    assert not ok and why == "risk low is above the lane's none", why
+    closed["lanes"][LANE]["merge"] = {"max-risk": "medium", "max-complexity": "none"}
+    ok, why = decide(risk="low", complexity="low", policy=closed)
+    assert not ok and why == "complexity low is above the lane's none", why
+    # A lane with no `merge` caps at all never merges either.
+    closed["lanes"][LANE]["merge"] = {}
+    ok, why = decide(risk="low", complexity="low", policy=closed)
+    assert not ok and why == "risk low is above the lane's none", why
+    assert ap.caps_over({"max-risk": "none", "max-complexity": "high"}, "low", "low") == [
+        ("Risk", "risk low is above the lane's none", False)]
+
+
+def test_c1_a_cap_of_none_pays_for_no_second_review():
+    import copy
+    closed = copy.deepcopy(THERE)
+    closed["lanes"][LANE]["merge"] = {"max-risk": "none", "max-complexity": "none"}
+    no = {"answer": "no", "file": "", "line": 0, "why": ""}
+    record = {"sha": HEAD, "risk": "low", "complexity": "low",
+              "reasons": {k: dict(no) for k in ("security", "access", "rules", "no-way-back")}}
+    assert not ap.second_review_asked(closed, ["src/name.js", "package.json", CRIT], [f"lane:{LANE}"], [], record, SPEC)
+
+
 def test_c2_no_second_review_is_evidence_missing_not_above_the_cap():
     ok, why = decide(second=None)
     assert not ok and why.startswith(ap.EVIDENCE_MISSING), why
