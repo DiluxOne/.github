@@ -73,7 +73,9 @@ autopilot-rounds: 5
 # it, a person takes the pull request. One pull request goes past it only on
 # `/autopilot more [hint]` on its issue by someone `who-decides` allows
 # (#856, issue-claim.yml): each adds this number again to that pull
-# request's cap, at most twice; every other one keeps this cap.
+# request's cap, at most twice; every other one keeps this cap. The same
+# command on a pull request whose `autopilot-rounds` are spent gives it one
+# more fix round, as one of those two extensions (#1642).
 autopilot-runs: 5
 # Several Claude tokens (#1400): a token refused for its usage limit in the
 # middle of a job (the autopilot's work or Spec, the review) is passed over,

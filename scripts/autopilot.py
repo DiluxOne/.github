@@ -1859,28 +1859,32 @@ def more_hint(body):
     return (head[len(MORE):].strip() + "\n" + rest).strip()
 
 
-def more_plan(allowed, state, intact, policy_cap, at_cap, said_before, ready=False):
+def more_plan(allowed, state, intact, policy_cap, at_cap, said_before, ready=False, rounds_out=False):
     """What a `/autopilot more` does (#856): {go, reply, cap}. `go`, it
     continues; `reply`, the kind of dilux-bot's answer on the issue
-    (more_reply), "" for none: "extended" gives an extension, "resumed"
-    none. Someone `who-decides` does not allow gets no run and one reply
-    ever (`said_before`); a board edited by hand, a draft below its cap, or
-    one already extended MAX_EXTENSIONS times, a refusal that says why. A
-    pull request `ready` for review below its cap does not continue by
-    itself, unlike a draft: it resumes (#1104). Pure."""
+    (more_reply), "" for none: "extended" and "round" give an extension,
+    "resumed" none. Someone `who-decides` does not allow gets no run and
+    one reply ever (`said_before`); a board edited by hand, a draft below
+    its cap, or one already extended MAX_EXTENSIONS times, a refusal that
+    says why. A pull request `ready` for review below its cap does not
+    continue by itself, unlike a draft: it resumes (#1104). One `ready`
+    whose fix rounds are spent (`rounds_out`, #1642) is handled like one at
+    its runs cap: an extension, which gives it one more round ("round"),
+    within the same MAX_EXTENSIONS. Pure."""
     if not allowed:
         return {"go": False, "reply": "" if said_before else "refused", "cap": None}
     if not intact:
         return {"go": False, "reply": "hand", "cap": None}
     had = extensions(state)
+    rounds_out = bool(rounds_out and ready)
     # A resume gives no extension, so the limit on them does not refuse it.
-    if not at_cap and ready:
+    if not at_cap and ready and not rounds_out:
         return {"go": True, "reply": "resumed", "cap": runs_cap(policy_cap, state)}
     if len(had) >= MAX_EXTENSIONS:
         return {"go": False, "reply": "spent", "cap": runs_cap(policy_cap, state)}
-    if not at_cap:
+    if not at_cap and not rounds_out:
         return {"go": False, "reply": "below", "cap": runs_cap(policy_cap, state)}
-    return {"go": True, "reply": "extended", "cap": runs_cap(policy_cap, {"extensions": had + [{}]})}
+    return {"go": True, "reply": "round" if rounds_out else "extended", "cap": runs_cap(policy_cap, {"extensions": had + [{}]})}
 
 
 def unread_said(comments):
@@ -1911,14 +1915,14 @@ def more_reply(kind, issue_url, pr="", cap=0, runs=0, policy_cap=5, n=0, unread=
     claim = (f"Anyone may `/claim` this issue and finish it with their own code (CONTRIBUTING.md), "
              f"or a maintainer closes the pull request.")
     texts = {
-        "refused": (f"{MORE_REFUSED}\nThanks. A maintainer decides whether the autopilot gets more runs on this issue "
+        "refused": (f"{MORE_REFUSED}\nThanks. A maintainer decides whether the autopilot gets more runs or rounds on this issue "
                     f"(`who-decides`), and will read this: {issue_url}"),
         "unread": (f"{MORE_UNREAD}\nThe autopilot gets no more runs for now: who decides could not be read ({unread}). "
                    f"Comment `{MORE}` again in a while."),
         "none": f"{MORE_MARK}\nThe autopilot gets no more runs: no open autopilot pull request closes {issue_url}.",
         "hand": (f"{MORE_MARK}\nThe autopilot gets no more runs on #{pr}: its board's state was edited by hand, so its runs "
                  f"cannot be counted. A maintainer restores it first."),
-        "spent": (f"{MORE_MARK}\nThe autopilot gets no more runs on #{pr}: it already had its {MAX_EXTENSIONS} extensions "
+        "spent": (f"{MORE_MARK}\nThe autopilot gets no more runs or rounds on #{pr}: it already had its {MAX_EXTENSIONS} extensions "
                   f"(its cap is {cap}). {claim}"),
         "below": (f"{MORE_MARK}\nThe autopilot gets no more runs on #{pr}: it is not at its cap (it ran {runs} of {cap} times), "
                   f"so `{MORE}` waits until it is. A stop is answered on the pull request."),
@@ -1926,6 +1930,8 @@ def more_reply(kind, issue_url, pr="", cap=0, runs=0, policy_cap=5, n=0, unread=
                   f"does not go on while it is there. Comment `{MORE}` again in a while."),
         "extended": (f"{MORE_MARK}\nThe autopilot gets {policy_cap} more runs on #{pr}: its cap is now {cap}, extension "
                      f"{n} of {MAX_EXTENSIONS}. It continues now, with the rest of the comment as its hint."),
+        "round": (f"{MORE_MARK}\nThe autopilot gets one more round on #{pr}, which spent its fix rounds: extension "
+                  f"{n} of {MAX_EXTENSIONS} (its runs cap is now {cap}). One fix round now, with the rest of the comment as its hint."),
         "resumed": (f"{MORE_MARK}\nThe autopilot resumes #{pr}, ready for review, below its cap (it ran {runs} of {cap} "
                     f"times), with no new extension: one fix round now, with the rest of the comment as its hint."),
     }
@@ -11079,15 +11085,19 @@ def checks_log_text(pr, logs):
                            "the change made it fail: fix it in the change (its code or its tests), never by weakening or skipping the check.", logs)
 
 
-def rounds_spent(max_rounds, checks=False):
+def rounds_spent(max_rounds, checks=False, more=True):
     """The comment of a fix round past `autopilot-rounds` (#741), which hands
     the pull request to a person: its checks still fail, or its review still
-    blocks. A cap end (#696: CAP, first). Pure."""
+    blocks. While it has extensions left (`more`, #1642), the way past it
+    names `/autopilot more` too; past the last, only taking it over. A cap
+    end (#696: CAP, first). Pure."""
+    way = (f" Or a maintainer who decides comments `{MORE} <hint>` on the issue: one more round, which reads the hint "
+           f"(at most {MAX_EXTENSIONS} extensions).") if more else ""
     if checks:
         return stop_body(f"The autopilot spent its {max_rounds} rounds and its checks still fail: a person takes it from here.", "",
-                         "Fix what the failed checks at its head say and push, or take the pull request over.", mark=CAP, lead="")
+                         f"Fix what the failed checks at its head say and push, or take the pull request over.{way}", mark=CAP, lead="")
     return stop_body(f"The autopilot spent its {max_rounds} rounds and the review still blocks: a person takes it from here.", "",
-                     "Settle the review's open threads (a fix pushed, or an answer on each), or take the pull request over.", mark=CAP, lead="")
+                     f"Settle the review's open threads (a fix pushed, or an answer on each), or take the pull request over.{way}", mark=CAP, lead="")
 
 
 def conflict_note(conflicts, default, work=False):
@@ -12202,6 +12212,11 @@ A class on html.
            "`/claim`" in more_reply("spent", "u", "8", 15) and "closes the pull request" in more_reply("spent", "u", "8", 15),
            more_plan(True, {}, True, 5, False, False)["reply"], more_plan(True, {}, False, 5, True, False)["reply"]),
           ({"go": True, "reply": "extended", "cap": 15}, "spent", True, "below", "hand"))
+    check("#1642 C1 C2: a ready pull request whose rounds are spent gets one round as an extension, none past the last; a draft is still below",
+          (more_plan(True, {}, True, 5, False, False, True, True), more_plan(True, {"extensions": [ext856] * 2}, True, 5, False, False, True, True)["reply"],
+           more_plan(True, {}, True, 5, False, False, False, True)["reply"], more_plan(True, {}, True, 5, False, False, True, False)["reply"],
+           "one more round" in more_reply("round", "u", "8", 10, n=1)),
+          ({"go": True, "reply": "round", "cap": 10}, "spent", "below", "resumed", True))
     check("#856 C5: the cap's comment names /autopilot more while an extension is left, never after",
           ("`/autopilot more <hint>`" in cap_comment("the cap is 5"), "/autopilot more" in cap_comment("the cap is 15", 5, False),
            cap_comment("the cap is 5").startswith(CAP)), (True, False, True))
@@ -12695,6 +12710,10 @@ A class on html.
           ("spent its 5 rounds and its checks still fail" in rounds_spent(5, True), "review" in rounds_spent(5, True),
            "spent its 5 rounds and the review still blocks" in rounds_spent(5), rounds_spent(5).endswith(AI_LINE), rounds_spent(5, True).endswith(AI_LINE)),
           (True, False, True, True, True))
+    check("#1642 C4: the rounds stop names /autopilot more while an extension is left, never after",
+          ("`/autopilot more <hint>`" in rounds_spent(5), "`/autopilot more <hint>`" in rounds_spent(5, True),
+           "/autopilot more" in rounds_spent(5, more=False), "/autopilot more" in rounds_spent(5, True, False)),
+          (True, True, False, False))
     # #561 C9: a person's open pull request that closes the issue holds it:
     # the autopilot does not start, and the board names them.
     held9 = ns(prs=[theirs561], spec=True)
@@ -19840,8 +19859,18 @@ def main(argv):
         print(f"waits for the model's usage limit until {model_when(reset)}")
         return 0
     if argv[:1] == ["rounds-spent"]:
-        # MAX, the rounds cap; CHECKS, true on a check round (#741).
-        print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true"))
+        # MAX, the rounds cap; CHECKS, true on a check round (#741); PR,
+        # whose board says whether extensions are left (#1642): a board
+        # edited by hand reads as none left, one that cannot be read leaves
+        # the way in, as cap-comment does.
+        more = True
+        if pr:
+            try:
+                st, intact = board_state(repo, pr, "pr")
+                more = intact and len(extensions(st)) < MAX_EXTENSIONS
+            except RuntimeError as err:
+                print(f"::warning::{err}", file=sys.stderr)
+        print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true", more))
         return 0
     if argv[:1] == ["next-run"]:
         # PR (#479, #802): from its board, `runs=` the next run's number,
@@ -21049,12 +21078,14 @@ def main(argv):
         st, intact = board_state(repo, target, "pr")
         counted = run_numbers(st, intact)[1]
         at_cap = counted is not None and counted >= runs_cap(cap, st)
-        plan = more_plan(True, st, intact, cap, at_cap, said_before, ready)
+        # #1642: its fix rounds spent, read from the intact board.
+        rounds_out = intact and int(st.get("rounds") or 0) >= int(pol.get("autopilot-rounds", 3))
+        plan = more_plan(True, st, intact, cap, at_cap, said_before, ready, rounds_out)
         if not plan["go"]:
             return reply(plan["reply"], pr=target, cap=plan["cap"] or cap, runs=counted or 0)
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         entry = {"by": login, "at": now, "comment": os.environ.get("COMMENT_URL", "")}
-        extended = plan["reply"] == "extended"
+        extended = plan["reply"] in ("extended", "round")
         given = {"extensions": extensions(st) + [entry]} if extended else {}
         # #1104: the continue runs a ready pull request only as a fix round,
         # which it starts from an answer to its stop on its board (#1009).
@@ -21113,7 +21144,7 @@ def main(argv):
             raise
         if not extended:
             return reply("resumed", pr=target, cap=plan["cap"], runs=counted or 0)
-        return reply("extended", pr=target, cap=plan["cap"], runs=counted, n=len(extensions(st)) + 1)
+        return reply(plan["reply"], pr=target, cap=plan["cap"], runs=counted, n=len(extensions(st)) + 1)
     if argv[:1] == ["workflows-check"]:
         # #1304: the `workflows` job of autopilot.yml, after `apply`, on a
         # fresh runner that runs none of the pull request's code. The patch

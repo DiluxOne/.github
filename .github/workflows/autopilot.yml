@@ -1541,9 +1541,9 @@ jobs:
               # comment says its checks still fail, not that the review blocks.
               checks=true
               [ "${QUEUE:-}" = true ] || python3 .dx-central/scripts/autopilot.py checks-failed >/dev/null || checks=false
-              gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$(MAX="$max" CHECKS="$checks" python3 .dx-central/scripts/autopilot.py rounds-spent)" >/dev/null
+              gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$(MAX="$max" CHECKS="$checks" PR="$PR" python3 .dx-central/scripts/autopilot.py rounds-spent)" >/dev/null
               [ -z "${ISSUE:-}" ] || [ -z "${OPEN_TO_CLAIM:-}" ] || gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "${OPEN_TO_CLAIM:-}" >/dev/null || true
-              no_round "#$PR's $max fix rounds are spent." "a person takes it (needs-human)"
+              no_round "#$PR's $max fix rounds are spent." "a person takes it (needs-human), or a maintainer gives it one more round (\`/autopilot more <hint>\` on the issue)"
             fi
             # #479: a round for a pull request the merge queue dropped runs
             # only when a check failed in its last merge group (not for a
