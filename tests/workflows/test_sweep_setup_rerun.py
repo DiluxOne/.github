@@ -205,3 +205,43 @@ def test_the_sweep_runs_the_step_with_the_latest_release():
     assert "engine-ref.py latest" in body and 'LATEST_REF="$latest"' in body
     assert "sweep setup-rerun" in body
     assert "${{ matrix.repo }}" not in body.split("run: |", 1)[1], "untrusted values reach run: through env: alone"
+
+
+# C2 -------------------------------------------------------------------------
+
+def test_green_after_the_rerun_continues_the_round():
+    ap = autopilot()
+    board = stopped(setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B)
+    assert ap.setup_rerun(pr(green_nodes()), board, LABELS, ENGINE_B)[0] == "continue"
+    # Green after the re-run even when a newer release came out meanwhile.
+    assert ap.setup_rerun(pr(green_nodes()), board, LABELS, ENGINE_C)[0] == "continue"
+    # Still running: not yet.
+    assert ap.setup_rerun(pr(running_nodes()), board, LABELS, ENGINE_B)[0] == ""
+
+
+def test_the_sweep_takes_needs_human_off_and_continues_the_issue(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(green_nodes()), board=stopped(setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B))
+    assert w.ap.main(["sweep", "setup-rerun"]) == 0
+    assert ["issue", "edit", "7", "--repo", "o/r", "--add-label", "autopilot:continue"] in w.calls, w.calls
+    assert ["api", "-X", "DELETE", "repos/o/r/issues/8/labels/needs-human"] in w.calls, w.calls
+    # The continue is asked for before needs-human comes off.
+    order = [i for i, c in enumerate(w.calls) if "autopilot:continue" in c or c[-1:] == ["repos/o/r/issues/8/labels/needs-human"]]
+    assert "autopilot:continue" in w.calls[order[0]]
+    assert not w.reran()
+    st = w.board()
+    assert not any(st.get(k) for k in ("setup_stop", "setup_stop_head", "setup_stop_ref", "setup_rerun_head", "setup_rerun_ref")), st
+
+
+def test_a_continue_that_cannot_be_asked_for_leaves_needs_human_on(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, pr(green_nodes()), board=stopped(setup_rerun_head=HEAD, setup_rerun_ref=ENGINE_B))
+    real = w.ap.gh
+
+    def refusing(*args, input_text=None):
+        if [str(x) for x in args[:2]] == ["issue", "edit"]:
+            raise RuntimeError("HTTP 502")
+        return real(*args, input_text=input_text)
+
+    monkeypatch.setattr(w.ap, "gh", refusing)
+    assert w.ap.main(["sweep", "setup-rerun"]) == 1
+    assert not any(c[:3] == ["api", "-X", "DELETE"] for c in w.calls)
+    assert w.board().get("setup_rerun_head") == HEAD, "kept, so the next sweep tries again"
