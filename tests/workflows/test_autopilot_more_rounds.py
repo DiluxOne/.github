@@ -71,3 +71,21 @@ def test_c2_after_all_its_extensions_no_round_starts_and_the_reply_says_so(tmp_p
     assert not any("labels/needs-human" in c for c in w.calls), w.calls
     [reply] = w.replies()
     assert "already had its 2 extensions" in reply and "no more runs or rounds" in reply, reply
+
+
+def test_c3_someone_who_does_not_decide_changes_nothing(tmp_path, monkeypatch):
+    w = spent_world(tmp_path, monkeypatch)
+    before = board(w.fx, 8)
+    assert w.more("fork-dev", "1", "/autopilot more\nTry X.") == 0
+    assert board(w.fx, 8) == before
+    assert not continues(w) and "needs-human" in w.pr_labels
+    assert not any("--add-label" in c or "--remove-label" in c or "labels/needs-human" in c for c in w.calls), w.calls
+    assert not any(c.startswith(("pr edit", "pr comment")) for c in w.calls), w.calls
+    [reply] = w.replies()
+    assert "<!-- dx-autopilot-more-refused -->" in reply and "more runs or rounds" in reply and ISSUE_URL in reply, reply
+    # Once answered, a repeat gets nothing at all.
+    w.comments.append({"author": {"login": "dilux-bot[bot]"}, "createdAt": "2026-12-12T17:34:00Z",
+                       "body": reply.split("--body ", 1)[1]})
+    w.calls.clear()
+    assert w.more("fork-dev", "1", "/autopilot more\nTry X.") == 0
+    assert board(w.fx, 8) == before and not w.replies() and not continues(w), w.calls

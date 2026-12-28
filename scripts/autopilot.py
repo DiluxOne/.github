@@ -1915,7 +1915,7 @@ def more_reply(kind, issue_url, pr="", cap=0, runs=0, policy_cap=5, n=0, unread=
     claim = (f"Anyone may `/claim` this issue and finish it with their own code (CONTRIBUTING.md), "
              f"or a maintainer closes the pull request.")
     texts = {
-        "refused": (f"{MORE_REFUSED}\nThanks. A maintainer decides whether the autopilot gets more runs on this issue "
+        "refused": (f"{MORE_REFUSED}\nThanks. A maintainer decides whether the autopilot gets more runs or rounds on this issue "
                     f"(`who-decides`), and will read this: {issue_url}"),
         "unread": (f"{MORE_UNREAD}\nThe autopilot gets no more runs for now: who decides could not be read ({unread}). "
                    f"Comment `{MORE}` again in a while."),
