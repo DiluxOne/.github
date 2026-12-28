@@ -16644,10 +16644,15 @@ def default_head_jobs(repo, workflows=None):
     head, each with its workflow's name), as main-red reads them (#1068 C5);
     with WORKFLOWS, names, only the jobs of those workflows' runs (#1578:
     GitHub files the runs of comments and labels under that head too, one
-    call each). Raises when one could not be read."""
+    call each). Only the runs whose event stands for the default branch
+    (MAIN_EVENTS) are read (#1827): a pull request's own pipeline runs on
+    `workflow_run`, which GitHub files under the default branch's head, and
+    its failure is not the default branch's. Raises when one could not be
+    read."""
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
     runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
+    runs = [r for r in runs if r.get("event") in MAIN_EVENTS]
     jobs = []
     for r in runs:
         if workflows is not None and r.get("name") not in workflows:
