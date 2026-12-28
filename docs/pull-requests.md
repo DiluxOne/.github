@@ -265,10 +265,17 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    the issue says which evidence is missing, with questions answered in
    words. An Access is a check lost (removed or loosened) or a grant, not
    a check added (`when: lost`), or a REST route whose
-   `permission_callback` lets anyone in. Only the engine's controls stay a
-   person's there: `.github/autonomy.yml`, `.github/review-policy.yml`,
+   `permission_callback` lets anyone in. The engine's controls there
+   (`.github/autonomy.yml`, `.github/review-policy.yml`,
    `.github/CODEOWNERS`, `.claude/**`, the `dx:org` block of `AGENTS.md`
-   and a workflow that widens a permission, a secret or a trigger. A Spec
+   and a workflow that widens a permission, a secret or a trigger) take
+   #1421's path (#1544): each is an ask of the second review, which must
+   find the accepted issue asks for it; with no second review at the
+   head it runs (`second review missing`), one not asked goes back as a
+   round (`widening not asked`) and then is asked in words on the issue,
+   and nobody is asked for a merge. G7 reads the product's policy at the
+   base, with the central scripts, and a control merges only within the
+   lane's own caps there; a `security` label keeps it a person's. A Spec
    that no longer matches its seal goes through G3 again (`respec`, also
    with `needs-human`: the edit is the person's answer) and is
    sealed again only when everyone who edited the issue since the bot

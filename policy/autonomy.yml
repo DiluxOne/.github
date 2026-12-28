@@ -25,8 +25,9 @@
 # autopilot, and once its rounds are spent the issue asks in words; nobody
 # is asked for a merge. An issue labelled `security` is still a person's
 # to merge. The release lane's scenarios, not a person's stamp, are what
-# hold such a change before v7 moves. In any other repository nothing
-# changes here: its protected paths follow #1391.
+# hold such a change before v7 moves. In any other repository its
+# protected paths follow #1391, and its controls #1544: `accepted` is the
+# person's only step there too.
 # The list holds in this repository, where those paths are the engine; in
 # any other, G7 protects its workflows, its own policy files and the paths
 # its own .github/autonomy.yml adds here, so a product's scripts/ is
@@ -368,8 +369,11 @@ lanes:
   # reasons ask for evidence instead of a person (scripts/autonomy.py
   # evidence_asked; a second review by another model, and the reason's
   # test run green by a required check), and so does a Critical issue;
-  # only the engine's controls (CONTROLS_ELSEWHERE, the dx:org block, a
-  # workflow that widens) stay a person's. The same holds for `delegated`.
+  # #1544: the engine's controls there (CONTROLS_ELSEWHERE, the dx:org
+  # block, a workflow that widens) ask the second review as #1421 does
+  # here (engine_asks), judged by the base branch's policy and within the
+  # lane's own `merge`; nobody is asked for a merge, and a `security`
+  # label keeps them a person's. The same holds for `delegated`.
   # #1421: in DiluxOne/.github, a `person-only` path or a widening asks the
   # second review (autonomy.py engine_asks) instead of a person, and merges
   # only when it finds the accepted issue asks for each one; an issue of a
@@ -383,7 +387,8 @@ lanes:
     # #1229: in DiluxOne/.github only, a protected path merges within these
     # caps when the change widens nothing and touches no `person-only` path;
     # #1421: or, with either, once the second review finds the accepted
-    # issue asks for each one. `high`
+    # issue asks for each one; #1544: in a product, a control or a
+    # widening the same way, never above the lane's own `merge`. `high`
     # because the review's floor for every protected path is high whatever
     # the change: the checks, not the rating, are what hold it.
     constitution-merge: {max-risk: high, max-complexity: high}
@@ -413,7 +418,7 @@ lanes:
     evidence: The parent's acceptance by a person, read from its history, and the sub-issue's link to it.
     merge: {max-risk: high, max-complexity: high}
     ceiling: {max-risk: high, max-complexity: high}
-    # #1229, #1421: as human-issue, in DiluxOne/.github only.
+    # #1229, #1421, #1544: as human-issue.
     constitution-merge: {max-risk: high, max-complexity: high}
 
   # Mechanical sync pull requests (#155): the Task issue and the pull request

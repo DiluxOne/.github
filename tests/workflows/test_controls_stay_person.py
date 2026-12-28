@@ -1,10 +1,11 @@
-"""#1391 C11: what defines the controls stays a person's. In
-DiluxOne/.github, a `person-only` path waits for a person as today; inside
-a product, the engine's controls (.github/autonomy.yml,
+"""#1391 C11, as #1544 changes it: what defines the controls. In
+DiluxOne/.github, a `person-only` path asks the second review (#1421).
+Inside a product, the engine's controls (.github/autonomy.yml,
 .github/review-policy.yml, CODEOWNERS and the agents' settings, the
 organisation's block of AGENTS.md, a workflow that widens a permission or
-a secret) wait for a person whatever evidence the pull request brings: a
-second review and green tests do not merge them."""
+a secret) ask the second review too, for a person's accepted issue, never
+a person's merge; they stay a person's outside the person's lanes, with a
+`security` label, and for a pull request the bot did not open."""
 import importlib.util
 import sys
 from pathlib import Path
@@ -83,21 +84,37 @@ def test_c11_a_person_only_path_here_asks_the_second_review_not_a_person():
         assert not ok and f"Controls: {path}" in why and "a person merges it" not in why, (path, why)
 
 
-def test_c11_a_products_controls_wait_for_a_person_with_every_evidence():
+def test_c11_a_products_controls_ask_the_second_review_not_a_person():
     for path in (".github/autonomy.yml", ".github/review-policy.yml", ".github/CODEOWNERS", ".claude/settings.json"):
         ok, why = decide(THERE, [path, "src/player.php"])
-        assert not ok and why.startswith(f"Rules: {path}: ") and why.endswith("a person merges it"), (path, why)
-        assert ap.fixable_refusal(why) == "", why
+        assert not ok and f"Controls: {path}" in why and "a person" not in why, (path, why)
 
 
-def test_c11_the_organisations_block_and_a_widening_workflow_wait_too():
-    ok, why = decide(THERE, ["AGENTS.md", "src/player.php"],
-                     ["AGENTS.md: a line of the organisation's block (between its dx:org markers) changed"])
-    assert not ok and why.startswith("Rules: AGENTS.md: ") and why.endswith("a person merges it"), why
+def test_c11_the_organisations_block_and_a_widening_workflow_ask_it_too():
+    line = "AGENTS.md: a line of the organisation's block (between its dx:org markers) changed"
+    ok, why = decide(THERE, ["AGENTS.md", "src/player.php"], [line])
+    assert not ok and f"Widens: {line}" in why and "a person" not in why, why
     ok, why = decide(THERE, [".github/workflows/ci.yml", "src/player.php"], [".github/workflows/ci.yml: job a gets contents: write"])
-    assert not ok and why.startswith("Access: .github/workflows/ci.yml: ") and why.endswith("a person merges it"), why
+    assert not ok and "Widens: .github/workflows/ci.yml: job a gets contents: write" in why and "a person" not in why, why
     ok, why = decide(THERE, [".github/workflows/ci.yml", "src/player.php"], ["unknown"])
-    assert not ok and why.endswith("a person merges it"), why
+    assert not ok and "Widens: unknown" in why and "a person" not in why, why
+
+
+def test_c11_a_products_control_stays_a_persons_with_a_security_label():
+    files = sorted({".github/review-policy.yml", "src/player.php", TEST})
+    ok, why = ap.decide(THERE, SPEC, "medium", "medium", "false", "true", files, files, "", ap.BOT, "human-issue",
+                        issue_type="Bug", criteria_verdict={"C1": True}, sensitive=[], widening=[], issue_labels=["security"],
+                        head_checks={CHECK: "success", ap.TEST_FIRST_CHECK: "success"}, required_checks=[CHECK, ap.TEST_FIRST_CHECK],
+                        decl=DECL, pr_type="fix", head_sha=HEAD, review_reasons=autonomy.review_reasons(FIRST), second_review=SECOND)
+    assert not ok and why.endswith("a person merges it") and "Rules: .github/review-policy.yml" in why, why
+
+
+def test_c11_a_products_control_stays_a_persons_outside_the_persons_lanes():
+    may, why = autonomy.constitution_merge(THERE, "platform", [".github/review-policy.yml"], [], second=True)
+    assert not may and why.endswith("a person merges it"), why
+    ok, why = ap.decide(THERE, SPEC, "medium", "medium", "false", "true", [".github/review-policy.yml", TEST],
+                        [".github/review-policy.yml", TEST], "", "someone", "human-issue")
+    assert not ok and "opened by" in why, why
 
 
 def test_c11_the_controls_are_named():

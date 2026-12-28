@@ -183,7 +183,9 @@ def test_c2_a_workflow_permission_or_secret_is_access_with_its_file(tmp_path):
                             {".github/workflows/ci.yml": WF.replace("contents: read", "contents: write")})
     assert rc == 1 and lines and all(l.startswith(".github/workflows/ci.yml: ") for l in lines), lines
     ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines)
-    assert not ok and why.startswith("Access: .github/workflows/ci.yml: "), why
+    # #1544: a widening asks the second review by name, never a person.
+    assert not ok and why.startswith("second review missing: ") and "Widens: .github/workflows/ci.yml: " in why, why
+    assert "a person" not in why, why
 
 
 def test_c2_a_secret_passed_to_a_job_is_access(tmp_path):
@@ -191,7 +193,7 @@ def test_c2_a_secret_passed_to_a_job_is_access(tmp_path):
                             {".github/workflows/ci.yml": WF.replace("- run: make test", "- run: make test\n        env:\n          T: ${{ secrets.DEPLOY }}")})
     assert rc == 1, lines
     ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines)
-    assert not ok and why.startswith("Access: .github/workflows/ci.yml"), why
+    assert not ok and why.startswith("second review missing: ") and "Widens: .github/workflows/ci.yml" in why, why
 
 
 def sensitive(tmp_path, base, head):
@@ -283,7 +285,8 @@ def test_c4_a_line_of_the_organisations_block_is_rules(tmp_path):
     rc, lines = no_widening(tmp_path, {"AGENTS.md": AGENTS}, {"AGENTS.md": AGENTS.replace("Never push to main.", "Push to main when in a hurry.")})
     assert rc == 1 and lines == ["AGENTS.md: a line of the organisation's block (between its dx:org markers) changed"], lines
     ok, why = decide(widening=lines)
-    assert not ok and why.startswith("Rules: AGENTS.md: "), why
+    # #1544: the organisation's block asks the second review, never a person.
+    assert not ok and why.startswith("second review missing: ") and "Widens: AGENTS.md: " in why, why
 
 
 def test_c4_the_block_taken_out_is_rules(tmp_path):
@@ -308,7 +311,8 @@ def test_c4_a_person_only_path_of_the_organisations_repository_is_rules():
 def test_c4_a_product_repositorys_rules_files_are_rules():
     for path in (".github/autonomy.yml", ".github/review-policy.yml", ".claude/settings.json", ".github/CODEOWNERS"):
         ok, why = decide(files=(path, "src/player.php", TEST))
-        assert not ok and why.startswith(f"Rules: {path}: "), (path, why)
+        # #1544: a product's control asks the second review, never a person.
+        assert not ok and "second review" in why and "a person" not in why, (path, why)
     declared = autonomy.merge(ORG, {"constitution": ["src/billing/**"]}, PRODUCT)
     ok, why = decide(policy=declared, files=("src/billing/pay.php", TEST))
     # #1391: a product's own protected path is Rules, which asks a second review.
@@ -333,9 +337,10 @@ def test_c5_one_that_widens_waits(tmp_path):
                             {".github/workflows/ci.yml": WF.replace("on: [push]", "on: [push, pull_request_target]")})
     assert rc == 1 and lines, lines
     ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines)
-    assert not ok and why.startswith("Access: .github/workflows/ci.yml: "), why
+    # #1544: it waits on the second review, never on a person.
+    assert not ok and why.startswith("second review missing: ") and "Widens: .github/workflows/ci.yml: " in why, why
     ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=["unknown"])
-    assert not ok and why.startswith("Access: "), why
+    assert not ok and why.startswith("second review missing: ") and "a person" not in why, why
 
 
 PIN = "@" + "a" * 40
@@ -344,13 +349,13 @@ HELD = WF.replace("- run: make test", f"- uses: actions/checkout{PIN}\n      - r
 
 def access_waits(tmp_path, base, head, named):
     """BASE..HEAD of .github/workflows/ci.yml in a product repository: the
-    check names it (NAMED in its line), and G7 leaves it to a person as
-    Access, in both lanes."""
+    check names it (NAMED in its line), and G7 asks the second review for
+    it by name (#1544), in both lanes, never a person."""
     rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": base}, {".github/workflows/ci.yml": head})
     assert rc == 1 and any(l.startswith(".github/workflows/ci.yml: ") and named in l for l in lines), lines
     for lane in ("human-issue", "delegated"):
         ok, why = decide(files=(".github/workflows/ci.yml", "src/player.php", TEST), widening=lines, lane=lane)
-        assert not ok and why.startswith("Access: .github/workflows/ci.yml: "), why
+        assert not ok and why.startswith("second review missing: ") and "Widens: .github/workflows/ci.yml: " in why, why
 
 
 def test_c5_a_changed_run_in_a_job_with_a_secret_is_access(tmp_path):
@@ -379,7 +384,7 @@ def test_c5_a_file_under_workflows_that_is_no_workflow_is_access(tmp_path):
     rc, lines = no_widening(tmp_path, {".github/workflows/ci.yml": WF}, {".github/workflows/ci.yml": WF, ".github/workflows/run.sh": "make test\n"})
     assert rc == 1 and lines == [".github/workflows/run.sh: not a workflow file, which no check can read"], lines
     ok, why = decide(files=(".github/workflows/run.sh", "src/player.php", TEST), widening=lines)
-    assert not ok and why.startswith("Access: .github/workflows/run.sh: "), why
+    assert not ok and why.startswith("second review missing: ") and "Widens: .github/workflows/run.sh: " in why, why
 
 
 def test_c5_nothing_changes_in_the_organisations_repository_nor_in_another_lane(tmp_path):

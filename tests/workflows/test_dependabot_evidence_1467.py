@@ -218,9 +218,13 @@ def test_c2_the_step_reads_both_records(tmp_path):
 
 
 def asked(tmp_path, record, repo=PRODUCT, author=DEPENDABOT, branch="dependabot/npm_and_yarn/npm-1"):
-    """claude-review.yml's `Second review asked` on a pull request."""
+    """claude-review.yml's `Second review asked` on a pull request. #1544:
+    it reads what the change widens in a product too (no-widening.py,
+    whose merge base and `git show` of a file the base lacks it reads)."""
     ran = run(step("claude-review.yml", "second", job="review"), tmp_path,
-              stubs={"gh": gh([], LOCK, comments(record)), "git": 'case "$1" in diff) printf "package.json\\n" ;; *) exit 1 ;; esac'},
+              stubs={"gh": gh([], LOCK, comments(record)),
+                     "git": ('case "$1" in diff) printf "package.json\\n" ;; '
+                             'merge-base) echo base ;; show) echo "fatal: path does not exist in base" >&2; exit 128 ;; *) exit 1 ;; esac')},
               env={"GITHUB_REPOSITORY": repo, "DX_BOT_LOGIN": BOT, "PR": "9", "AUTHOR": author, "BRANCH": branch, "LABELS": "dependencies",
                    "BASE": BASE, "SHA": HEAD, "KIND": "", "GH_TOKEN": "t"})
     assert ran.code == 0, ran.stdout + ran.stderr

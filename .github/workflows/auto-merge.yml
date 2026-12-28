@@ -134,10 +134,15 @@ name: Auto-merge
 # reason's test run green by its required check; a `fix` or `feat` needs
 # "Test first" green. What is missing is a fix round (`refusal-fix`,
 # kind `evidence`); once the rounds are spent, `evidence-stop` says on the
-# issue which evidence is missing. Only the engine's controls (its
+# issue which evidence is missing. #1544: the engine's controls there (its
 # policies, CODEOWNERS, .claude/**, the dx:org block, a workflow that
-# widens) stay a person's there. A Spec no longer matching its seal asks
-# G3 again (`respec`) instead of a person.
+# widens) take #1421's path: `second review missing` asks the review of
+# the head again, `widening not asked` is a round (kind `widening`) and,
+# spent, `widening-stop` asks on the issue in words; nobody is asked for a
+# merge, and a `security` label keeps them a person's. The product's
+# policy is read at the base, so a pull request never judges itself. A
+# Spec no longer matching its seal asks G3 again (`respec`) instead of a
+# person.
 # Its merge decision is written to the receipts (scripts/receipts.py
 # merge-decision, #804: the lane's `merge` rule, the head, the policy's commit),
 # never a label, before auto-merge is enabled; one in force is withdrawn first.

@@ -2371,6 +2371,92 @@ def workflows_drop(repo, pr, entry, patch, why):
     return 0
 
 
+# #1544: the names a line of `no-widening.py workflow-patch` gives, which
+# the accepted PRD can ask for by name. Any other line (an unpinned action,
+# another owner's code, new or changed code that holds a secret, a file that
+# is no workflow, what could not be told, `*` or `(inherit)`) has none.
+WF_PERMS = re.compile(r"^(?:the workflow's permissions raised \(([^()]+)\)|job \S+ gets (.+) it did not have)$")
+WF_SECRETS = re.compile(r"^job \S+ reads or passes (.+)$")
+WF_TRIGGER = re.compile(r"^a new (\S+) trigger$")
+WF_NAME = re.compile(r"^[A-Za-z_][\w-]*$")
+
+
+def wf_token(text, name):
+    """Whether NAME is a whole token of TEXT (#1544): not part of a longer
+    word, a dotted name or a path. Pure."""
+    return re.search(r"(?<![\w./-])" + re.escape(name) + r"(?![\w/-])", text) is not None
+
+
+def workflows_named(lines, prd):
+    """The lines of LINES (`no-widening.py workflow-patch`'s) that the
+    accepted PRD asks for by name (#1544 C5), in their order: a permission
+    as `scope: write` (the line names the scope raised, never its level, so
+    only the highest counts), a secret as `secrets.X` or `X`, a trigger by
+    its name, each a whole token of the PRD's Scope or Acceptance criteria.
+    A line with no name to pull out is never named. Only the PRD's text is
+    read; the caller passes it only when its seal holds. Pure."""
+    text = "\n".join(t for h, t in schema.parse(prd or "")[0] if h in ("Scope", "Acceptance criteria"))
+    out = []
+    for line in lines or []:
+        line = str(line).strip()
+        what = line.partition(": ")[2] if WORKFLOW_LINE.match(line) else ""
+        names = []
+        m = WF_PERMS.match(what)
+        if m:
+            scopes = [x.strip() for x in (m.group(1) or m.group(2)).split(",")]
+            names = [[f"{x}: write"] for x in scopes] if all(WF_NAME.match(x) for x in scopes) else []
+        elif WF_SECRETS.match(what):
+            keys = [x.strip() for x in WF_SECRETS.match(what).group(1).split(",")]
+            names = [[f"secrets.{x}", x] for x in keys] if all(WF_NAME.match(x) for x in keys) else []
+        elif WF_TRIGGER.match(what) and WF_NAME.match(WF_TRIGGER.match(what).group(1)):
+            names = [[WF_TRIGGER.match(what).group(1)]]
+        if names and all(any(wf_token(text, n) for n in alts) for alts in names):
+            out.append(line)
+    return out
+
+
+WORKFLOW_LINE = re.compile(r"^\.github/workflows/[^/:\s]+\.ya?ml: ")
+
+
+def workflows_may_name(policy, labels):
+    """Whether a workflow patch's widening may be pushed when the PRD names
+    it (#1544 C5): only in a product (autonomy.is_product: never in the
+    organisation's own repository, whose engine path is #1421's), and only
+    for a person's accepted issue (autonomy.PERSON_LANES: its one `lane:`
+    label is a person's lane, or it carries none, so a person accepted it);
+    an issue of a policy lane, or one with more than one lane, never. The
+    issue's Spec scopes the push to "a person's accepted issue" in a
+    product. LABELS: the issue's label names. Pure."""
+    if not autonomy.is_product(policy or {}):
+        return False
+    lanes = [l[len("lane:"):] for l in labels or [] if isinstance(l, str) and l.startswith("lane:")]
+    return not lanes or (len(lanes) == 1 and lanes[0] in autonomy.PERSON_LANES)
+
+
+def workflows_prd(repo, number, policy=None):
+    """The accepted issue NUMBER's body when its PRD's seal holds
+    (`receipts.py verify-prd` says "match") and workflows_may_name lets it
+    name (a product, a person's lane), else "" (#1544): an edited issue,
+    one never sealed, one of a policy lane, the organisation's own or one
+    that cannot be read names nothing."""
+    if not number:
+        return ""
+    try:
+        issue = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "body,labels") or "{}")
+        body = issue.get("body") or ""
+        labels = [(l or {}).get("name") or "" for l in issue.get("labels") or []]
+    except (RuntimeError, ValueError, AttributeError, TypeError):
+        return ""
+    if not workflows_may_name(policy, labels):
+        return ""
+    tmp = os.path.join(os.environ.get("RUNNER_TEMP", tempfile.gettempdir()), f"workflows-prd-{number}.md")
+    with open(tmp, "w", encoding="utf-8") as fh:
+        fh.write(body)
+    seal = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "verify-prd"], capture_output=True, text=True,
+                          env=dict(os.environ, NUMBER=str(number), BODY=tmp, GITHUB_REPOSITORY=repo)).stdout.strip()
+    return body if seal == "match" else ""
+
+
 def workflows_refuse(repo, pr, entry, patch, lines, rc):
     """A patch that widens (or that the check could not read, which counts
     as a widening) is not pushed (#1304 C2): each widening goes on the board
@@ -3190,7 +3276,7 @@ def rollup_rest(read, repo, number, rollup, head=""):
 
 # #1391 C7: decide's rules, versioned: bumped whenever what G7 decides
 # changes, so a verdict an older engine gave is decided again.
-DECIDE_VERSION = "1421.2"
+DECIDE_VERSION = "1544.1"
 
 
 def verdict_digest(text=None, version=DECIDE_VERSION):
@@ -8050,11 +8136,13 @@ def second_review_asked(policy, files, labels, sensitive, record, body="", widen
     for one (autonomy.evidence_asked: git's reasons from FILES, LABELS and
     SENSITIVE, and the first review's RECORD at the head) or the issue
     (BODY) is marked Critical. Every `no` and nothing from git: False.
-    The controls (a person's anyway) ask none. #1421: in the engine, when
+    #1421: in the engine, when
     autonomy.engine_asks holds (a `person-only` path in FILES, a line of
     WIDENING, None being "unknown", C12, a reason) or the issue is
     Critical; a `security` label (a person's, C10) asks none, and a change
-    that touches no control and widens nothing pays for none (C7). Pure."""
+    that touches no control and widens nothing pays for none (C7). #1544:
+    in a product, a control or a line of WIDENING (None: none read, the
+    old callers) asks it too, but with a `security` label. Pure."""
     if policy.get("engine") and policy.get("where"):
         if autonomy.person_reasons(policy, [], labels, [], []):
             return False
@@ -8062,8 +8150,13 @@ def second_review_asked(policy, files, labels, sensitive, record, body="", widen
         return bool(asks) or criticality(body or "") == "critical"
     if not autonomy.is_product(policy):
         return False
-    if autonomy.controls(policy, files, []):
-        return False
+    # #1544: a control or a widening asks it as in the engine (engine_asks:
+    # CONTROLS_ELSEWHERE, each line of WIDENING); with a `security` (or
+    # another `person-merges`) label it stays a person's, and asks none.
+    if autonomy.controls(policy, files, [] if widening is None else list(widening)):
+        if autonomy.person_reasons(policy, [], labels, [], []):
+            return False
+        return True
     reasons = autonomy.person_reasons(policy, files, labels, [], sensitive)
     return bool(autonomy.evidence_asked(reasons, record)) or criticality(body or "") == "critical"
 
@@ -8613,6 +8706,12 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     head (merge-method.py pending_names), it is refused as merge-method.py
     CHECK_WAIT with their names and the head, a wait no person is asked
     about (merge-method.py wait); any other mix is refused as before.
+    #1544: in a product, the engine's controls and a widening
+    (autonomy.controls) ask the second review the same way
+    (autonomy.engine_asks, engine_refusal), with the evidence of #1391
+    beside them; a `security` or `person-merges` label keeps them a
+    person's. Its rules are the base branch's: the caller reads POLICY
+    there, and G7 runs from central.
     #1421 C6: MAIN_GUARD (engine_guard) is whether main's rules require its
     own verdict (engine_merge_ready);
     without it, the engine's change that touches a control or widens is
@@ -8677,7 +8776,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     elif product:
         held = autonomy.controls(policy, files, ["unknown"] if widening is None else list(widening))
         if held:
-            return False, autonomy.say_reasons(held)
+            # #1544: a control or a widening asks the second review, as in
+            # the engine (#1421), never a person; but a `security` (or
+            # another `person-merges`) label keeps it a person's.
+            labelled = autonomy.person_reasons(policy, [], list(issue_labels or []) + list(pr_labels or []), [], [])
+            if labelled:
+                return False, autonomy.say_reasons(labelled + held)
+            engine = autonomy.engine_asks(policy, files, ["unknown"] if widening is None else list(widening))
         reasons = autonomy.person_reasons(policy, files, list(issue_labels or []) + list(pr_labels or []), [], sensitive)
         asks = autonomy.asks_of(reasons, [] if review_reasons is False else review_reasons)
         if critical:
@@ -8702,7 +8807,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     # path is a person's, but in the reproduced bug's lane when the change
     # widens no permission, lane or limit; then its own caps apply.
     may, caps = autonomy.constitution_merge(policy, lane_name, protected, ["unknown"] if widening is None else list(widening),
-                                            second=engine_own)
+                                            second=engine_own or bool(engine))
     if not may and policy.get("engine") and policy.get("where") and not person_lane:
         # #1421 C9: in the engine, a change of an issue accepted by policy
         # that touches a control or widens asks for `accepted` on its issue;
@@ -8769,6 +8874,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         return False, "no test at the head for " + ", ".join(absent) + " (G6)"
     if unmet and not product:
         return False, "; ".join(why for _, why in unmet) + " (G6)"
+    if product and engine:
+        # #1544 C2: a control or a widening with no second review at this
+        # head: it runs at the head (rereview), and nobody is asked; ahead
+        # of the evidence, whose second review is the same one.
+        refused = engine_refusal(engine, None if second_review is False else second_review, head_sha)
+        if refused.startswith(SECOND_MISSING):
+            return False, refused
     if product:
         missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
                                    None if second_review is False else second_review)
@@ -8805,7 +8917,7 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             return False, "; ".join(f"{i}: {why}" for i, why in unmet_elsewhere) + " (G6)"
         if waits:
             return False, ELSEWHERE_WAIT + ", ".join(f"{i} {url}" for i, url in waits) + " (G6)"
-    if engine and main_guard is False:
+    if engine_own and engine and main_guard is False:
         return False, (f"{DECIDED_FROM_MAIN}it changes {'; '.join(engine)[:300]}, which only the verdict from main "
                        f"(merge-verdict.yml, dilux-gate's check `{ENGINE_MERGE_CHECK}`) lets merge: main's ruleset does not require it yet")
     passed = ", its required check green at the head" if head_checks is not None else ""
@@ -14401,6 +14513,25 @@ Clamp the value in Sum::add.
            engine_refusal(eng_asks, dict(q_rec, asked=dict(q_rec["asked"], **{q_ask: "unsure"})), "h").split(":")[0],
            engine_refusal(eng_asks, dict(q_rec, widens=["a token for '.families' in two jobs"]), "h").split(":")[0]],
           ["a 'b' 'c' 'd'", False, "", "widening not asked", "widening not asked", "widening not asked"])
+    wf_prd = "### Scope\n\n- `contents: write` and `secrets.DEPLOY` on a `workflow_dispatch`.\n\n### Out of scope\n\n- `issues: write`\n"
+    wf_at = ".github/workflows/n.yml: "
+    check("#1544 C5 workflows_named: a permission, a secret and a trigger the Scope names; nothing else, nothing outside it",
+          [workflows_named([wf_at + "job a gets contents it did not have", wf_at + "job a reads or passes DEPLOY",
+                            wf_at + "a new workflow_dispatch trigger"], wf_prd) == [wf_at + "job a gets contents it did not have",
+                                                                                   wf_at + "job a reads or passes DEPLOY",
+                                                                                   wf_at + "a new workflow_dispatch trigger"],
+           workflows_named([wf_at + "job a gets issues it did not have"], wf_prd),
+           workflows_named([wf_at + "the workflow's permissions raised (contents, issues)"], wf_prd),
+           workflows_named([wf_at + "x/y@v1 is not pinned to a full commit SHA", wf_at + "job a gets * it did not have",
+                            "the check could not tell (exit 2): x"], wf_prd + "x/y@v1 *"),
+           workflows_named([wf_at + "job a gets contents it did not have"], "")],
+          [True, [], [], [], []])
+    check("#1544 C5 workflows_may_name: a product's person's lane only; never the organisation's own, a policy lane or two lanes",
+          [workflows_may_name({"where": "o/r"}, ["accepted"]), workflows_may_name({"where": "o/r"}, ["lane:delegated"]),
+           workflows_may_name({"where": "o/r"}, ["lane:human-issue"]), workflows_may_name({"where": "o/r"}, ["lane:deps"]),
+           workflows_may_name({"where": "o/r"}, ["lane:human-issue", "lane:deps"]),
+           workflows_may_name({"where": "DiluxOne/.github", "engine": True}, ["accepted"]), workflows_may_name({}, ["accepted"])],
+          [True, True, True, False, False, False, False])
     check("#1421 C6 engine_merge_source: only a workflow_run of the default branch",
           [engine_merge_source("workflow_run", "refs/heads/main", "main"), engine_merge_source("pull_request", "refs/heads/main", "main"),
            engine_merge_source("workflow_run", "refs/heads/x", "main"), engine_merge_source("workflow_run", "refs/heads/main", "")],
@@ -21193,12 +21324,27 @@ def main(argv):
             return workflows_drop(repo, pr, entry, patch, "the patch no longer applies at the pull request's head")
         commit = workflows_commit(workdir, patch, pr)
         lines, rc = workflows_widening(workdir, head, commit)
-        if rc != 0:
+        asked = []
+        if rc == 1 and lines:
+            # #1544 C5: in a product, a widening a person's accepted issue
+            # asks for by name, its PRD read only when its seal holds, is
+            # pushed; its merge still waits for the second review's `yes`
+            # and G7 at the head. Elsewhere (the organisation's own, a
+            # policy lane's issue) it is refused as before.
+            named = workflows_named(lines, workflows_prd(repo, os.environ.get("NUMBER", ""), pol))
+            asked = lines if len(named) == len(lines) else []
+        if rc != 0 and not asked:
             return workflows_refuse(repo, pr, entry, patch, lines, rc)
+        if asked:
+            set_board(repo, pr, "pr", workflows_asked={"sha256": entry.get("sha256", ""), "lines": asked[:20]})
         if os.environ.get("GITHUB_OUTPUT"):
             with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
                 fh.write(f"go=true\nhead={head}\nbranch={view.get('headRefName')}\n")
-        print(f"#{pr}'s workflow patch widens nothing: it is pushed onto {head}.")
+        if asked:
+            print(f"#{pr}'s workflow patch widens only what its accepted issue asks for by name: it is pushed onto {head}, "
+                  "and the second review is asked for it at the head.\n" + "\n".join(asked))
+        else:
+            print(f"#{pr}'s workflow patch widens nothing: it is pushed onto {head}.")
         return 0
     if argv[:1] == ["workflows-push"]:
         # #1304: after `workflows-check` said go. The commit it made in
@@ -22107,9 +22253,10 @@ def main(argv):
     if argv[:1] == ["engine-asks"]:
         # #1421, for claude-review.yml's second brief: what the engine's
         # change asks the second review (its controls and widenings, from
-        # FILES and WIDENING), one per line; nothing outside the engine.
+        # FILES and WIDENING), one per line; #1544: in a product too
+        # (CONTROLS_ELSEWHERE and each widening); nothing elsewhere.
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
-        if pol.get("engine") and pol.get("where"):
+        if (pol.get("engine") and pol.get("where")) or autonomy.is_product(pol):
             for line in autonomy.engine_asks(pol, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else None):
                 print(line)
         return 0

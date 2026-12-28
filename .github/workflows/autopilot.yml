@@ -4430,7 +4430,9 @@ jobs:
           path: ${{ runner.temp }}/artifact
 
       # The patch applied at the head and checked; `go` only when it widens
-      # nothing.
+      # nothing, or (#1544) only what the accepted issue NUMBER asks for by
+      # name in its sealed PRD (receipts.py verify-prd, read with this
+      # job's token): its merge still waits for the second review and G7.
       - name: The check
         id: check
         env:
