@@ -1476,10 +1476,18 @@ def receipts_waits(repo, number, item, waits):
 
 def publish(text, view_repo):
     """The view, in the open `run:waiting` issue of VIEW_REPO: its body
-    rewritten, or the issue created and pinned."""
+    rewritten, or the issue created and pinned. #1630 C4: a body equal to
+    TEXT (line endings as `\\n`, trailing newlines aside) is not written
+    again, nor its label."""
+    found = gh("issue", "list", "--repo", view_repo, "--state", "open", "--label", LABEL, "--limit", "1", "--json", "number,body", "--jq", ".[0] // empty").strip()
+    view = json.loads(found) if found else {}
+    number = str(view.get("number") or "")
+    if number and _same_text(view.get("body"), text):
+        print(f"What waits: https://github.com/{view_repo}/issues/{number} (unchanged)")
+        _step_summary(text)
+        return
     gh("label", "create", LABEL, "--repo", view_repo, "--color", "C5DEF5", "--force",
        "--description", "What waits on whom (waiting.py): one pinned issue, its body rewritten on every event")
-    number = gh("issue", "list", "--repo", view_repo, "--state", "open", "--label", LABEL, "--limit", "1", "--json", "number", "--jq", ".[0].number // empty").strip()
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
         fh.write(text)
@@ -1495,6 +1503,18 @@ def publish(text, view_repo):
     finally:
         os.unlink(fh.name)
     print(f"What waits: https://github.com/{view_repo}/issues/{number}")
+    _step_summary(text)
+
+
+def _same_text(published, text):
+    """#1630 C4: whether the published body is TEXT, line endings as `\\n`
+    and trailing newlines aside. Pure."""
+    def norm(s):
+        return str(s or "").replace("\r\n", "\n").rstrip("\n")
+    return published is not None and norm(published) == norm(text)
+
+
+def _step_summary(text):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(text)

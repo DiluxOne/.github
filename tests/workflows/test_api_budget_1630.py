@@ -249,3 +249,44 @@ def test_c3_the_workflows_board_reads_ask_for_100_at_a_time(name):
     assert reads, name
     for line in reads:
         assert re.search(r'/comments\?per_page=100"', line), line
+
+
+# --- C4: "What waits" unchanged ----------------------------------------------
+
+def publish(monkeypatch, tmp_path, published, text):
+    """waiting.py publish with gh stood in: PUBLISHED is the open view's
+    body (None: no open view)."""
+    waiting = load("waiting_1630", "scripts/waiting.py")
+    calls = []
+
+    def gh(*args, **kw):
+        calls.append(args)
+        if args[:2] == ("issue", "list"):
+            return "" if published is None else json.dumps({"number": 12, "body": published})
+        if args[:2] == ("issue", "create"):
+            return "https://github.com/o/v/issues/13\n"
+        return ""
+    monkeypatch.setattr(waiting, "gh", gh)
+    summary = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary))
+    waiting.publish(text, "o/v")
+    writes = [c for c in calls if c[:2] in (("label", "create"), ("issue", "edit"), ("issue", "create"), ("issue", "pin"))]
+    return writes, summary.read_text(encoding="utf-8")
+
+
+def test_c4_the_same_view_writes_neither_the_issue_nor_its_label(monkeypatch, tmp_path, capsys):
+    writes, summary = publish(monkeypatch, tmp_path, "# What waits\r\n\r\n| a | b |\r\n\r\n", "# What waits\n\n| a | b |\n")
+    assert writes == []
+    assert "What waits: https://github.com/o/v/issues/12" in capsys.readouterr().out
+    assert summary == "# What waits\n\n| a | b |\n", "the step summary is written as today"
+
+
+def test_c4_a_changed_view_is_written_as_today(monkeypatch, tmp_path):
+    writes, _ = publish(monkeypatch, tmp_path, "# What waits\n\n| a |\n", "# What waits\n\n| a | b |\n")
+    assert [c[:2] for c in writes] == [("label", "create"), ("issue", "edit")]
+    assert writes[1][2] == "12"
+
+
+def test_c4_no_view_yet_is_created_and_pinned(monkeypatch, tmp_path):
+    writes, _ = publish(monkeypatch, tmp_path, None, "# What waits\n")
+    assert [c[:2] for c in writes] == [("label", "create"), ("issue", "create"), ("issue", "pin")]
