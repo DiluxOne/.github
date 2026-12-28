@@ -6370,7 +6370,9 @@ def ai_plugin_drift_test(check, conf, labels, block):
         if joined.startswith(f"api --paginate --slurp repos/o/{name}/rulesets"):
             return Out(json.dumps([[{"id": 1, "source_type": "Repository"}]]))
         if joined == f"{base}/rulesets/1":
-            return Out(json.dumps(owned))
+            # #1809: one whose entry names `required-checks` requires them.
+            wanted = required_checks_of(name)
+            return Out(json.dumps({**owned, **own_checks_body(wanted, required_verdict(name)), "id": 1} if wanted else owned))
         if joined.startswith("api --paginate --slurp orgs/o/rulesets"):
             return Out("[[]]")
         if joined.startswith(f"api --paginate --slurp repos/o/{name}/rules/branches/main"):
@@ -6386,7 +6388,18 @@ def ai_plugin_drift_test(check, conf, labels, block):
             return Out(json.dumps([{"name": str(l["name"]), "color": str(l["color"]), "description": str(l.get("description", ""))} for l in labels]))
         if joined == base:
             return Out(json.dumps(settings))
+        # #1809: its required checks come from a workflow that runs in the
+        # queue, seen on its last pull request.
+        wanted = required_checks_of(name) or []
+        if args[:2] == ("pr", "list") and wanted:
+            return Out(json.dumps([{"headRefOid": "s"}]))
+        if joined.startswith(f"api --paginate --slurp repos/o/{name}/actions/runs?head_sha=s") and wanted:
+            return Out(json.dumps([{"workflow_runs": [{"check_suite_id": 9, "path": OWN_SUITE}]}]))
+        if joined.startswith(f"api --paginate --slurp repos/o/{name}/commits/s/check-runs") and wanted:
+            return Out(json.dumps([{"check_runs": [{"name": c, "check_suite": {"id": 9}} for c in wanted]}]))
         return Out("", 1, "HTTP 404")
+
+    OWN_SUITE = ".github/workflows/own-suite.yml"
 
     def lines_for(name, cfg, dx=True, drop=None, policy=None, edit=None):
         global ORG, ORG_RULESETS
@@ -6394,6 +6407,8 @@ def ai_plugin_drift_test(check, conf, labels, block):
         repo = {"name": name, "defaultBranchRef": {"name": "main"}, "visibility": "PUBLIC"}
         callers = {p: t for p, t in new_callers({}, cfg, tree["kind"], "main", name=name).items() if p != drop}
         callers.update(edit(callers) if edit else {})
+        if required_checks_of(name):
+            callers[OWN_SUITE] = "on: [pull_request, merge_group]\njobs:\n  suite:\n    runs-on: ubuntu-latest\n    steps: [{run: 'true'}]\n"
         state.update(name=name, files=callers, policy=policy, makefile=makefile if tree["kind"] else ".PHONY: pre-pr\npre-pr:\n\ttrue\n",
                      **{"dx.mk": pre_pr.render_kind(tree["kind"]) if dx else None})
         saved_gh, saved_org, saved_rs = globals()["gh"], ORG, ORG_RULESETS
