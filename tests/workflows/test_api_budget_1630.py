@@ -378,3 +378,101 @@ def test_c5_the_sweep_makes_no_search_when_nothing_is_left(tmp_path):
 def test_c5_the_sweep_searches_when_an_item_is_left(tmp_path):
     ran = migration_step(tmp_path, graphql_answer({"o/a": [label("autopilot:waiting", issues=1)]}))
     assert [c for c in ran.of("gh") if c[:1] == ["search"]], ran.stdout
+
+
+# --- C6: a refused call in the log -------------------------------------------
+
+TOKEN = "ghs_s3cretT0kenValue"
+# The fake gh: with GH_DEBUG=api it writes gh's debug blocks (the request,
+# its token, the answer's headers and body) around its own stderr, as gh
+# does; the first $FAILS calls GitHub refuses for its rate limit.
+DEBUG_GH = r"""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if args[:2] == ["api", "rate_limit"]:
+    print('{"resources": {"core": {"limit": 15000, "remaining": 8644, "reset": 1}}}')
+    sys.exit(0)
+n_file = os.environ["T"] + "/n"
+n = int(open(n_file).read()) if os.path.exists(n_file) else 0
+open(n_file, "w").write(str(n + 1))
+refused = n < int(os.environ.get("FAILS", "1"))
+debug = os.environ.get("GH_DEBUG") == "api"
+err = sys.stderr
+if debug:
+    err.write("[git remote -v]\n")
+    err.write("* Request at 2026-12-25 02:54:00 +0000 UTC\n* Request to https://api.github.com/repos/o/r/contents/x\n")
+    err.write("> GET /repos/o/r/contents/x HTTP/1.1\n> Authorization: token " + os.environ["TOKEN"] + "\n\n")
+    if refused:
+        err.write("< HTTP/2.0 403 Forbidden\n< X-Ratelimit-Limit: 15000\n< X-Ratelimit-Remaining: 0\n")
+        err.write("< X-Ratelimit-Reset: 1798772400\n< X-Ratelimit-Resource: core\n< X-Ratelimit-Used: 15000\n\n")
+        err.write('{"message": "API rate limit exceeded ' + os.environ["TOKEN"] + '"}\n\n')
+    else:
+        err.write("< HTTP/2.0 200 OK\n< X-Ratelimit-Limit: 15000\n< X-Ratelimit-Remaining: 8000\n\n{}\n\n")
+    err.write("* Request took 120ms\n")
+if refused:
+    err.write("gh: API rate limit exceeded for installation ID 1. (HTTP 403)\n")
+    sys.exit(1)
+err.write(os.environ.get("OWN", ""))
+print("ok")
+sys.exit(int(os.environ.get("RC", "0")))
+"""
+
+
+def wrapped(tmp_path, *args, **env):
+    import os
+    import subprocess
+    import sys as _sys
+    fake = tmp_path / "fake"
+    fake.mkdir(parents=True, exist_ok=True)
+    (fake / "gh").write_text(DEBUG_GH)
+    (fake / "gh").chmod(0o755)
+    full = {k: v for k, v in os.environ.items() if not k.startswith(("DX_", "GITHUB_", "GH_"))}
+    full.update({"PATH": f"{fake}:{os.environ['PATH']}", "T": str(tmp_path), "TOKEN": TOKEN, "GH_TOKEN": TOKEN,
+                 "DX_RATE_SLACK": "0", "DX_RATE_BACKOFF": "0"})
+    full.update({k: str(v) for k, v in env.items()})
+    return subprocess.run(["bash", str(ROOT / "scripts/gh-wait.sh"), *args], env=full, capture_output=True, text=True, timeout=60)
+
+
+def test_c6_a_refused_call_logs_its_rate_limit_and_no_token(tmp_path):
+    ran = wrapped(tmp_path, "api", "repos/o/r/contents/x")
+    assert ran.returncode == 0 and ran.stdout == "ok\n", ran.stderr
+    assert "gh: refused by GitHub's rate limit: resource=core, limit=15000, remaining=0, reset=1798772400 (2027-01-01T03:00:00Z)" in ran.stderr
+    assert TOKEN not in ran.stderr + ran.stdout
+    for debug in ("* Request", "> ", "< ", "Authorization", "[git remote -v]", '"message"'):
+        assert debug not in ran.stderr, debug
+    # Read as a refusal from gh's own line, and waited for, as before.
+    assert "gh: GitHub's API rate limit (primary) is spent" in ran.stderr
+
+
+def test_c6_gh_s_own_stderr_is_forwarded_byte_for_byte(tmp_path):
+    own = "warning: one\n\nlast line, no newline"
+    ran = wrapped(tmp_path, "api", "repos/o/r/x", FAILS=0, OWN=own, RC=3)
+    assert ran.returncode == 3 and ran.stderr == own and ran.stdout == "ok\n"
+    ran = wrapped(tmp_path / "nl", "api", "repos/o/r/x", FAILS=0, OWN="gh: Not Found (HTTP 404)\n", RC=1)
+    assert ran.stderr == "gh: Not Found (HTTP 404)\n"
+    ran = wrapped(tmp_path / "none", "api", "repos/o/r/x", FAILS=0)
+    assert ran.stderr == ""
+
+
+def test_c6_a_value_that_is_not_a_word_is_logged_as_unknown(tmp_path):
+    awk = (ROOT / "scripts/gh-wait.sh").read_text(encoding="utf-8")
+    assert "^[A-Za-z0-9_]+$" in awk
+    (tmp_path / "n").write_text("0")
+    gh = DEBUG_GH.replace("X-Ratelimit-Resource: core", "X-Ratelimit-Resource: co re;" + TOKEN[:4] + "$(x)")
+    fake = tmp_path / "fake"
+    fake.mkdir()
+    (fake / "gh").write_text(gh)
+    (fake / "gh").chmod(0o755)
+    import os
+    import subprocess
+    full = {k: v for k, v in os.environ.items() if not k.startswith(("DX_", "GITHUB_", "GH_"))}
+    full.update({"PATH": f"{fake}:{os.environ['PATH']}", "T": str(tmp_path), "TOKEN": TOKEN, "DX_RATE_SLACK": "0", "DX_RATE_BACKOFF": "0"})
+    ran = subprocess.run(["bash", str(ROOT / "scripts/gh-wait.sh"), "api", "x"], env=full, capture_output=True, text=True, timeout=60)
+    assert "resource=?, limit=15000" in ran.stderr, ran.stderr
+
+
+def test_c6_a_caller_s_own_gh_debug_is_left_alone(tmp_path):
+    ran = wrapped(tmp_path, "api", "repos/o/r/contents/x", GH_DEBUG="1")
+    assert ran.returncode == 0
+    assert "refused by GitHub's rate limit" not in ran.stderr
+    assert "gh: GitHub's API rate limit (primary) is spent" in ran.stderr

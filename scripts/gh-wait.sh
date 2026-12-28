@@ -52,6 +52,15 @@
 #       on a pull request's (#1533: the merge decision or the review, the
 #       `rate-limited` jobs of auto-merge.yml and claude-review.yml), so the
 #       hourly sweep runs that job again once.
+#       #1630 C6: each call runs under GH_DEBUG=api (unless the caller
+#       set GH_DEBUG: then nothing of it is read or changed); its debug
+#       lines (from gh's `* Request at` to its `* Request took`, and its
+#       `[cmd …]` lines) never reach the output, and gh's own stderr is
+#       forwarded byte for byte (split_debug). A call refused for a rate
+#       limit logs one line, `gh: refused by GitHub's rate limit:
+#       resource=…, limit=…, remaining=…, reset=… (<iso>)`, from the
+#       X-Ratelimit-* headers of the refused answer (403 or 429), each value
+#       `?` unless it is a word: never a header, a body or a token.
 #   gh-wait.sh --until RESET      sleeps until RESET (epoch seconds) plus
 #       DX_RATE_SLACK, at most DX_RATE_UNTIL_MAX seconds (4500): the job
 #       that writes the board waits there for a fresh limit. A RESET that is
@@ -474,11 +483,72 @@ print(" ".join(out))
   return 0
 }
 
-# Runs gh once, its stdin from $feed, its output into $tmp (run's).
+# #1630 C6: gh's stderr under GH_DEBUG=api (RAW) split in two. Every line
+# from gh's `* Request at` to its `* Request took`, and each `[cmd …]` line
+# of gh's verbose output, is debug: never forwarded. Every other line is
+# gh's own, written to ERR byte for byte (a last line with no newline keeps
+# none). To LIMITS, one line: the resource, limit, remaining and reset of
+# the last answer with status 403 or 429 (each `?` unless it matches
+# ^[A-Za-z0-9_]+$); nothing when there is none. No other debug line, so no
+# header, body or token, ever leaves this function.
+split_debug() {
+  local raw=$1 err=$2 limits=$3 nonl=0
+  : > "$limits"
+  [ ! -s "$raw" ] || [ -z "$(tail -c 1 "$raw")" ] || nonl=1
+  awk -v err="$err" -v limits="$limits" -v nonl="$nonl" '
+    function word(line,   v) { v = line; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t\r]+$/, "", v); return (v ~ /^[A-Za-z0-9_]+$/) ? v : "?" }
+    function head(line, name) { return tolower(substr(line, 1, length(name))) == name }
+    BEGIN { inb = 0; out = 0; last = 0; got = 0 }
+    {
+      if (!inb && $0 ~ /^\* Request at /) { inb = 1; status = ""; r = l = m = s = "?"; last = 0; next }
+      if (inb) {
+        if ($0 ~ /^\* Request took /) { inb = 0; if (status == "403" || status == "429") { R = r; L = l; M = m; S = s; got = 1 } }
+        else if ($0 ~ /^< HTTP\/[0-9.]+ [0-9][0-9][0-9]/) { split($0, a, " "); status = a[3] }
+        else if (head($0, "< x-ratelimit-resource:")) r = word($0)
+        else if (head($0, "< x-ratelimit-limit:")) l = word($0)
+        else if (head($0, "< x-ratelimit-remaining:")) m = word($0)
+        else if (head($0, "< x-ratelimit-reset:")) s = word($0)
+        last = 0; next
+      }
+      if ($0 ~ /^\[[A-Za-z][^]]*\]$/) { last = 0; next }
+      printf "%s%s", (out ? "\n" : ""), $0 > err; out = 1; last = 1
+    }
+    END {
+      if (out && !(last && nonl)) printf "\n" > err
+      if (!out) printf "" > err
+      if (got) printf "%s %s %s %s\n", R, L, M, S > limits
+    }' "$raw"
+}
+
+# #1630 C6: the line a call refused for a rate limit leaves in the log,
+# from the refused answer's headers (split_debug's LIMITS); nothing when
+# the caller set GH_DEBUG (no headers read).
+log_refusal() {
+  local limits=$1 r l m s when="?"
+  [ -f "$limits" ] || return 0
+  read -r r l m s < "$limits" 2>/dev/null || { r="?"; l="?"; m="?"; s="?"; }
+  case ${s:-?} in ''|*[!0-9]*) ;; *) when=$(iso "$s") ;; esac
+  echo "gh: refused by GitHub's rate limit: resource=${r:-?}, limit=${l:-?}, remaining=${m:-?}, reset=${s:-?} ($when)" >&2
+}
+
+# Runs gh once, its stdin from $feed, its output into $tmp (run's). Unless
+# the caller set GH_DEBUG, under GH_DEBUG=api, its stderr split by
+# split_debug (#1630 C6).
 invoke() {
-  if [ "$feed" = /dev/stdin ]; then "$@" > "$tmp/out" 2> "$tmp/err"
-  else "$@" < "$feed" > "$tmp/out" 2> "$tmp/err"
+  rm -f "$tmp/limits"
+  if [ -n "${GH_DEBUG:-}" ]; then
+    if [ "$feed" = /dev/stdin ]; then "$@" > "$tmp/out" 2> "$tmp/err"
+    else "$@" < "$feed" > "$tmp/out" 2> "$tmp/err"
+    fi
+    return
   fi
+  local rc=0
+  if [ "$feed" = /dev/stdin ]; then GH_DEBUG=api "$@" > "$tmp/out" 2> "$tmp/raw" || rc=$?
+  else GH_DEBUG=api "$@" < "$feed" > "$tmp/out" 2> "$tmp/raw" || rc=$?
+  fi
+  split_debug "$tmp/raw" "$tmp/err" "$tmp/limits"
+  rm -f "$tmp/raw"
+  return "$rc"
 }
 
 run() {
@@ -518,6 +588,7 @@ run() {
       local why
       why=$(job_refused "$tmp/err" "$tmp/out")
       if [ -n "$why" ]; then
+        [ "$why" != "rate limit" ] || log_refusal "$tmp/limits"
         echo "gh: the job's token could not read \`gh ${1:-} ${2:-}…\` ($why): read again with the step's token." >&2
         job_token_off "$why" "$tgt"
         use=0
@@ -567,6 +638,7 @@ run() {
       continue
     fi
     tries=$((tries + 1))
+    log_refusal "$tmp/limits"
     reset=""
     [ "$kind" != primary ] || reset=$(reset_of "$gh")
     if [ -n "$reset" ] && [ "$reset" -gt "$now" ]; then
@@ -731,6 +803,11 @@ FAKE
     GITHUB_REPOSITORY=o/r GH_REPO='' DX_SERVER_RETRY_WRITES=1 own_read /dev/null "$(GH_REPO='' target_of ${c#*|})" ${c#*|} || rc=1
     check "$rc" "$want" "own_read: ${c#*|}"
   done
+  # #1630 C6: the debug lines split off, gh's own kept as they are.
+  printf '[git remote -v]\n* Request at x\n> Authorization: token SECRET\n< HTTP/2.0 429 Too Many\n< X-Ratelimit-Resource: graphql\n< X-Ratelimit-Limit: 5000\n< X-Ratelimit-Remaining: 0\n< X-Ratelimit-Reset: 17$\n\n{"x": "SECRET"}\n* Request took 1ms\nown\n\nlast' > "$t/raw"
+  split_debug "$t/raw" "$t/err" "$t/limits"
+  check "$(od -An -c "$t/err" | tr -d ' \n')" 'own\n\nlast' "split_debug: gh's own stderr, byte for byte"
+  check "$(cat "$t/limits")" "graphql 5000 0 ?" "split_debug: the refused answer's limits, a value that is no word as ?"
   rc=0; reads_stdin api x -F "body=@-" || rc=1; check "$rc" 0 "body=@- reads stdin"
   rc=0; reads_stdin pr view 1 || rc=1; check "$rc" 1 "pr view reads none"
   [ "$fails" -eq 0 ] || { echo "$fails failed"; exit 1; }
