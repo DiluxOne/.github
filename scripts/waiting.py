@@ -83,6 +83,12 @@ What blocks a pull request, read from GitHub, the first that applies:
                        `merge_failed` on its board): its method
                        could not be read, or `gh pr merge`
                        failed; the board's text says which      the maintainer
+  waits for the        the merge decision at its head waits    the checks
+  required check(s)    for a required check still queued or
+                       in progress (#1623: merge-method.py
+                       wait, `check_wait` on its board); once
+                       none runs, the next sweep decides it
+                       again                                  the autopilot
   a person's merge     the merge decision at its head said
   (the decision's)     `A human merges this one` (#1282:
                        merge-method.py person, `person_merges`
@@ -555,6 +561,23 @@ def elsewhere_wait(board, head):
     return {**wait, "urls": urls} if urls else None
 
 
+# #1623: a merge decision that waits for a required check still queued or
+# in progress at the head (merge-method.py wait, the board's `check_wait` at
+# `check_wait_head`): on those checks while one runs, then on the sweep.
+CHECK_WAIT = "waits for the required check(s) {names}"
+CHECK_WAIT_SWEEP = "its required checks finished: decided again by the next sweep"
+
+
+def check_wait(board, head):
+    """The check names of the board's `check_wait` at HEAD (#1623), or
+    []: none at another head, or once a later decision wrote its own
+    outcome (`decision` not `wait`). Pure."""
+    if not isinstance(board, dict) or not head or board.get("check_wait_head") != head or board.get("decision") != "wait":
+        return []
+    names = board.get("check_wait")
+    return [str(n) for n in names if isinstance(n, str) and n] if isinstance(names, list) else []
+
+
 def blocker_of(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
@@ -701,6 +724,14 @@ def blocker_of(pr, rounds=None, deciders=None):
     failed = str(board.get("merge_failed") or "")
     if failed and head and board.get("merge_failed_head") == head:
         return failed, MAINTAINER
+    # #1623: the decision at this head waits for a required check still
+    # queued or in progress (merge-method.py wait): those checks while one
+    # runs, then the next sweep's decision; never a person.
+    waits = check_wait(board, head)
+    if waits:
+        if state in ("PENDING", "EXPECTED") and not checks_idle(rollup):
+            return CHECK_WAIT.format(names=", ".join(f"`{n}`" for n in waits)), CHECKS
+        return CHECK_WAIT_SWEEP, AUTOPILOT
     # #1282: the decision at this head left the merge to a person, while
     # GitHub may still expect a check: the maintainer's merge, and why.
     person = str(board.get("person_merges") or "")
@@ -1445,10 +1476,18 @@ def receipts_waits(repo, number, item, waits):
 
 def publish(text, view_repo):
     """The view, in the open `run:waiting` issue of VIEW_REPO: its body
-    rewritten, or the issue created and pinned."""
+    rewritten, or the issue created and pinned. #1630 C4: a body equal to
+    TEXT (line endings as `\\n`, trailing newlines aside) is not written
+    again, nor its label."""
+    found = gh("issue", "list", "--repo", view_repo, "--state", "open", "--label", LABEL, "--limit", "1", "--json", "number,body", "--jq", ".[0] // empty").strip()
+    view = json.loads(found) if found else {}
+    number = str(view.get("number") or "")
+    if number and _same_text(view.get("body"), text):
+        print(f"What waits: https://github.com/{view_repo}/issues/{number} (unchanged)")
+        _step_summary(text)
+        return
     gh("label", "create", LABEL, "--repo", view_repo, "--color", "C5DEF5", "--force",
        "--description", "What waits on whom (waiting.py): one pinned issue, its body rewritten on every event")
-    number = gh("issue", "list", "--repo", view_repo, "--state", "open", "--label", LABEL, "--limit", "1", "--json", "number", "--jq", ".[0].number // empty").strip()
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as fh:
         fh.write(text)
@@ -1464,6 +1503,18 @@ def publish(text, view_repo):
     finally:
         os.unlink(fh.name)
     print(f"What waits: https://github.com/{view_repo}/issues/{number}")
+    _step_summary(text)
+
+
+def _same_text(published, text):
+    """#1630 C4: whether the published body is TEXT, line endings as `\\n`
+    and trailing newlines aside. Pure."""
+    def norm(s):
+        return str(s or "").replace("\r\n", "\n").rstrip("\n")
+    return published is not None and norm(published) == norm(text)
+
+
+def _step_summary(text):
     if os.environ.get("GITHUB_STEP_SUMMARY"):
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as fh:
             fh.write(text)

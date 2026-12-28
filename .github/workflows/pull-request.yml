@@ -260,6 +260,7 @@ jobs:
       - run: bash kinds/wordpress-plugin/wp-core.sh --test
       - run: bash kinds/wordpress-plugin/images.sh --test
       - run: python3 kinds/wordpress-plugin/wp-env-relay.py --test
+      - run: python3 kinds/wordpress-plugin/plugin-folder.py --test
       - run: python3 scripts/test-first.py --test
       # A test cuts a workflow's text between two literals (#845): it tests
       # the wording, not the step. No test may: KNOWN in the script is
@@ -274,6 +275,8 @@ jobs:
       - run: python3 scripts/flow-numbers.py --test
       - run: bash scripts/triage-brief.sh --test
       - run: python3 scripts/sync-repos.py --test
+      # #1809: how many jobs one workflow run can have at once.
+      - run: python3 scripts/run-jobs.py --test
       - run: bash scripts/dx.sh --test
       - run: python3 scripts/pre-pr.py --test
       - run: python3 scripts/security-gate.py --test

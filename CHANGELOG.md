@@ -2,6 +2,50 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.65.1](https://github.com/DiluxOne/.github/releases/tag/v7.65.1) · 2026-12-28
+
+### Fixes
+
+- the bug reproduced from #1815 ([#1818](https://github.com/DiluxOne/.github/pull/1818))
+- the bug reproduced from #1812 ([#1817](https://github.com/DiluxOne/.github/pull/1817))
+- the bug reproduced from #1827 ([#1829](https://github.com/DiluxOne/.github/pull/1829))
+
+## [7.65.0](https://github.com/DiluxOne/.github/releases/tag/v7.65.0) · 2026-12-28
+
+### Features
+
+- the merge queue and a limit of jobs at once are the standard ([#1810](https://github.com/DiluxOne/.github/pull/1810))
+
+### Fixes
+
+- a decision taken while a check runs sends a green pull request to… ([#1804](https://github.com/DiluxOne/.github/pull/1804))
+
+### Maintenance
+
+- release v7.65.0 ([#1830](https://github.com/DiluxOne/.github/pull/1830))
+- release v7.64.1 ([#1814](https://github.com/DiluxOne/.github/pull/1814))
+
+## [7.64.1](https://github.com/DiluxOne/.github/releases/tag/v7.64.1) · 2026-12-28
+
+### Fixes
+
+- the bug reproduced from #1782 ([#1805](https://github.com/DiluxOne/.github/pull/1805))
+
+### Maintenance
+
+- release v7.64.0 ([#1808](https://github.com/DiluxOne/.github/pull/1808))
+
+## [7.64.0](https://github.com/DiluxOne/.github/releases/tag/v7.64.0) · 2026-12-27
+
+### Features
+
+- work waits its turn on a busy runner pool instead of spending fix… ([#1776](https://github.com/DiluxOne/.github/pull/1776))
+
+### Fixes
+
+- release scenario accepted-spec fails ([#1800](https://github.com/DiluxOne/.github/pull/1800))
+- a red check inherited from main stops the autopilot and asks a per… ([#1787](https://github.com/DiluxOne/.github/pull/1787))
+
 ## [7.63.8](https://github.com/DiluxOne/.github/releases/tag/v7.63.8) · 2026-12-27
 
 ### Fixes
@@ -10,6 +54,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.63.8 ([#1781](https://github.com/DiluxOne/.github/pull/1781))
 - release v7.63.7 ([#1777](https://github.com/DiluxOne/.github/pull/1777))
 
 ## [7.63.7](https://github.com/DiluxOne/.github/releases/tag/v7.63.7) · 2026-12-27
