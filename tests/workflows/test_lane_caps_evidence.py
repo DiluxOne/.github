@@ -129,3 +129,24 @@ def test_c2_a_second_review_that_blocks_or_of_another_head_is_missing():
 def test_c2_a_red_test_at_the_head_is_not_above_the_cap():
     ok, why = decide(checks={CHECK: "failure"})
     assert not ok and "above the lane" not in why, why
+
+
+def test_c3_within_the_caps_merges_on_its_own_with_no_second_review():
+    for risk, complexity in (("medium", "medium"), ("low", "low")):
+        ok, why = decide(risk=risk, complexity=complexity, second=None)
+        assert ok, why
+        assert "evidence for" not in why and "second review" not in why and "a person" not in why, why
+        assert why.startswith(f"merges by policy: lane {LANE}, risk {risk}, complexity {complexity}"), why
+
+
+def test_c3_within_the_caps_no_second_review_is_paid_for():
+    no = {"answer": "no", "file": "", "line": 0, "why": ""}
+    record = {"sha": HEAD, "risk": "medium", "complexity": "medium",
+              "reasons": {k: dict(no) for k in ("security", "access", "rules", "no-way-back")}}
+    assert not ap.second_review_asked(THERE, ["src/name.js", "package.json", CRIT], [f"lane:{LANE}"], [], record, SPEC)
+
+
+def test_c3_the_engine_within_its_caps_merges_as_today():
+    engine = autonomy.merge(ORG, {}, "DiluxOne/.github")
+    ok, why = decide(risk="medium", second=None, policy=engine)
+    assert ok, why
