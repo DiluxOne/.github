@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1812,
+  "prd_sha256": "d57c0847f0a18d48c85a91d038805cbdbefd51876ae159fcd90710db5a6889ae",
+  "prd": "### Problem\n\nOne leftover pull request stops almost all the work on the engine, `expedite` included, and only a person closing it by hand frees the queue.\n\n### Scope\n\n- Whether an open autopilot pull request holds the core when the issue it closes is closed.\n\n### Out of scope\n\n- Closing the leftover pull request, or deleting its branch.\n- A stopped ready pull request whose issue is open (#1770).\n- The order of the core's queue and how many issues start at once.\n\n### Acceptance criteria\n\nC1: Given an open draft of the autopilot that changes the core and whose issue is closed, when an accepted issue that shares that part of the core is weighed, then the draft does not hold it and the issue starts.\nC2: Given the same pull request ready for review instead of a draft, when that issue is weighed, then it does not hold it either.\nC3: Given an open autopilot pull request whose issue is open and accepted, when that issue is weighed, then it keeps holding the core as today.\nC4: Given an open autopilot pull request whose issue's state cannot be read, when that issue is weighed, then it keeps holding the core.\nC5: Given a pull request that let go of the core because its issue was closed, when the issue is opened again and is still accepted, then it waits its turn after the others that hold the core.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-28T01:41:34Z",
+  "policy": "DiluxOne/.github@3cb25ec43310",
+  "blocked_by": []
+}
