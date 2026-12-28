@@ -61,7 +61,7 @@ def busy(gh, number, monkeypatch, cache, fresh=False):
         monkeypatch.setenv("DX_RUNS_FRESH", "1")
     else:
         monkeypatch.delenv("DX_RUNS_FRESH", raising=False)
-    return load("autopilot_1630", "scripts/autopilot.py").runs_busy(REPO, number, gh)
+    return load("autopilot_1630", "scripts/autopilot.py").runs_busy(REPO, number, gh, cache=str(cache))
 
 
 def test_c1_each_runs_jobs_are_read_once_in_a_pass(tmp_path, monkeypatch):
@@ -112,12 +112,14 @@ def test_c1_the_cache_is_one_repositorys(tmp_path, monkeypatch):
         other.append(args)
         return "" if args[:2] == ("run", "list") else ""
     monkeypatch.setenv("DX_RUNS_CACHE", str(cache))
-    assert ap.runs_busy("o/other", 7, elsewhere) == []
+    assert ap.runs_busy("o/other", 7, elsewhere, cache=str(cache)) == []
     assert len([c for c in other if c[:2] == ("run", "list")]) == 2
 
 
-def test_c1_without_a_cache_every_call_reads(monkeypatch):
-    monkeypatch.delenv("DX_RUNS_CACHE", raising=False)
+def test_c1_without_a_cache_every_call_reads(monkeypatch, tmp_path):
+    # Only the verb reads DX_RUNS_CACHE: another caller of runs_busy (a
+    # split's end, the waiting view) reads GitHub every time.
+    monkeypatch.setenv("DX_RUNS_CACHE", str(tmp_path / "runs.json"))
     gh = GitHub()
     ap = load("autopilot_1630_nocache", "scripts/autopilot.py")
     ap.runs_busy(REPO, 7, gh)
@@ -476,3 +478,17 @@ def test_c6_a_caller_s_own_gh_debug_is_left_alone(tmp_path):
     assert ran.returncode == 0
     assert "refused by GitHub's rate limit" not in ran.stderr
     assert "gh: GitHub's API rate limit (primary) is spent" in ran.stderr
+
+
+def test_c1_the_verb_reads_the_pass_s_cache(tmp_path, monkeypatch, capsys):
+    ap = load("autopilot_1630_verb", "scripts/autopilot.py")
+    gh = GitHub()
+    monkeypatch.setattr(ap, "gh", gh)
+    monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
+    monkeypatch.setenv("DX_RUNS_CACHE", str(tmp_path / "runs.json"))
+    monkeypatch.delenv("DX_RUNS_FRESH", raising=False)
+    for n in ("7", "8"):
+        monkeypatch.setenv("NUMBER", n)
+        assert ap.main(["runs-busy"]) == 0
+    assert capsys.readouterr().out == "11\n12\n"
+    assert len(gh.jobs_of("11")) == 1 and len(gh.lists()) == 2

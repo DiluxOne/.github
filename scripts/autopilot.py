@@ -5297,18 +5297,20 @@ def sweep_dispatch(repo, number, workflow_ref):
     return ["workflow", "run", "autopilot-sweep.yml", "--repo", f"{owner}/.github", "--ref", ref, "-f", f"repo={repo}", "-f", f"number={number}"]
 
 
-def runs_busy(repo, number, run=None):
+def runs_busy(repo, number, run=None, cache=""):
     """#934 C1: the ids of the issue's autopilot runs queued or in progress
     (claim.py's `autopilot_runs`: their prep job is named for the issue),
     for autopilot-sweep.yml, which leaves such a draft for the next pass.
     RUN stands in for `gh` (a test's); any read that fails raises, so the
-    sweep treats the issue as busy rather than updating it under a run."""
+    sweep treats the issue as busy rather than updating it under a run.
+    CACHE (#1630 C1): the pass's file of runs, the verb's DX_RUNS_CACHE;
+    other callers read GitHub every time."""
     claim = _load("claim_runs", "claim.py")
 
     def strict(*args, input_text=None, check=True):
         return (run or gh)(*args, input_text=input_text)
     claim.gh = strict
-    return claim.autopilot_runs(repo, number)
+    return claim.autopilot_runs(repo, number, cache)
 
 
 # #1439: the runner pool's capacity, policy/autonomy.yml `autopilot-capacity`
@@ -20046,7 +20048,7 @@ def main(argv):
         # (NUMBER) autopilot runs queued or in progress, one per line;
         # exits 1 when they cannot be read.
         try:
-            ids = runs_busy(repo, number)
+            ids = runs_busy(repo, number, cache=os.environ.get("DX_RUNS_CACHE", ""))
         except (RuntimeError, OSError) as err:
             print(f"runs-busy: the runs could not be read ({err})", file=sys.stderr)
             return 1

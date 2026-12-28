@@ -611,13 +611,14 @@ def search_count(*query):
     return int(gh("api", "-X", "GET", "search/issues", "-f", "q=" + " ".join(query), "--jq", ".total_count").strip() or 0)
 
 
-def autopilot_runs(repo, number):
+def autopilot_runs(repo, number, cache_path=""):
     """The autopilot's runs in progress for the issue: their prep job is
     named for it (autopilot.yml). The jobs come from the API: `gh run view`
     looks the run's workflow up in the repository, and gets a 404 for the
     organisation's required one (#1689).
 
-    #1630 C1: with DX_RUNS_CACHE (a file the sweep names for one pass), the
+    #1630 C1: with CACHE_PATH (DX_RUNS_CACHE, a file the sweep names for
+    one pass, given by `autopilot.py runs-busy` alone), the
     runs queued or in progress (the state) and each run's job names are
     kept per repository, so a pass reads a run's jobs once. DX_RUNS_FRESH=1
     reads the state again (just before a run is started or touched); the
@@ -625,7 +626,7 @@ def autopilot_runs(repo, number):
     job's name never changes. An empty list of jobs is not kept (GitHub may
     not list a queued run's jobs yet). A read that fails raises as before,
     and nothing of it is kept."""
-    path = os.environ.get("DX_RUNS_CACHE") or ""
+    path = cache_path or ""
     cache = _runs_cache_read(path) if path else {}
     entry = cache.get(repo) if isinstance(cache.get(repo), dict) else {}
     jobs_seen = entry.get("jobs") if isinstance(entry.get("jobs"), dict) else {}
