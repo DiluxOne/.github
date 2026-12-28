@@ -13,8 +13,13 @@
 #      into the container as base64 on the command line (a fixed text: no
 #      input reaches the container's shell), or a site's /wp-admin/ is a
 #      404 and a browser cannot reach the network's other sites;
-#   3. the plugin, SLUG (the checkout's folder name, which wp-env mounts it
-#      under), activated with --network.
+#   3. the plugin activated with --network, under the name wp-env mounts
+#      it under (#1823): SLUG (the checkout's folder name), unless the
+#      `mappings` of .wp-env.json, with .wp-env.override.json merged over
+#      it as wp-env does, map exactly one `wp-content/plugins/<name>` to
+#      the checkout itself (`.`, `./`, or a path whose real path is the
+#      working folder): then <name>, held to the same folder-name pattern.
+#      A file that is missing or not JSON leaves SLUG.
 # Idempotent: "Test first" runs the way at the base and at the head.
 #
 #   network-setup.sh SLUG     from the checkout, after `npx wp-env start`
@@ -23,9 +28,42 @@ set -euo pipefail
 
 wp() { npx wp-env run tests-cli wp "$@"; }
 
+# The name wp-env mounts the checkout under, from the mappings of
+# .wp-env.json and .wp-env.override.json (the override's entry winning);
+# prints nothing when no single mapping points at the working folder.
+mapped_name() {
+  local here f maps='{}' m name value real found=()
+  command -v jq >/dev/null 2>&1 || return 0
+  here=$(pwd -P)
+  for f in .wp-env.json .wp-env.override.json; do
+    [ -f "$f" ] || continue
+    m=$(jq -c 'if type == "object" and (.mappings | type) == "object" then .mappings else {} end' "$f" 2>/dev/null) || continue
+    [ -n "$m" ] || continue
+    maps=$(jq -cn --argjson a "$maps" --argjson b "$m" '$a + $b') || return 0
+  done
+  while IFS=$'\t' read -r name value; do
+    [ -n "$name" ] && [ -n "$value" ] || continue
+    case "$value" in
+      . | ./) found+=("$name"); continue ;;
+    esac
+    real=$(cd -- "$value" 2>/dev/null && pwd -P) || continue
+    [ "$real" = "$here" ] && found+=("$name")
+  done < <(jq -r 'to_entries[]
+      | select(.key | test("^wp-content/plugins/[^/]+/?$"))
+      | select(.value | type == "string")
+      | [(.key | sub("^wp-content/plugins/"; "") | sub("/$"; "")), .value] | @tsv' <<<"$maps" 2>/dev/null)
+  [ "${#found[@]}" -eq 1 ] && printf '%s\n' "${found[0]}"
+  return 0
+}
+
 setup() {
-  local slug=${1:-} htaccess
+  local slug=${1:-} htaccess mapped
   [[ "$slug" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::network-setup.sh: not a plugin folder name: '$slug'" >&2; return 2; }
+  mapped=$(mapped_name)
+  if [ -n "$mapped" ]; then
+    [[ "$mapped" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "::error::network-setup.sh: the .wp-env.json mapping names no plugin folder: '$mapped'" >&2; return 2; }
+    slug=$mapped
+  fi
   wp core is-installed --network >/dev/null 2>&1 || wp core multisite-convert --title="Tests network"
   wp core is-installed --network >/dev/null 2>&1 \
     || { echo "::error::The tests site is not a network after converting it. WP-CLI's output above says why; the usual cause is a database that is not fresh (a wp-env volume kept from an earlier run, whose network already exists)." >&2; return 1; }
@@ -49,7 +87,8 @@ HTACCESS
 }
 
 self_test() {
-  local d fail=0 rc
+  local d fail=0 rc script co
+  script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
   d=$(mktemp -d)
   mkdir -p "$d/bin"
   # The stub: logs every call; `is-installed --network` answers from a
@@ -69,7 +108,7 @@ STUB
   each() {
     : > "$d/log"
     rc=0
-    PATH="$d/bin:$PATH" LOG="$d/log" STATE="$d/state" HTACCESS="$d/htaccess" bash "${BASH_SOURCE[0]}" "$@" >/dev/null 2>"$d/err" || rc=$?
+    PATH="$d/bin:$PATH" LOG="$d/log" STATE="$d/state" HTACCESS="$d/htaccess" bash "$script" "$@" >/dev/null 2>"$d/err" || rc=$?
   }
 
   rm -f "$d/state"
@@ -95,6 +134,45 @@ STUB
   t "before anything runs" "$(wc -l < "$d/log" | tr -d ' ')" 0
   each ''
   t "no slug is refused" "$rc" 2
+
+  # The name wp-env mounts the checkout under (#1823), from a checkout
+  # folder named my-plugin.
+  mkdir -p "$d/co/my-plugin" "$d/co/other"
+  co=$d/co/my-plugin
+  in_co() { pushd "$co" >/dev/null; each "$@"; popd >/dev/null; }
+  activated() { grep 'plugin activate' "$d/log" | sed 's/.*plugin activate \(.*\) --network/\1/'; }
+  : > "$d/state"
+  echo '{"mappings":{"wp-content/plugins/my-plugin-wordpress":"."}}' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "a mapping to . activates the mapped name" "$(activated)" my-plugin-wordpress
+  echo '{"mappings":{"wp-content/plugins/my-plugin-wordpress":"../my-plugin"}}' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "a mapping whose real path is the checkout activates the mapped name" "$(activated)" my-plugin-wordpress
+  echo '{"plugins":["."]}' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "no mapping keeps the given slug" "$(activated)" my-plugin
+  echo '{"mappings":{"wp-content/plugins/other":"../other"}}' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "a mapping of another plugin folder is ignored" "$(activated)" my-plugin
+  echo 'not json' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "a file that is not JSON keeps the given slug" "$(activated)" my-plugin
+  t "and the set-up still succeeds" "$rc" 0
+  echo '{"mappings":{"wp-content/plugins/a":".","wp-content/plugins/b":"./"}}' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "two mappings of the checkout keep the given slug" "$(activated)" my-plugin
+  echo '{"mappings":{"wp-content/plugins/my-plugin-wordpress":"."}}' > "$co/.wp-env.json"
+  echo '{"mappings":{"wp-content/plugins/my-plugin-wordpress":"../other","wp-content/plugins/my-plugin-pro":"."}}' > "$co/.wp-env.override.json"
+  in_co my-plugin
+  t "the override's mapping wins" "$(activated)" my-plugin-pro
+  rm -f "$co/.wp-env.override.json"
+  echo '{"mappings":{"wp-content/plugins/x;rm -rf ~":"."}}' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "a mapped name that is no folder name is refused" "$rc" 2
+  t "before anything runs" "$(wc -l < "$d/log" | tr -d ' ')" 0
+  echo '{"mappings":{"wp-content/plugins/my-plugin-wordpress":""}}' > "$co/.wp-env.json"
+  in_co my-plugin
+  t "an empty mapping is not the checkout" "$(activated)" my-plugin
 
   rm -rf "$d"
   if [ "$fail" -eq 0 ]; then echo "all tests passed"; else return 1; fi

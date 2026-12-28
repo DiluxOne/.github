@@ -117,7 +117,7 @@ def stand_in(ap, monkeypatch, conclusion):
         if args == ("api", f"repos/{REPO}/commits/main"):
             return json.dumps({"sha": "m" * 40})
         if args[:2] == ("api", f"repos/{REPO}/actions/runs?head_sha={'m' * 40}&per_page=100"):
-            return json.dumps({"workflow_runs": [{"id": 60, "name": "Pull request"}]})
+            return json.dumps({"workflow_runs": [{"id": 60, "name": "Pull request", "event": "push"}]})
         if args[:2] == ("api", f"repos/{REPO}/actions/runs/60/jobs?per_page=100"):
             return json.dumps([main_jobs(conclusion)])
         if args[:3] == ("api", "-X", "POST"):

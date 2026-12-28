@@ -695,7 +695,8 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
     hash are those of the first read; then reads it back, and a key another
     writer wrote over (a lost update) is written again. `changes` may be a
     callable of the fresh state (the migration's), applied as set_keys; an
-    empty result writes nothing. A state edited by hand raises HandEdited;
+    empty result writes nothing, and so does a text equal to the body just
+    read (#1630 C2). A state edited by hand raises HandEdited;
     after `attempts`, NotWritten. Returns the state written. Pure but for
     read, patch, nap and rand."""
     nap = nap or time.sleep
@@ -718,6 +719,10 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
             first = st if first is None else first
             want = merge_changes(st, first, ch)
         text = render(want)
+        # #1630 C2: the text already on GitHub is not written again, nor
+        # read again: what a write would leave there is there.
+        if cid is not None and text == body:
+            return want
         cid2, body2, at2 = read(True)
         if (cid2, at2, sha(body2 or "")) == (cid, at, sha(body or "")):
             patch(cid, text)
@@ -737,6 +742,70 @@ OLD_RE = re.compile(r"^autopilot:(?:(run|free|round)-([0-9]+)|(waiting|answered|
 def old_labels(labels):
     """The flow's old labels among `labels`. Pure."""
     return [str(l) for l in labels or [] if OLD_RE.match(str(l))]
+
+
+def migration_pending(nodes):
+    """#1630 C5: whether any label node ({name, issues {totalCount},
+    pullRequests {totalCount}}) that OLD_RE matches has an open item; a
+    count that cannot be read counts as one. Pure."""
+    for node in nodes or []:
+        if not isinstance(node, dict) or not OLD_RE.match(str(node.get("name") or "")):
+            continue
+        counts = [(node.get(k) or {}).get("totalCount") if isinstance(node.get(k), dict) else None for k in ("issues", "pullRequests")]
+        if any(not isinstance(c, int) or c > 0 for c in counts):
+            return True
+    return False
+
+
+# #1630 C5: one GraphQL query per page of repositories, the open issues and
+# pull requests of each `autopilot:` label. More pages than this is too many
+# to say none is left: the search runs, as before.
+MIGRATE_PAGES = 20
+_LABELS = 'labels(first: 100, query: "autopilot:") { pageInfo { hasNextPage } nodes { name issues(states: OPEN) { totalCount } pullRequests(states: OPEN) { totalCount } } }'
+MIGRATE_REPO_Q = "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { " + _LABELS + " } }"
+MIGRATE_OWNER_Q = ("query($owner: String!, $after: String) { repositoryOwner(login: $owner) { repositories(first: 50, after: $after) { "
+                   "pageInfo { hasNextPage endCursor } nodes { nameWithOwner " + _LABELS + " } } } }")
+
+
+def migrate_pending(args):
+    """#1630 C5, the verb `migrate-pending --repo O/R | --owner O`: whether
+    the #802 migration's search should run. Returns (pending, why): True
+    when an item carries a label it moves, and on any doubt (a read that
+    fails, a list cut by its page, more pages than MIGRATE_PAGES)."""
+    if len(args) != 2 or args[0] not in ("--repo", "--owner") or not args[1]:
+        return True, "usage: migrate-pending --repo OWNER/NAME | --owner OWNER"
+    try:
+        if args[0] == "--repo":
+            owner, _, name = args[1].partition("/")
+            data = gh("graphql", "-f", f"query={MIGRATE_REPO_Q}", "-f", f"owner={owner}", "-f", f"name={name}")
+            if not isinstance(data, dict) or data.get("errors"):
+                return True, "the labels could not be read"
+            labels = data["data"]["repository"]["labels"]
+            if labels["pageInfo"]["hasNextPage"]:
+                return True, f"{args[1]} has more labels than one page"
+            return migration_pending(labels["nodes"]), args[1]
+        after = None
+        for _ in range(MIGRATE_PAGES):
+            extra = ["-f", f"after={after}"] if after else []
+            data = gh("graphql", "-f", f"query={MIGRATE_OWNER_Q}", "-f", f"owner={args[1]}", *extra)
+            if not isinstance(data, dict) or data.get("errors"):
+                return True, "the labels could not be read"
+            repos = data["data"]["repositoryOwner"]["repositories"]
+            for repo in repos["nodes"]:
+                if repo["labels"]["pageInfo"]["hasNextPage"]:
+                    return True, f"{repo.get('nameWithOwner')} has more labels than one page"
+                if migration_pending(repo["labels"]["nodes"]):
+                    return True, str(repo.get("nameWithOwner"))
+            if not repos["pageInfo"]["hasNextPage"]:
+                return False, args[1]
+            after = repos["pageInfo"]["endCursor"]
+            if not after:
+                return True, "the next page of repositories could not be read"
+        return True, f"more than {MIGRATE_PAGES} pages of repositories"
+    except (RuntimeError, OSError, KeyError, TypeError, ValueError) as e:
+        # OSError: gh missing or not runnable. Uncaught, it would exit 1,
+        # which the sweep reads as "nothing left".
+        return True, f"the labels could not be read ({str(e)[:200]})"
 
 
 def state_from_labels(labels, state, core=None):
@@ -1235,7 +1304,7 @@ def bot_comments(repo, number):
         if os.path.exists(os.path.join(base, "board.md")):
             out.append((os.path.join(base, "board.md"), open(os.path.join(base, "board.md"), encoding="utf-8").read()))
         return out
-    out = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments",
+    out = subprocess.run(["gh", "api", "--paginate", f"repos/{repo}/issues/{number}/comments?per_page=100",
                           "--jq", '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '"))) | {id, body}'],
                          capture_output=True, text=True)
     if out.returncode != 0:
@@ -1742,6 +1811,10 @@ Normal
     was = ["autopilot", "autopilot:run-1", "autopilot:free-2", "autopilot:run-3", "autopilot:round-2", "autopilot:waiting", "autopilot:core-wait"]
     check("#802 C2 the old labels are the flow's seven, never `autopilot` or its continue",
           old_labels(was + ["autopilot:continue", "autopilot:run-x", "autopilot:waiting-x"]), was[1:])
+    node = lambda n, i, p: {"name": n, "issues": {"totalCount": i}, "pullRequests": {"totalCount": p}}  # noqa: E731
+    check("#1630 C5 the migration is pending only for an old label with an open item",
+          [migration_pending([node("autopilot:continue", 4, 1), node("autopilot:waiting", 0, 0)]),
+           migration_pending([node("autopilot:run-2", 0, 1)]), migration_pending([node("autopilot:catchup", None, 0)])], [False, True, True])
     moved = state_from_labels(was, {"waits": {"role": "the autopilot"}}, 5)
     check("#802 C2 their state: every run, the rounds, the question and the core, beside what was there",
           moved, {"waits": {"role": "the autopilot"}, "runs": [{"n": 1, "free": False}, {"n": 2, "free": True}, {"n": 3, "free": False}],
@@ -2141,7 +2214,7 @@ Normal
         moving["at"] += 1
         return 1, BOARD, moving["at"]
     try:
-        write_board(moving_read, lambda c, t: 1 / 0, lambda st: BOARD, {"b": 1, "a": 2}, nap=lambda s: None)
+        write_board(moving_read, lambda c, t: 1 / 0, lambda st: BOARD + state_block(st), {"b": 1, "a": 2}, nap=lambda s: None)
         check("#1441 write_board: a board that keeps changing is not written", "written", "not written")
     except NotWritten as e:
         check("#1441 write_board: 5 attempts, then NotWritten naming the keys", (e.attempts, e.keys, moving["at"]), (5, ["a", "b"], 10))
@@ -2170,6 +2243,13 @@ def main(argv):
 def _main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
+    if argv[:1] == ["migrate-pending"]:
+        # #1630 C5, for autopilot-sweep.yml: exit 0 when the #802
+        # migration should search (an item left, or a doubt), 1 when none
+        # of the organisation's open items carries a label it moves.
+        pending, why = migrate_pending(argv[1:])
+        print(f"The flow's old labels: {'an open item may carry one' if pending else 'no open item carries one'} ({why}).", file=sys.stderr)
+        return 0 if pending else 1
     mode = argv[0] if argv else ""
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     number = int(os.environ.get("NUMBER", "0") or 0)

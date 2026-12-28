@@ -5303,18 +5303,20 @@ def sweep_dispatch(repo, number, workflow_ref):
     return ["workflow", "run", "autopilot-sweep.yml", "--repo", f"{owner}/.github", "--ref", ref, "-f", f"repo={repo}", "-f", f"number={number}"]
 
 
-def runs_busy(repo, number, run=None):
+def runs_busy(repo, number, run=None, cache=""):
     """#934 C1: the ids of the issue's autopilot runs queued or in progress
     (claim.py's `autopilot_runs`: their prep job is named for the issue),
     for autopilot-sweep.yml, which leaves such a draft for the next pass.
     RUN stands in for `gh` (a test's); any read that fails raises, so the
-    sweep treats the issue as busy rather than updating it under a run."""
+    sweep treats the issue as busy rather than updating it under a run.
+    CACHE (#1630 C1): the pass's file of runs, the verb's DX_RUNS_CACHE;
+    other callers read GitHub every time."""
     claim = _load("claim_runs", "claim.py")
 
     def strict(*args, input_text=None, check=True):
         return (run or gh)(*args, input_text=input_text)
     claim.gh = strict
-    return claim.autopilot_runs(repo, number)
+    return claim.autopilot_runs(repo, number, cache)
 
 
 # #1439: the runner pool's capacity, policy/autonomy.yml `autopilot-capacity`
@@ -14860,10 +14862,15 @@ def _refresh_board(repo, number):
     env["BODY"] = tmp
     board = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "board"], env=env,
                            capture_output=True, text=True, check=True).stdout.strip()
-    ids = gh("api", f"repos/{repo}/issues/{number}/comments", "--paginate", "--jq",
-             '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '")) and (.body | startswith("<!-- dx-board -->"))) | .id').split()
-    if ids:
-        gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{ids[-1]}", "-f", f"body={board}")
+    # #1630 C2: the board's id and body read together; the same text is not
+    # written again.
+    found = [json.loads(line) for line in gh("api", f"repos/{repo}/issues/{number}/comments?per_page=100", "--paginate", "--jq",
+             '.[] | select(.user.type == "Bot" and (.user.login | startswith("' + org.APP + '")) and (.body | startswith("<!-- dx-board -->"))) | {id, body}').splitlines()
+             if line.strip()]
+    if found:
+        if (found[-1].get("body") or "") == board:
+            return
+        gh("api", "-X", "PATCH", f"repos/{repo}/issues/comments/{found[-1]['id']}", "-f", f"body={board}")
     else:
         gh("issue", "comment", str(number), "--repo", repo, "--body", board)
 
@@ -16663,10 +16670,15 @@ def default_head_jobs(repo, workflows=None):
     head, each with its workflow's name), as main-red reads them (#1068 C5);
     with WORKFLOWS, names, only the jobs of those workflows' runs (#1578:
     GitHub files the runs of comments and labels under that head too, one
-    call each). Raises when one could not be read."""
+    call each). Only the runs whose event stands for the default branch
+    (MAIN_EVENTS) are read (#1827): a pull request's own pipeline runs on
+    `workflow_run`, which GitHub files under the default branch's head, and
+    its failure is not the default branch's. Raises when one could not be
+    read."""
     default = json.loads(gh("api", f"repos/{repo}"))["default_branch"]
     sha = json.loads(gh("api", f"repos/{repo}/commits/{urllib.parse.quote(default, safe='')}"))["sha"]
     runs = all_pages(gh, f"repos/{repo}/actions/runs?head_sha={sha}&per_page=100", "workflow_runs")
+    runs = [r for r in runs if r.get("event") in MAIN_EVENTS]
     jobs = []
     for r in runs:
         if workflows is not None and r.get("name") not in workflows:
@@ -17624,7 +17636,9 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
     not accepted (nor a lane's) or is blocked by an open issue holds
     nothing: it lets go of the core, keeps its branch, and `core_released`
     goes on its issue's board once, so it waits its turn after the others
-    when it can move again. A read that fails keeps it holding. With CORE
+    when it can move again. A pull request whose issue is closed, draft or
+    ready, holds nothing and writes nothing on that board (#1812). A read
+    that fails keeps it holding. With CORE
     (#1512), its `entries` are its issue's Spec entries and the functions
     its diff changes (diff_functions); a read of either that fails gives
     its files as whole paths. read, blocked_of, board_of, write and diff_of
@@ -17644,33 +17658,36 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
         issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
         holds, released = True, False
         body = None
-        if p.get("isDraft") and issues and n != int(mine or 0):
+        if issues and n != int(mine or 0):
+            # One read of its issue, draft or ready (#1812): a closed issue's
+            # pull request holds nothing, and its board gets no core_released.
             issue = issues[0]
+            draft = bool(p.get("isDraft"))
             try:
                 got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state" + (",body" if core else "")) or "{}")
                 body = got.get("body") if core else None
-                labels = [l.get("name") for l in got.get("labels") or []]
-                try:
-                    blocked = blocked_of(repo, issue)
-                except (RuntimeError, ValueError, OSError):
-                    blocked = None
-                holds = core_can_move(True, labels, lanes, blocked)
-                board = board_of(repo, issue)[0]
-                released = bool(board.get("core_released"))
-                if not holds and not released:
-                    with contextlib.redirect_stdout(sys.stderr):
-                        write(repo, issue, core_released=True)
-                    released = True
-                    print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
-                          file=sys.stderr)
-            except (RuntimeError, ValueError, KeyError, TypeError) as err:
-                print(f"::warning::{repo}#{n}: whether its draft can move could not be read ({str(err)[:200]}): it holds the core.", file=sys.stderr)
-                holds = True
-        elif core and issues and n != int(mine or 0):
-            try:
-                body = json.loads(read("issue", "view", str(issues[0]), "--repo", repo, "--json", "body") or "{}").get("body")
+                if got.get("state") == "CLOSED":
+                    holds = False
+                    print(f"{repo}#{n}: it holds nothing of the core (#{issue} is closed).", file=sys.stderr)
+                elif draft:
+                    labels = [l.get("name") for l in got.get("labels") or []]
+                    try:
+                        blocked = blocked_of(repo, issue)
+                    except (RuntimeError, ValueError, OSError):
+                        blocked = None
+                    holds = core_can_move(True, labels, lanes, blocked)
+                    board = board_of(repo, issue)[0]
+                    released = bool(board.get("core_released"))
+                    if not holds and not released:
+                        with contextlib.redirect_stdout(sys.stderr):
+                            write(repo, issue, core_released=True)
+                        released = True
+                        print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
+                              file=sys.stderr)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
-                print(f"::warning::{repo}#{n}: its issue's Spec could not be read ({str(err)[:200]}): its files count whole.", file=sys.stderr)
+                what = "whether its draft can move" if draft else "its issue (its state, its Spec)"
+                print(f"::warning::{repo}#{n}: {what} could not be read ({str(err)[:200]}): it holds the core, its files count whole.", file=sys.stderr)
+                holds, body = True, None
         entries = list(files)
         if core and holds and n != int(mine or 0) and (body is not None or not issues):
             diff = None
@@ -20070,7 +20087,7 @@ def main(argv):
         # (NUMBER) autopilot runs queued or in progress, one per line;
         # exits 1 when they cannot be read.
         try:
-            ids = runs_busy(repo, number)
+            ids = runs_busy(repo, number, cache=os.environ.get("DX_RUNS_CACHE", ""))
         except (RuntimeError, OSError) as err:
             print(f"runs-busy: the runs could not be read ({err})", file=sys.stderr)
             return 1
