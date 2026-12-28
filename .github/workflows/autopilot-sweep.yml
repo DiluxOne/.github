@@ -203,6 +203,11 @@ name: Autopilot in step with main
 # release, or whose board asks for an acceptance its issue has, is decided
 # again once per release and head (#1546, scripts/autopilot.py sweep
 # engine-stops, the step "Decide again what an older release stopped").
+# One in conflict with main whose last stop, the bot's, is the agent's or a
+# run that ended without a result gets one round there after a newer
+# release, at most two over its life, while runs are left: one per
+# repository and sweep, the oldest first, none while an accepted issue
+# waits for a place to start (#1860).
 # An open issue whose autopilot pull request merged and which GitHub had not
 # linked to it is closed as completed (#1680, scripts/autopilot.py sweep
 # close-unlinked, the step "Close an issue its merge left open").
@@ -1129,6 +1134,14 @@ jobs:
       # label off (`stop-clear`). One that conflicts with main goes to the
       # round that merges it. Only a label the bot added comes off. A board that
       # asks for `accepted` on an issue already accepted is corrected.
+      # #1860: then one stop in conflict with main of the agent's own or of a
+      # run that ended without a result (`stop_kind` agent or silent) under
+      # an older release gets a round: once per release
+      # (`conflict_round_ref`), twice in all (`conflict_rounds`), with runs
+      # left and its issue accepted, the oldest of the repository first and
+      # none while an accepted issue waits for a place (`capacity_wait`).
+      # The round merges main first and counts as a run; the same stop puts
+      # `needs-human` back with its new reason.
       - name: Decide again what an older release stopped
         if: ${{ !cancelled() }}
         env:
