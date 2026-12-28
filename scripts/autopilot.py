@@ -7614,6 +7614,13 @@ def retries_tried(comments, n=SILENT_RETRIES):
     return streak[-n:] if n else []
 
 
+def silent_tried(comments, streak):
+    """The retried rounds a silent end's comment lists (#1345 C2, #1486
+    C3): the last STREAK of retries_tried, every one even past
+    SILENT_RETRIES (older RETRY comments), [] with no streak. Pure."""
+    return retries_tried(comments, streak) if streak and streak > 0 else []
+
+
 # #1345: the causes flow-numbers.py counts the autopilot's ends by, in order.
 STOP_CAUSES = ("silent, retried", "silent, to a person", "the agent's stop", "a finding of the review or G6", "description changed",
                "a check's network", "conflict left", "caps spent", "other")
@@ -17802,7 +17809,8 @@ def red_checks_load(repo, issue, pr, io=""):
 def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, write=None, lanes=None, core=None, diff_of=None):
     """The open autopilot pull requests core_busy weighs (#1392 C6, C7):
     {number, files, entries, holds, released} each. One whose issue is
-    not accepted (nor a lane's), draft or ready (#1486), or a draft whose
+    not accepted (nor a lane's; a sub-issue is accepted by its parent, as
+    the delegated lane's is), draft or ready (#1486), or a draft whose
     issue is blocked by an open issue, holds nothing: it lets go of the
     core, keeps its branch, and `core_released` goes on its issue's board
     once, so it waits its turn after the others when it can move again.
@@ -17842,7 +17850,7 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
             issue = issues[0]
             draft = bool(p.get("isDraft"))
             try:
-                got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state" + (",body" if core else "")) or "{}")
+                got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state,parent" + (",body" if core else "")) or "{}")
                 body = got.get("body") if core else None
                 if got.get("state") == "CLOSED":
                     holds = False
@@ -17851,6 +17859,10 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
                     # #1486: draft or ready, one whose issue is not accepted
                     # (nor a lane's) lets go; a draft also when it is blocked.
                     labels = [l.get("name") for l in got.get("labels") or []]
+                    if got.get("parent"):
+                        # The delegated lane's sub-issue carries no label: it
+                        # is accepted by its parent (autonomy.lane_of).
+                        labels.append("accepted")
                     blocked = None
                     if draft:
                         try:
@@ -22004,7 +22016,7 @@ def main(argv):
             said()
         elif v == "silent":
             # #1345 C2: after silent ends the engine retried, what each tried.
-            tried = retries_tried(comments, streak) if pr and 0 < streak <= SILENT_RETRIES else []
+            tried = silent_tried(comments, streak) if pr else []
             gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", silent_comment(why, run_url, line, is_check, tried))
             said()
             if pr:

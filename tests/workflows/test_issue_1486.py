@@ -27,12 +27,15 @@ def pull(n, issue, draft, labels=()):
             "closingIssuesReferences": [{"number": issue}], "author": {"login": "dilux-bot"}}
 
 
-def weigh(ap, monkeypatch, prs, issue_labels=("accepted",)):
+def weigh(ap, monkeypatch, prs, issue_labels=("accepted",), parent=None):
     monkeypatch.setattr(ap.org, "core_key", lambda f, core: "core" if str(f).startswith(".github/workflows/") else None)
     written = []
 
     def read(*args):
-        return json.dumps({"labels": [{"name": l} for l in issue_labels], "state": "OPEN"})
+        got = {"labels": [{"name": l} for l in issue_labels], "state": "OPEN"}
+        if "parent" in args[args.index("--json") + 1].split(","):
+            got["parent"] = parent
+        return json.dumps(got)
 
     got = ap.core_others("o/r", prs, read=read, blocked_of=lambda repo, n: [],
                          board_of=lambda repo, n: ({}, True), write=lambda repo, n, **k: written.append((n, k)),
@@ -74,6 +77,16 @@ def test_c2_a_ready_pull_request_whose_issue_is_not_accepted_lets_go(monkeypatch
     # Its issue accepted again, or a lane's: it holds as before.
     for labels in (("accepted",), ("lane:adopt",)):
         assert weigh(ap, monkeypatch, [pull(1473, 1400, False)], issue_labels=labels)[1] == 1473
+
+
+def test_c2_a_delegated_sub_issues_pull_request_still_holds_it(monkeypatch):
+    # The delegated lane's sub-issue carries no label: it is accepted by its
+    # parent, so its pull request, draft or ready, keeps holding the core.
+    ap = autopilot()
+    parent = {"number": 189, "state": "OPEN", "repository": {"nameWithOwner": "DiluxOne/.github"}}
+    for draft in (True, False):
+        got, busy, written = weigh(ap, monkeypatch, [pull(1473, 1400, draft)], issue_labels=(), parent=parent)
+        assert busy == 1473 and written == [], (draft, got, written)
 
 
 def streak_of(ap, board, comments):
@@ -118,6 +131,22 @@ def test_c3_one_retry_made_still_retries():
     streak = streak_of(ap, {}, comments)
     assert streak == 1
     assert ap.end_verdict("fix", 1840, True, False, 0, 3, False, 1, 10, silent_streak=streak, rounds_left=True) == "retry"
+
+
+def test_c3_three_older_retries_keep_their_list_of_rounds():
+    # Three RETRY comments from before this change: the streak is 3, and
+    # the silent comment still lists every retried round.
+    ap = autopilot()
+    comments = [comment(ap, ap.retry_comment(f"It ended {n}.", f"https://github.com/o/r/actions/runs/{n}", n=1), f"2026-12-21T1{n}:00:00Z")
+                for n in (1, 2, 3)]
+    streak = streak_of(ap, {}, comments)
+    assert streak == 3
+    tried = ap.silent_tried(comments, streak)
+    assert [t["run"] for t in tried] == [f"https://github.com/o/r/actions/runs/{n}" for n in (1, 2, 3)]
+    body = ap.silent_comment("It ended again.", "https://github.com/o/r/actions/runs/4", tried=tried)
+    assert "retried it 3 times" in body and all(f"runs/{n}" in body for n in (1, 2, 3, 4))
+    # No retry made, nothing listed.
+    assert ap.silent_tried([], 0) == []
 
 
 def test_c3_an_end_that_went_to_a_person_starts_the_count_again():
