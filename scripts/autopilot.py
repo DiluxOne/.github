@@ -7555,8 +7555,11 @@ def silent_comment(verdict_why, run_url, log_line="", check=False, tried=None):
     retried before it (#1345 C2, TRIED), what each round tried. Pure."""
     quote = " The line below is the run's last failing check." if check and quoted_line(log_line) else ""
     rounds = tried_list(tried, verdict_why, run_url, log_line) if tried else ""
+    # #1486 C3: the retries already made, so nobody reads it as the first.
+    retried = (f" The engine already retried it {len(tried)} time{'s' if len(tried) != 1 else ''} ({SILENT_RETRIES} at most), "
+               "so no other retry starts.") if tried and len(tried) >= SILENT_RETRIES else ""
     return stop_body(f"{verdict_why} Nothing was marked ready and the agent left no stop comment, so a person takes it from here. "
-                     f"The run's summary says what it did, and its transcript is an artifact.{quote}{rounds}", log_line, STOP_NEXT, run_url,
+                     f"The run's summary says what it did, and its transcript is an artifact.{retried}{quote}{rounds}", log_line, STOP_NEXT, run_url,
                      mark=SILENT, lead="**The autopilot ended without a result.**")
 
 
@@ -7582,12 +7585,21 @@ RETRY_RUN = re.compile(r"\[The run\]\((https?://[^)\s]+)\)")
 RETRY_LINE = re.compile(r"^> Log: `(.*)`$", re.M)
 
 
+# #1486 C3: the ends of a run that go to a person, which start the count
+# of retried silent ends again; an unfinished draft's or a pre-pr round's
+# end does not.
+STREAK_ENDS = (STOP, SILENT, CAP, ASK)
+
+
 def retries_tried(comments, n=SILENT_RETRIES):
     """The last N retried silent ends of the streak (#1345 C2): dilux-bot's
-    RETRY comments after its last other end of a run (RUN_ENDS), oldest
-    first, each {run, why, line} as retry_comment wrote them. Pure."""
+    RETRY comments after its last end of a run that went to a person
+    (STREAK_ENDS, #1486 C3: never PREPR_MARK nor UNFINISHED, so rounds that
+    make a little progress are not retried without limit), oldest first,
+    each {run, why, line} as retry_comment wrote them. Anyone else's
+    comment never counts. Pure."""
     own = sorted(((i, c) for i, c in enumerate(comments or []) if isinstance(c, dict) and _login(c) in BOT_LOGINS
-                  and str(c.get("body", "")).startswith(RUN_ENDS)), key=lambda ic: (_at(ic[1]), ic[0]))
+                  and str(c.get("body", "")).startswith((RETRY,) + STREAK_ENDS)), key=lambda ic: (_at(ic[1]), ic[0]))
     streak = []
     for _, c in own:
         body = str(c.get("body") or "")
@@ -7641,6 +7653,15 @@ def silent_streak_of(board):
     if n in (None, "", 0, False):
         return 0
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 0 else SILENT_RETRIES
+
+
+def silent_streak(board, comments):
+    """The silent ends in a row a run end weighs (#1486 C3): the board's
+    count (silent_streak_of) or the retries already made on the pull
+    request (retries_tried, its comments), whichever is higher, so a board
+    that was cleared, cannot be read or was rewritten never allows more
+    retries. Pure."""
+    return max(silent_streak_of(board), len(retries_tried(comments, SILENT_RETRIES + 1)))
 
 
 def retry_note(comments):
@@ -14373,6 +14394,12 @@ Clamp the value in Sum::add.
                                                                                               "body": STOP + "\nx"}] + rc_, 2)],
            "What each round tried" in silent_comment("w", "u", tried=retries_tried(rc_, 1)), "What each round tried" in silent_comment("w", "u")),
           (["why"], True, False))
+    rc1486 = [{"author": {"login": BOT}, "createdAt": f"2026-12-21T0{i}:00:00Z", "body": b}
+              for i, b in enumerate([retry_comment("a", "u1"), UNFINISHED + "\nx", retry_comment("b", "u2"), PREPR_MARK + "\nx"])]
+    check("#1486 C3 silent_streak: retries past an unfinished or pre-pr end count; a person's end starts again; the higher count wins",
+          (silent_streak({}, rc1486), silent_streak({}, rc1486 + [{"author": {"login": BOT}, "createdAt": "2026-12-21T09:00:00Z", "body": STOP + "\nx"}]),
+           silent_streak({"silent_streak": 2}, rc1486[:1]), "already retried it 2 times" in silent_comment("w", "u", tried=retries_tried(rc1486))),
+          (2, 0, 2, True))
     check("#1345 C3 fixable_refusal: G6's criteria, the description, an untested criterion; anything else a person's",
           [fixable_refusal(w) for w in ("the review does not find C1 met (G6)", "the description does not match the code",
                                         "C1: no required check runs `t/x.py` (G6)", "the review is blocking", "C1: `u` concluded failure at the head (G6)")],
@@ -21770,7 +21797,9 @@ def main(argv):
             elif not refused and not spent:
                 # #856's refused run stops as before, and one that spent its
                 # budget (C7): never retried.
-                streak = silent_streak_of(st)
+                # #1486 C3: the retries already made on the pull request
+                # count too, whatever the board says.
+                streak = silent_streak(st, comments)
                 # #856: the cap with this pull request's extensions.
                 cap = runs_cap(cap, st)
                 # #1519: the sweep started it and it changed nothing: free.

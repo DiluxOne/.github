@@ -322,7 +322,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    twice at most, with no round spent (#1345). A round that ends without
    a result starts another one from its log, up to two in a row within
    the runs and rounds, before a person gets it with what each round
-   tried (#1345). Every fetch from github.com in a workflow is tried 5 times,
+   tried (#1345). Those two are counted from the pull request's own
+   comments as well as its board, the higher count: an unfinished draft's
+   or a pre-pr round's end between them does not start the count again,
+   only an end that went to a person does, and the third end says that two
+   retries were already made (#1486 C3). Every fetch from github.com in a workflow is tried 5 times,
    10 to 80 seconds apart, before it fails, and a job whose central
    scripts could not be fetched says so. A review that says the description does not
    match starts a round too (#924): the autopilot rewrites its own
