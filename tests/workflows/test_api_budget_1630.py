@@ -132,9 +132,10 @@ def test_c1_without_a_cache_every_call_reads(monkeypatch, tmp_path):
 
 
 def test_c1_the_sweep_keeps_one_cache_per_pass_and_reads_fresh_before_a_start():
+    import steps
     wf = workflow("autopilot-sweep.yml")
     for name in ("Bring each one in step", "Start a missed one"):
-        body = wf.split(f"- name: {name}", 1)[1].split("\n      - name: ", 1)[0]
+        body = steps.step("autopilot-sweep.yml", name)["run"]
         assert re.search(r'DX_RUNS_CACHE="\$\(mktemp -d "\$RUNNER_TEMP/[^"]*"\)/runs\.json"; export DX_RUNS_CACHE', body), name
     calls = re.findall(r"^.*\$\(.*autopilot\.py runs-busy\).*$", wf, re.M)
     fresh = [c for c in calls if "DX_RUNS_FRESH=1" in c]
