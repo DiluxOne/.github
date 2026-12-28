@@ -81,7 +81,7 @@ def test_c2_the_engine_asks_of_a_product_reach_the_brief(tmp_path, monkeypatch):
                          env={"PATH": "/usr/bin:/bin", "GITHUB_REPOSITORY": PRODUCT, "FILES": str(files), "WIDENING": str(widening),
                               "REPO_AUTONOMY": str(policy), "ORG_AUTONOMY": str(ROOT / "policy" / "autonomy.yml")})
     assert ran.returncode == 0, ran.stderr
-    assert ran.stdout.split("\n")[0] == f"Controls: {CONTROL}", ran.stdout
+    assert ran.stdout.splitlines()[:1] == [f"Controls: {CONTROL}"], ran.stdout
 
 
 def git_repo(work, changed):
