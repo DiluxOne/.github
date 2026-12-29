@@ -180,3 +180,31 @@ def test_c2_another_function_of_the_engine_is_not_the_rule(tmp_path, monkeypatch
     assert w.sweep() == 0
     assert ("scripts/autopilot.py", A) in w.reads and ("scripts/autopilot.py", B) in w.reads, w.reads
     assert "needs-human" in w.labels and not w.writes(), w.writes()
+
+
+# C3 -------------------------------------------------------------------------
+
+def test_c3_the_round_stopped_again_on_the_same_rule_asks_no_other(tmp_path, monkeypatch):
+    w = Rule(tmp_path, monkeypatch, stopped())
+    assert w.sweep() == 0 and resumed(w)
+    # The round ran under the latest release and stopped again on the same
+    # refusal: its stop records the rule of the engine it ran.
+    w.issue_labels.remove("autopilot:continue")
+    w.labels.append("needs-human")
+    w.ap.record_stop("o/r", 8, "agent", HEAD)
+    st = w.board()
+    assert (st.get("stop_kind"), st.get("stop_rule")) == ("agent", w.digest(B)), st
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels and "autopilot:continue" not in w.issue_labels
+    assert not w.writes(), w.writes()
+
+
+def test_c3_once_per_digest_and_head(tmp_path, monkeypatch):
+    w = Rule(tmp_path, monkeypatch, None)
+    w.ap.set_board("o/r", 8, "pr", **stopped(stop_rule=w.digest(A), stop_rule_swept=f"{w.digest(B)}@{HEAD}"))
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels and not w.writes(), w.writes()
+    # Another head is another round.
+    w.ap.set_board("o/r", 8, "pr", stop_rule_swept=f"{w.digest(B)}@{C}")
+    assert w.sweep() == 0
+    assert resumed(w)
