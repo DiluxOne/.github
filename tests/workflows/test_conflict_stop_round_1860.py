@@ -9,7 +9,12 @@ first, one per repository and sweep. The deciders are pure
 and the boards on disk (RECEIPTS_FIXTURE). The numbers are invented."""
 import importlib.util
 import json
+import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_autopilot_silent_retry import End  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 HEAD = "a" * 40
@@ -83,8 +88,9 @@ class World:
                                    "comments": list(comments), "closingIssuesReferences": [{"number": self.prs[n][1]}]})
             if a[:1] == ["api"] and a[1].startswith("repos/o/r/issues/") and a[1].endswith("/events"):
                 return json.dumps([[{"event": "labeled", "label": {"name": "needs-human"}, "actor": {"login": by}}]])
-            if a[:3] == ["api", "-X", "DELETE"] and a[3].endswith("/labels/needs-human"):
-                n = int(a[3].split("/")[-3])
+            dropped = re.fullmatch(r"repos/o/r/issues/(\d+)/labels/needs-human", a[3]) if a[:3] == ["api", "-X", "DELETE"] else None
+            if dropped:
+                n = int(dropped.group(1))
                 self.labels[n] = [x for x in self.labels[n] if x != "needs-human"]
                 return ""
             if a[:2] == ["pr", "edit"] and "--add-label" in a:
@@ -140,14 +146,16 @@ def test_c1_an_older_board_that_says_other_is_read_from_its_silent_comment(tmp_p
     assert "needs-human" not in w.labels[8] and w.continued() == [7]
 
 
-def test_c1_the_silent_end_records_its_own_kind():
+def test_c1_the_silent_end_records_its_own_kind(tmp_path, monkeypatch):
     ap = load()
     assert "silent" in ap.STOP_KINDS
     silent = {"body": ap.SILENT + "\nThe run ended without a result.", "createdAt": "2026-12-01T10:00:00Z", "author": {"login": "app/dilux-bot"}}
     assert ap.stop_kind_of([silent], {}, HEAD) == "silent"
-    src = (ROOT / "scripts" / "autopilot.py").read_text(encoding="utf-8")
-    end = src[src.index('        elif v == "silent":\n            # #1345 C2'):]
-    assert 'record_stop(repo, pr, "silent", info["headRefOid"])' in end[:800]
+    # The end itself, run to a silent end (its retries spent, #1345): the
+    # board names the stop's kind and head.
+    e = End(tmp_path, monkeypatch, runs=3, board={"silent_streak": 2, "silent_retry": HEAD})
+    assert e.verdict == "silent" and e.labelled("needs-human")
+    assert (e.board.get("stop_kind"), e.board.get("stop_head")) == ("silent", HEAD), e.board
 
 
 def test_c1_pure_a_silent_stop_of_an_older_release_is_left_nothing():
