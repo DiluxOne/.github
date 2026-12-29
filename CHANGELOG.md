@@ -2,6 +2,102 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.68.0](https://github.com/DiluxOne/.github/releases/tag/v7.68.0) · 2026-12-29
+
+### Features
+
+- a stop on an engine rule stays for a person after the rule changes ([#1890](https://github.com/DiluxOne/.github/pull/1890))
+
+### Fixes
+
+- the second review contradicts itself on the same pull request ([#1888](https://github.com/DiluxOne/.github/pull/1888))
+
+## [7.67.3](https://github.com/DiluxOne/.github/releases/tag/v7.67.3) · 2026-12-29
+
+### Fixes
+
+- the bug reproduced from #1877 ([#1879](https://github.com/DiluxOne/.github/pull/1879))
+
+### Maintenance
+
+- release v7.67.3 ([#1889](https://github.com/DiluxOne/.github/pull/1889))
+
+## [7.67.2](https://github.com/DiluxOne/.github/releases/tag/v7.67.2) · 2026-12-29
+
+### Fixes
+
+- an engine check cut by the API limit stops the pull request for go… ([#1869](https://github.com/DiluxOne/.github/pull/1869))
+
+### Maintenance
+
+- release v7.67.2 ([#1872](https://github.com/DiluxOne/.github/pull/1872))
+
+## [7.67.1](https://github.com/DiluxOne/.github/releases/tag/v7.67.1) · 2026-12-29
+
+### Fixes
+
+- a chore pull request without a check: waits for a person to merge ([#1866](https://github.com/DiluxOne/.github/pull/1866))
+- the bug reproduced from #1862 ([#1864](https://github.com/DiluxOne/.github/pull/1864))
+
+### Maintenance
+
+- release v7.67.1 ([#1870](https://github.com/DiluxOne/.github/pull/1870))
+
+## [7.67.0](https://github.com/DiluxOne/.github/releases/tag/v7.67.0) · 2026-12-29
+
+### Features
+
+- a stopped pull request in conflict with main is never tried again ([#1861](https://github.com/DiluxOne/.github/pull/1861))
+
+### Maintenance
+
+- release v7.67.0 ([#1867](https://github.com/DiluxOne/.github/pull/1867))
+
+## [7.66.5](https://github.com/DiluxOne/.github/releases/tag/v7.66.5) · 2026-12-29
+
+### Fixes
+
+- a pull request stopped by an engine defect waits for a person afte… ([#1857](https://github.com/DiluxOne/.github/pull/1857))
+
+### Maintenance
+
+- release v7.66.5 ([#1865](https://github.com/DiluxOne/.github/pull/1865))
+
+## [7.66.4](https://github.com/DiluxOne/.github/releases/tag/v7.66.4) · 2026-12-28
+
+### Fixes
+
+- a dependabot-red round that merges Dependabot's branch cannot push ([#1853](https://github.com/DiluxOne/.github/pull/1853))
+
+### Maintenance
+
+- release v7.66.4 ([#1858](https://github.com/DiluxOne/.github/pull/1858))
+
+## [7.66.3](https://github.com/DiluxOne/.github/releases/tag/v7.66.3) · 2026-12-28
+
+### Fixes
+
+- a lane's merge caps send a product pull request to a person, not t… ([#1845](https://github.com/DiluxOne/.github/pull/1845))
+
+### Maintenance
+
+- release v7.66.3 ([#1854](https://github.com/DiluxOne/.github/pull/1854))
+
+## [7.66.2](https://github.com/DiluxOne/.github/releases/tag/v7.66.2) · 2026-12-28
+
+### Fixes
+
+- a network test runs without the plugins its plugin requires ([#1849](https://github.com/DiluxOne/.github/pull/1849))
+
+### Documentation
+
+- **review:** weekly review lessons 2026-12-28 ([#1843](https://github.com/DiluxOne/.github/pull/1843))
+
+### Maintenance
+
+- release v7.66.2 ([#1852](https://github.com/DiluxOne/.github/pull/1852))
+- release v7.66.1 ([#1850](https://github.com/DiluxOne/.github/pull/1850))
+
 ## [7.66.1](https://github.com/DiluxOne/.github/releases/tag/v7.66.1) · 2026-12-28
 
 ### Fixes

@@ -133,6 +133,14 @@ name: Autopilot in step with main
 # GitHub's HTTP 5xx (#1542, stopped before the engine retried them) those
 # keys and `stale_stop_head`, takes `needs-human` off, and runs its failed
 # review or decision again, once per head.
+# A failed check at an autopilot pull request's head whose log shows
+# GitHub's API rate limit and no failed test (#1640, head-checks'
+# `limit-wait`) runs again only once the limit reset, never a fix round;
+# its tries spent (`limit`), the board names it (`api_limit_checks`). A
+# stop made only for such checks, which then succeeded at the same head,
+# comes off (scripts/autopilot.py sweep limit-stops, the step "Lift a stop
+# made only for the API rate limit"): never a person's label, an engine's
+# rule's stop or one with a product's failure.
 # An accepted issue whose start was missed (#1002: an edit, a comment or a
 # refused run that started nothing) gets its `autopilot:continue`, with
 # `swept_start` (the time) and `swept_tries` (the count) on its board, when
@@ -174,6 +182,15 @@ name: Autopilot in step with main
 # the merge decision again", with the token's actions: write; it reads
 # the checks, statusCheckRollup, with its checks: read and statuses: read,
 # which a private repository needs, #1339).
+# An open autopilot pull request stopped because the way's set-up failed
+# (#1515: checks-stop records the cause, the head and the engine's commit
+# on its board) has its failed checks re-run once per head and release
+# once the latest release is newer than that engine (scripts/autopilot.py
+# sweep setup-rerun, the step "Run again the checks an engine set-up
+# failure stopped", the same token's actions: write); once they pass, its
+# engine's `needs-human` comes off and `autopilot:continue` goes on its
+# issue, an accepted one alone (#1547), never on a claimed pull request nor
+# under its issue's run. A stop on the change's own failure is never re-run.
 # One whose decision waited for a required check still queued or in
 # progress at its head (#1623, `check_wait` on its board, or, before that,
 # a person's merge asked only for such a check) is decided again once
@@ -194,6 +211,14 @@ name: Autopilot in step with main
 # release, or whose board asks for an acceptance its issue has, is decided
 # again once per release and head (#1546, scripts/autopilot.py sweep
 # engine-stops, the step "Decide again what an older release stopped").
+# So is an agent's stop on a workflow change the engine refused to push,
+# once the latest release carries another digest of the rule that refused
+# it, once per digest and head (#1859, the same step).
+# One in conflict with main whose last stop, the bot's, is the agent's or a
+# run that ended without a result gets one round there after a newer
+# release, at most two over its life, while runs are left: one per
+# repository and sweep, the oldest first, none while an accepted issue
+# waits for a place to start (#1860).
 # An open issue whose autopilot pull request merged and which GitHub had not
 # linked to it is closed as completed (#1680, scripts/autopilot.py sweep
 # close-unlinked, the step "Close an issue its merge left open").
@@ -764,9 +789,13 @@ jobs:
             # alerts that could not be read (an `unreadable` step of `scan`).
             # #1439 C2: so is a check cut while the runner pool is busy
             # (`wait`): its attempt is not counted when it runs again.
-            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or .step == "wait" or (.step == "unreadable" and .scan == true))]'
-            if [ "$head_steps" != null ] && jq -e "$board_only | length > 0" >/dev/null <<<"$head_steps"; then
-              GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
+            # #1640: so is a check GitHub's API rate limit cut (`limit-wait`
+            # until the reset, `limit` with its tries spent), and the board
+            # stops naming it once no such step is left at the head.
+            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or .step == "wait" or .step == "limit-wait" or .step == "limit" or (.step == "unreadable" and .scan == true))]'
+            if [ "$head_steps" != null ] && { jq -e "$board_only | length > 0" >/dev/null <<<"$head_steps" \
+                || { jq -e '.api_limit_head != null' >/dev/null 2>&1 <<<"$pr_board" && jq -e 'all(.[]; .step != "unreadable")' >/dev/null <<<"$head_steps"; }; }; then
+              LIMIT_BOARD=1 GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c "$board_only" <<<"$head_steps")" || true
             fi
             # #1706: with no other step, a ready one the merge queue dropped
@@ -1073,9 +1102,13 @@ jobs:
       # as an autopilot pull request's do (head-checks' steps, with this
       # token's actions: write); once one is still red after them, one Task
       # issue that names it is opened with the lane's label, for the
-      # autopilot to work on its own branch. Once the autopilot's pull
-      # request of that issue is open, Dependabot's is closed with a link
-      # to it; when the autopilot stops on it (`needs-human`) or the issue
+      # autopilot to work on its own branch, which starts at Dependabot's
+      # head (#1494: autopilot.yml's draft step), so the agent never merges
+      # Dependabot's branch. Once the autopilot's pull
+      # request of that issue is open, changes files and holds a commit of
+      # its own after its start commit (#1654; autopilot.py
+      # dependabot_red_own, as its files count Dependabot's too),
+      # Dependabot's is closed with a link to it; when the autopilot stops on it (`needs-human`) or the issue
       # closes unfinished, Dependabot's, the issue and the autopilot's own
       # are closed with the reason and what would let the version in; but
       # when someone who decides answered that stop (#1692), nothing is
@@ -1116,6 +1149,22 @@ jobs:
       # label off (`stop-clear`). One that conflicts with main goes to the
       # round that merges it. Only a label the bot added comes off. A board that
       # asks for `accepted` on an issue already accepted is corrected.
+      # #1859: an agent's stop whose board holds a workflow change the
+      # engine refused to push (`workflows_refused`) records the digest of
+      # the rule that refused it (`stop_rule`: no-widening.py and the
+      # `workflows_` functions of autopilot.py; one from before it is read
+      # at its `stop_ref`). When LATEST_REF's digest is another one, its
+      # `needs-human` comes off and one round is asked, once per digest and
+      # head (`stop_rule_swept`), with rounds and runs left and its issue
+      # accepted; a digest that cannot be read counts as unchanged.
+      # #1860: then one stop in conflict with main of the agent's own or of a
+      # run that ended without a result (`stop_kind` agent or silent) under
+      # an older release gets a round: once per release
+      # (`conflict_round_ref`), twice in all (`conflict_rounds`), with runs
+      # left and its issue accepted, the oldest of the repository first and
+      # none while an accepted issue waits for a place (`capacity_wait`).
+      # The round merges main first and counts as a run; the same stop puts
+      # `needs-human` back with its new reason.
       - name: Decide again what an older release stopped
         if: ${{ !cancelled() }}
         env:
@@ -1189,6 +1238,43 @@ jobs:
           LATEST_REF="$latest" GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep decision-rerun \
             || { echo "::error::$REPO: a merge decision could not be re-run; the next sweep tries again."; exit 1; }
 
+      # #1515: an open autopilot pull request the autopilot stopped because
+      # the way's set-up failed ("Setting up the way failed", "Setting up
+      # took longer than the way's N minutes": checks-stop records the
+      # cause, the head and the engine's commit on its board) has its
+      # failed checks re-run (rerun-failed-jobs, this token's actions:
+      # write) once the latest release is another commit, once per head
+      # and release (`setup_rerun_head`/`setup_rerun_ref`, written even when
+      # GitHub refuses). Once they pass, the engine's `needs-human` comes
+      # off and `autopilot:continue` goes on its issue; red again, nothing
+      # until a newer release. A stop on the change's own failure records
+      # nothing and is never re-run; a board edited by hand re-runs nothing.
+      # #1547: as every other re-run and continue of the sweep, only for an
+      # issue the one predicate says is accepted (its repository's
+      # .github/autonomy.yml, read as the step above reads it), never on a
+      # claimed pull request nor under its issue's run; held, it is left as
+      # it is, with one line.
+      - name: Run again the checks an engine set-up failure stopped
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1515 have no such re-run.
+          grep -q 'setup-rerun' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref re-run no set-up stop."; exit 0; }
+          # The latest release's commit; unread, nothing is re-run this hour.
+          latest=$(python3 .dx-central/scripts/engine-ref.py latest) || { echo "::warning::The latest release could not be read: no set-up stop is re-run this hour."; latest=""; }
+          # Its own policy, for the acceptance: none is an empty one; one
+          # that cannot be read re-runs nothing this hour.
+          if ! gh api "repos/$REPO/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/setup-autonomy.yml" 2> "$RUNNER_TEMP/setup-autonomy.err"; then
+            grep -q "HTTP 404" "$RUNNER_TEMP/setup-autonomy.err" || { echo "::error::$REPO: its .github/autonomy.yml could not be read; no set-up stop is re-run this hour."; exit 1; }
+            : > "$RUNNER_TEMP/setup-autonomy.yml"
+          fi
+          LATEST_REF="$latest" GITHUB_REPOSITORY="$REPO" REPO_AUTONOMY="$RUNNER_TEMP/setup-autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep setup-rerun \
+            || { echo "::error::$REPO: a set-up stop could not be re-run; the next sweep tries again."; exit 1; }
+
       # #1500: a required workflow (the base's `workflows` rules) that
       # GitHub did not start at an open, non-draft pull request's head:
       # a run that ended in `startup_failure` has no jobs, so no check is
@@ -1260,6 +1346,34 @@ jobs:
           grep -q '^def sweep_pr_rate_limited' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref run no stopped job again."; exit 0; }
           GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep pr-rate-limited \
             || { echo "::error::$REPO: a job the rate limit stopped could not run again; see above."; exit 1; }
+
+      # #1640: an autopilot pull request stopped with `needs-human` (by the
+      # bot, no stop of the review, G7 or the runs cap, its board intact)
+      # only for checks whose every failed attempt at the head shows GitHub's
+      # API rate limit and no failed test, which then succeeded at that same
+      # head, with no other check red, cancelled or absent and its issue's
+      # red checks naming only them: its stop record and `needs-human` come
+      # off and `autopilot:continue` goes on its accepted issue (issues:
+      # write), when no run of it is busy (scripts/autopilot.py sweep
+      # limit-stops). A product's failure or a person's label stays.
+      - name: Lift a stop made only for the API rate limit
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1640 have no such pass.
+          grep -q '^def sweep_limit_stops' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref lift no stop made for the rate limit."; exit 0; }
+          # Its own policy, for whether its issue is accepted: none is an
+          # empty one; one that cannot be read lifts nothing this hour.
+          if ! gh api "repos/$REPO/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/limit-autonomy.yml" 2> "$RUNNER_TEMP/limit-autonomy.err"; then
+            grep -q "HTTP 404" "$RUNNER_TEMP/limit-autonomy.err" || { echo "::error::$REPO: its .github/autonomy.yml could not be read; the next sweep tries again."; exit 1; }
+            : > "$RUNNER_TEMP/limit-autonomy.yml"
+          fi
+          GITHUB_REPOSITORY="$REPO" REPO_AUTONOMY="$RUNNER_TEMP/limit-autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep limit-stops \
+            || { echo "::error::$REPO: a stop made for the rate limit could not be decided; see above."; exit 1; }
 
       # #1369: a split whose parts are in several repositories of a family
       # is ordered and ended (scripts/split.py end) with a token scoped to

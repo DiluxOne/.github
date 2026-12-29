@@ -161,12 +161,23 @@ def test_c3_a_refused_read_is_made_again_with_dilux_bots_token(tmp_path):
         assert token_of(d, *CHECKS, env=env) == (JOB if kind_only else BOT), err
 
 
-def test_c3_a_404_does_not_fall_back_and_a_5xx_is_retried_with_the_jobs_token(tmp_path):
+def test_c3_a_404_falls_back_and_a_5xx_is_retried_with_the_jobs_token(tmp_path):
+    # #1862: a private repository answers the job's token a 404 where it
+    # cannot see the resource: read again with the step's token, the job's
+    # token off for that kind only. The step's own 404 is gh's answer.
     env = setup(tmp_path)
     ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Not Found (HTTP 404)")
-    assert (ran.returncode, tokens) == (1, [JOB]), ran.stderr
-    assert "gh: Not Found (HTTP 404)" in ran.stderr and "could not read" not in ran.stderr
-    (tmp_path / "jn").unlink()
+    assert (ran.returncode, ran.stdout, tokens) == (0, "ok\n", [JOB, BOT]), ran.stderr
+    assert ("gh: the job's token could not read `gh pr view…` (404 not found): "
+            "read again with the step's token.") in ran.stderr
+    assert token_of(tmp_path, *CHECKS, env=env) == JOB
+    ran, tokens = gh(tmp_path, *PULLS, env=env, BOT_ERR="gh: Not Found (HTTP 404)")
+    assert (ran.returncode, tokens) == (1, [BOT]), ran.stderr
+    assert "gh: Not Found (HTTP 404)" in ran.stderr
+    # A fresh job: the job's token is on again for pull requests.
+    tmp_path = tmp_path / "fresh"
+    tmp_path.mkdir()
+    env = setup(tmp_path)
     ran, tokens = gh(tmp_path, *PULLS, env=env, JOB_ERR="gh: Server Error (HTTP 502)", JOB_FAILS="1")
     assert (ran.returncode, tokens) == (0, [JOB, JOB]), ran.stderr
     assert "could not read" not in ran.stderr

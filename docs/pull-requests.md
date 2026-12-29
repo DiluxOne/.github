@@ -219,7 +219,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    "accept asked" asks the issue once, a person's `accepted` then decides
    the verdict again at that head with no push, and a pass at a head the
    engine's own rule had stopped takes `needs-human` off and decides the
-   merge again), it adds no
+   merge again; one head has one second review in force, #1759: the
+   verdict decides with the record already there, dilux-bot's or
+   dilux-gate's alone, runs one only when there is none and publishes
+   it whole, and keeps an earlier head's `yes` for an ask whose file and
+   sealed issue did not change, while a new block still refuses), it adds no
    public surface of its kind (`surface.yml`) unless its issue is a Feature
    (escalation, #193; what cannot be told, in a repository `repos.yml` does
    not list or with several kinds, counts as surface; an unclassified
@@ -260,7 +264,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    back a test that runs the change on data and shows what is kept or
    restored, named in the Spec's tests (`- Access → <path>`) or by the
    second review, added by the pull request and run green by its
-   required check; a `fix` or `feat` also needs "Test first" green. What
+   required check; a `fix` or `feat` also needs "Test first" green. A
+   review's risk or complexity above its lane's `merge` caps asks the
+   same evidence there, in any lane (`dependabot-red` among them), never
+   a person's merge (#1496): a second review that does not block and the
+   tests green; within its caps nothing is asked, and in
+   DiluxOne/.github a cap not met stays a person's, as does a protected
+   path's `constitution-merge` cap not met, in a product too. What
    is missing is a fix round that names it; once the rounds are spent,
    the issue says which evidence is missing, with questions answered in
    words. An Access is a check lost (removed or loosened) or a grant, not

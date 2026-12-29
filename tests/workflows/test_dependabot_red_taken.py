@@ -157,6 +157,9 @@ def fake_gh(prs, issues, mine, calls):
             # #1684: Dependabot's pull request a lane issue names, read exactly: open while listed.
             listed = [p for p in prs if int(p.get("number") or 0) == int(args[2])]
             return json.dumps({"state": listed[0].get("state") or "OPEN" if listed else "CLOSED", "url": f"https://github.com/{PRODUCT}/pull/{args[2]}"})
+        if args[:2] == ("pr", "view") and "commits" in args:
+            # The review of #1853: the autopilot's own commits after its start.
+            return json.dumps({"commits": [{"messageHeadline": "chore(autopilot): start on #30"}, {"messageHeadline": "fix(deps): the new version"}]})
         if args[0] == "api" and "/rules/branches/" in args[1]:
             return json.dumps([[{"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "unit"}]}}]])
         if args[0] == "api" and "/branches/" in args[1]:
