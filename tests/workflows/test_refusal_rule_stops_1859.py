@@ -256,3 +256,24 @@ def test_c5_the_step_says_why_it_waits(tmp_path, monkeypatch):
     what, why, changes = w.ap.refusal_stop_step(pr, stopped(runs=runs(5)), issue, "x", "y", 5, 3)
     assert (what, changes) == ("", {}) and "the cap is 5" in why
     assert w.ap.refusal_stop_step(pr, stopped(rounds=2), issue, "x", "y", 5, 3)[0] == "resume"
+
+
+# C6 -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("why", ["unaccepted", "claimed", "busy"])
+def test_c6_an_issue_no_longer_accepted_gets_no_round(tmp_path, monkeypatch, why):
+    w = Rule(tmp_path, monkeypatch, stopped(), accepted=why != "unaccepted",
+             issue_labels=("accepted", "claimed") if why == "claimed" else ("accepted",), busy=[1] if why == "busy" else ())
+    assert w.sweep() == 0
+    assert ("scripts/no-widening.py", B) in w.reads, "the rule is another one"
+    assert "needs-human" in w.labels and "autopilot:continue" not in w.issue_labels
+    assert not w.writes(), w.writes()
+    assert not w.board().get("stop_rule_swept"), "left for the next sweep"
+
+
+def test_c6_the_step_leaves_it_for_the_next_sweep(tmp_path, monkeypatch):
+    w = Rule(tmp_path, monkeypatch, None)
+    pr = {"labels": ["autopilot", "needs-human"], "head": HEAD, "body": "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n", "by_bot": True}
+    for issue in ({"accepted": False}, {"accepted": True, "labels": ["claimed"]}, {"accepted": True, "busy": True}, {}):
+        what, why, changes = w.ap.refusal_stop_step(pr, stopped(), issue, "x", "y", 5, 3)
+        assert (what, changes) == ("", {}) and "not accepted" in why, issue
