@@ -350,9 +350,12 @@ jobs:
             printf '%s' "${OUT:-null}" > "$t/answer.json"
             PRD=$(ISSUE_BODY="$RUNNER_TEMP/issue.md" python3 scripts/second-review.py prd || true)
             ANSWER="$t/answer.json" HEAD="$HEAD_SHA" PRD="$PRD" python3 scripts/second-review.py record > "$t/record.json" || : > "$t/record.json"
-            if [ -s "$t/record.json" ]; then
-              RECORD="$t/record.json" python3 scripts/second-review.py publish > "$t/publish.md"
-            fi
+          fi
+          # #1759 C7: the record G7 decides with, this job's own or the one
+          # in force, goes out whole in the verdict (SECOND), so a refusal
+          # because it blocks can be read whole on the pull request.
+          if [ -s "$t/record.json" ]; then
+            RECORD="$t/record.json" python3 scripts/second-review.py publish > "$t/publish.md" || rm -f "$t/publish.md"
           fi
           # #1759 C4: what an earlier head's record answered `yes` whose
           # code (git, nothing run) and sealed issue did not change since.
