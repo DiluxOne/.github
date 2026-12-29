@@ -429,6 +429,16 @@ DESCRIPTION_SAME = "its description still does not match after its round"
 # mentioned; the hourly sweep runs the job again once the limit reset.
 RATE_LIMIT_WHO = "GitHub's API rate limit"
 RATE_LIMIT_WAIT = "GitHub's API rate limit, until {when}: the engine runs its {job} again on its own then"
+# #1640: a check GitHub's API rate limit cut at the head (`api_limit_checks`
+# at `api_limit_head` on the board, autopilot.py head_checks_apply) waits on
+# that limit too, with no fix round: it runs again after the reset, or,
+# its tries spent (`api_limit_spent`), it waits one more window of the limit
+# at most (autopilot.py API_LIMIT_SPENT_WAIT): then the sweep clears the keys,
+# and its red check takes the usual way, which ends in a stop naming a person.
+# Never while another check is red at the head (limit_alone).
+API_LIMIT_WAIT = "GitHub's API rate limit stopped {jobs}, until {when}: it runs again then, and no fix round starts"
+API_LIMIT_SPENT = ("GitHub's API rate limit stopped {jobs} at every try at this head: it waits on the limit for one more "
+                   "window at most, then its red check takes the usual way, which asks a person")
 ROUND_UNDER_WAY = "a round under way"
 LOST_MAKEUP = "a lost round being made up"
 LOST_TWICE = "two rounds lost in a row"
@@ -550,6 +560,31 @@ def rate_limit_wait(board, head):
     return int(text) if str(board.get("rate_limited_rerun") or "") != text else 0
 
 
+def api_limit_wait(board, head):
+    """The checks GitHub's API rate limit cut at HEAD (#1640), from the
+    board: {checks, reset (epoch seconds, 0 unread), spent}, or None when
+    the board names none at that head. Pure."""
+    board = board if isinstance(board, dict) else {}
+    checks = board.get("api_limit_checks")
+    if not head or str(board.get("api_limit_head") or "") != head or not isinstance(checks, list):
+        return None
+    checks = [" ".join(str(c).replace("`", "").split())[:120] for c in checks if isinstance(c, str) and c.strip()]
+    if not checks:
+        return None
+    reset = board.get("api_limit_reset")
+    reset = reset if isinstance(reset, int) and not isinstance(reset, bool) and 0 < reset < 10 ** 12 else 0
+    return {"checks": checks, "reset": reset, "spent": board.get("api_limit_spent") is True}
+
+
+def limit_alone(rollup, checks):
+    """Whether CHECKS (the ones GitHub's API rate limit cut, api_limit_wait)
+    are the head's only failed checks, as failed_checks reads the rollup;
+    the engine's own verdict is left out (#1745), as it is red with them.
+    Pure but for org.yml."""
+    verdict = _verdict_check()[0]
+    return all(n in checks for n in failed_checks(rollup) if not (verdict and n == verdict))
+
+
 def elsewhere_wait(board, head):
     """The board's `elsewhere_wait` at HEAD (#1641), with its issues' full
     URLs, or None; none once a later decision wrote its own outcome
@@ -632,6 +667,16 @@ def blocker_of(pr, rounds=None, deciders=None):
     commits = (pr.get("commits") or {}).get("nodes") or []
     rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup")
     state = checks_state(rollup)
+    # #1640: a check GitHub's API rate limit cut at this head, while the
+    # head is red: the limit's, ahead of the red-check rule; nobody is asked.
+    # Only when they are the head's only red checks: another red one (a
+    # product's, a gate's) keeps the red-check rule, which may name a person.
+    limited = api_limit_wait(board, head) if state in ("FAILURE", "ERROR") else None
+    if limited and limit_alone(rollup, limited["checks"]):
+        jobs = ", ".join(f"`{c}`" for c in limited["checks"])
+        if limited["spent"] or not limited["reset"]:
+            return API_LIMIT_SPENT.format(jobs=jobs), RATE_LIMIT_WHO
+        return API_LIMIT_WAIT.format(jobs=jobs, when=time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(limited["reset"]))), RATE_LIMIT_WHO
     if state in ("FAILURE", "ERROR"):
         if author.lower() in DEPENDABOT_LOGINS:
             repo = (pr.get("repository") or {}).get("nameWithOwner") or ""

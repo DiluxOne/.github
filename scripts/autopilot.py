@@ -4381,6 +4381,170 @@ def _engine_stop(repo, node, latest_ref, pol, var):
         set_board(repo, n, "pr", **changes)
 
 
+# #1640: how many logs of failed attempts the pass reads for one stop; a
+# stop with more is kept (never judged on part of them).
+LIMIT_STOP_LOGS = 12
+
+
+def limit_stop_step(pr, board, intact, issue, runs, required, policy_cap=5):
+    """(what, why) for a pull request of the autopilot's own stopped with
+    `needs-human` (#1640): `lift` when the stop was only for checks of the
+    engine GitHub's API limit cut, and they succeeded at the same head;
+    `keep` with why for anything else (a product's failure, a person's
+    label, a log not read); "" with why when it is left to the next sweep
+    (its issue not accepted, claimed or busy). PR: labels, head, by_bot (the
+    bot added `needs-human` last), kind (stop_kind_of, the board's or the
+    comments'), body; BOARD, INTACT, its board; ISSUE: accepted, labels,
+    busy, board (the issue's, its `red_checks` at `red_checks_head`); RUNS,
+    the head's check runs with every attempt, a failed one's `log` (None
+    unread); REQUIRED, the base branch's required checks (None unread).
+    Once per head (`limit_lift_head` on BOARD): a stop again after the lift
+    is kept. An issue's board edited by hand (ISSUE's `intact` False) keeps
+    it too. Pure but for org.yml."""
+    pr = pr if isinstance(pr, dict) else {}
+    board = board if isinstance(board, dict) else {}
+    issue = issue if isinstance(issue, dict) else {}
+    labels = [str(l) for l in pr.get("labels") or []]
+    head = str(pr.get("head") or "")
+    if "needs-human" not in labels or CLAIMED in labels or "security" in labels:
+        return "keep", "it is not a stop of the autopilot's own, or it is claimed or a security one"
+    if not intact:
+        return "keep", "its board was edited by hand"
+    if not pr.get("by_bot"):
+        return "keep", "a person added needs-human: it is theirs"
+    kind = board.get("stop_kind") or pr.get("kind") or "other"
+    if kind in ENGINE_STOPS:
+        return "keep", f"its stop ({kind}) is the engine's rule's, which `sweep engine-stops` decides"
+    if any(board.get(k) for k in STOP_ELSEWHERE) or any(head and board.get(k) == head for k in STOP_ELSEWHERE_AT):
+        return "keep", "its stop has a pass of its own"
+    if board.get("stop_head") and board.get("stop_head") != head:
+        return "keep", "it stopped at another head"
+    if head and board.get("limit_lift_head") == head:
+        # Once per head: a stop again after the lift is not the limit's.
+        return "keep", "a stop made for the rate limit was already lifted at this head"
+    if runs is None or required is None:
+        return "keep", "the head's checks could not be read"
+    verdict, gate_app = verdict_identity()
+    by = collections.OrderedDict()
+    for r in runs:
+        if not isinstance(r, dict) or not r.get("name"):
+            return "keep", "a check run at the head could not be read"
+        if verdict and (str(r["name"]), str(r.get("app") or "")) == (verdict, gate_app):
+            continue
+        by.setdefault(str(r["name"]), []).append(r)
+    limited = []
+    for name, tries in by.items():
+        tries = sorted(tries, key=lambda t: int(t.get("id") or 0))
+        last = tries[-1]
+        if str(last.get("status") or "") != "completed":
+            return "keep", f"`{name}` still runs at the head"
+        if str(last.get("conclusion") or "") not in GREEN_CONCLUSIONS:
+            return "keep", f"`{name}` is red at the head"
+        failed = [t for t in tries if str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS]
+        if not failed:
+            continue
+        if fix_job(name) or str(last.get("app") or "") != ACTIONS_APP:
+            return "keep", f"`{name}` failed at the head, and is a gate or not GitHub Actions' own"
+        for t in failed:
+            if t.get("log") is None:
+                return "keep", f"a log of `{name}` could not be read: it cannot tell"
+            if not api_limited(t.get("log")):
+                return "keep", f"`{name}` failed at the head on something other than GitHub's API rate limit"
+        limited.append(name)
+    absent = [n for n in required if n not in by and not (verdict and n == verdict)]
+    if absent:
+        return "keep", f"`{absent[0]}` is required and absent at the head"
+    if not limited:
+        return "keep", LIMIT_NONE_FAILED
+    if issue.get("intact") is False:
+        return "keep", "its issue's board was edited by hand"
+    red = [str(c.get("check")) for c in red_checks_of_board(issue.get("board"), head)]
+    if not red:
+        return "keep", "its issue's board names no red check at this head: the stop was for something else"
+    other = [c for c in red if c not in limited]
+    if other:
+        return "keep", f"its red checks name `{other[0]}`, which did not fail on GitHub's API rate limit"
+    ok, why = may_continue([l for l in labels if l != "needs-human"], pr.get("body") or "", run_numbers(board)[1], runs_cap(policy_cap, board))
+    if not ok:
+        return "keep", why
+    if not issue.get("accepted") or CLAIMED in (issue.get("labels") or []) or issue.get("busy"):
+        return "", "its issue is not accepted, is claimed or has a run in progress: left to the next sweep"
+    names = ", ".join(f"`{n}`" for n in red)
+    return "lift", f"stopped only for {names}, which failed on GitHub's API rate limit and succeeded at the same head: it goes on"
+
+
+LIMIT_NONE_FAILED = "no check failed on GitHub's API rate limit at the head"
+
+
+def sweep_limit_stops(repo, pol, var):
+    """`sweep limit-stops` (#1640): each open pull request of the autopilot's
+    own in REPO (not a fork's, not claimed) with `needs-human` whose stop
+    limit_stop_step lifts: its stop record and the label off, and the
+    continue on its issue (stop_resume, all put back when a step fails).
+    One line per pull request. POL and VAR as accepted_now reads them.
+    Returns the pull requests it could not handle: the next sweep tries
+    them again."""
+    owner, _, name = repo.partition("/")
+    failed = []
+    for node in open_pr_nodes(owner, name):
+        if not (isinstance(node, dict) and autopilots_own(node) and node.get("isCrossRepository") is False):
+            continue
+        labels = _labels(node)
+        if "needs-human" not in labels or CLAIMED in labels:
+            continue
+        try:
+            _limit_stop(repo, node, labels, pol, var)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{node.get('number')}: whether its stop was only GitHub's API rate limit could not be read "
+                  f"({str(err)[:200]}); the next sweep tries again.")
+            failed.append(node.get("number"))
+    return failed
+
+
+def _limit_stop(repo, node, labels, pol, var):
+    """sweep_limit_stops for one pull request, what is cheap read first.
+    Raises when GitHub cannot be read or written."""
+    n, head = node["number"], str(node.get("headRefOid") or "")
+    st, intact = board_state(repo, n, "pr")
+    pr = {"labels": labels, "head": head, "by_bot": True, "kind": "agent", "body": BODY_ANY}
+    lean = {"accepted": True, "labels": [], "busy": False, "board": {"red_checks": [{"check": "?"}], "red_checks_head": head}}
+    cheap = limit_stop_step(pr, st, intact, lean, [], [])
+    # The lean read stops at LIMIT_NONE_FAILED when nothing else keeps it
+    # (no check runs were given): only then is the rest worth reading.
+    if cheap != ("keep", LIMIT_NONE_FAILED):
+        print(f"#{n}: keep: {cheap[1]}")
+        return
+    info = pr_json(repo, n, "body,closingIssuesReferences,comments")
+    issues = [i["number"] for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    if len(issues) != 1:
+        print(f"#{n}: keep: it closes no one issue")
+        return
+    pr.update(body=info.get("body") or "", kind=st.get("stop_kind") or stop_kind_of(info.get("comments"), st, head))
+    required, runs, _ = read_head_checks(repo, head, node.get("baseRefName") or "main")
+    want = [r for r in runs or [] if isinstance(r, dict) and r.get("app") == ACTIONS_APP and "log" not in r
+            and str(r.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS]
+    if len(want) > LIMIT_STOP_LOGS:
+        print(f"#{n}: keep: {len(want)} failed attempts at its head, more than the {LIMIT_STOP_LOGS} logs it reads")
+        return
+    for r in want:
+        try:
+            r["log"] = scrub(gh("api", f"repos/{repo}/actions/jobs/{r['id']}/logs") or "")[-LOG_TAIL:]
+        except RuntimeError:
+            r["log"] = None
+    issue_board, issue_intact = board_state(repo, issues[0])
+    issue = {"board": issue_board, "intact": issue_intact, "accepted": True, "labels": [], "busy": False}
+    policy_cap = int(pol.get("autopilot-runs", 5))
+    what, why = limit_stop_step(pr, st, intact, issue, runs, required, policy_cap)
+    if what == "lift":
+        pr["by_bot"] = stopped_by_bot(repo, n)
+        accepted, _, got = accepted_now(repo, issues[0], pol, var)
+        issue.update(accepted=accepted, labels=_labels(got), busy=bool(accepted and runs_busy(repo, issues[0])))
+        what, why = limit_stop_step(pr, st, intact, issue, runs, required, policy_cap)
+    print(f"#{n}: {what or 'nothing'}: {why}")
+    if what == "lift":
+        stop_resume(repo, n, issues[0], st, {**stop_over(), "limit_lift_head": head})
+
+
 # #1860: the stops in conflict with main that get a round of their own: the
 # agent's and a run that ended without a result. At most CONFLICT_ROUNDS of
 # them over a pull request's life (`conflict_rounds` on its board), one per
@@ -6584,8 +6748,10 @@ def head_steps_step(head_steps, pr, labels=(), issue_labels=(), pr_board=None):
         return "rerun", "; ".join(str(s.get("why") or s.get("check")) for s in again)
     # #1439 C2: a check cut while the runner pool is busy: nothing starts
     # for it now, and a later sweep runs it again.
-    waits = [s for s in head_steps if isinstance(s, dict) and s.get("step") == "wait"]
+    waits = [s for s in head_steps if isinstance(s, dict) and s.get("step") in ("wait", "limit-wait", "limit")]
     if waits:
+        # #1640: so is a check GitHub's API limit cut: it runs again after
+        # the reset (`limit-wait`), or its board names it (`limit`).
         return "", "; ".join(str(s.get("why") or s.get("check")) for s in waits)
     # #1745 C2: the same alerts of code scanning after its round: no
     # second round; its board names them, and it waits on a maintainer.
@@ -10629,6 +10795,46 @@ API_LIMIT = re.compile(r"\bAPI rate limit exceeded\b|\bsecondary rate limit\b"
                        r"|GitHub's API rate limit (?:\([a-z]+\) is spent\b|for the App resets at\b)", re.I)
 
 
+# #1640: when GitHub's API limit resets, as gh-wait.sh and gh print it
+# ("resets at <time>", epoch seconds or ISO), and the primary limit's window,
+# after which a limited attempt runs again when its log names no time.
+API_LIMIT_RESET = re.compile(r"\bresets at (\d{9,12}\b|\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)?)")
+API_LIMIT_WINDOW = 3600
+
+
+def _epoch(iso):
+    """Epoch seconds of one of GitHub's ISO times; None unread. Pure."""
+    try:
+        t = datetime.datetime.fromisoformat(str(iso).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return (t if t.tzinfo else t.replace(tzinfo=datetime.timezone.utc)).timestamp()
+
+
+def api_limited(log):
+    """Whether a failed check's LOG shows GitHub's API limit (API_LIMIT,
+    #1615) and no failed test (#1640: the limit's, never the change's). Pure."""
+    return bool(API_LIMIT.search(log or "")) and test_failed(log) is False
+
+
+def api_limit_reset(log, completed_at):
+    """When GitHub's API limit that cut an attempt resets (#1640), in epoch
+    seconds: the time its LOG names ("resets at <time>", the last one),
+    else the attempt's end (COMPLETED_AT) plus API_LIMIT_WINDOW; a time
+    later than that, or unreadable, is capped at it, so a forged reset never
+    holds a check. None when the attempt's end cannot be read. Pure."""
+    end = _epoch(completed_at)
+    if end is None:
+        return None
+    cap = end + API_LIMIT_WINDOW
+    found = API_LIMIT_RESET.findall(log or "")
+    if not found:
+        return cap
+    text = found[-1]
+    at = float(text) if text.isdigit() else _epoch(text)
+    return cap if at is None or at > cap else at
+
+
 def rerunnable(log):
     """Whether a failed check's log shows a failure of the runner and not
     of the change (#1345 C6), which runs again without spending a round:
@@ -10662,6 +10868,10 @@ def test_failed(log):
 # more. Counted from GitHub's check runs of that name at that head (every
 # attempt, `filter=all`), never from a state of the sweep's own.
 CANCELLED_TRIES, FAILED_TRIES = 3, 2
+# #1640: how long past its reset a check GitHub's API limit cut at every
+# try still waits on the limit (one more window of the primary limit), before
+# it is the counted fix its failure was before, which ends in the usual stop.
+API_LIMIT_SPENT_WAIT = 3600
 GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
 CANCELLED_CONCLUSIONS = ("cancelled", "timed_out")
 FAILED_CONCLUSIONS = ("failure", "startup_failure")
@@ -10732,7 +10942,7 @@ def _workflow_busy(runs):
                for r in runs or [])
 
 
-def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=False):
+def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=False, now=None):
     """What the hourly sweep does with each red, cancelled or absent check
     at an autopilot pull request's head (#1392). `required`, the names the
     base branch requires (None unread); `runs`, the head's check runs with
@@ -10770,7 +10980,14 @@ def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=Fal
     `wait` (with its attempt's `id`): no re-run and never a fix round; the
     attempts that waited (BOARD's `pool_wait`, {check: [ids]}) are not
     counted towards CANCELLED_TRIES, so it runs again once the pool frees.
-    Pure but for org.yml."""
+    #1640: a failed check whose log shows GitHub's API limit and no failed
+    test (api_limited) is a `limit-wait` (with `reset`, api_limit_reset)
+    until the limit reset at NOW (epoch seconds; None, the clock's): no
+    re-run and never a fix round; then a `rerun` below CANCELLED_TRIES;
+    with them spent, a `limit` (with `reset`), never a `fix`, until
+    API_LIMIT_SPENT_WAIT past the reset; after it, the counted `fix`.
+    Pure but for org.yml and the clock."""
+    now = time.time() if now is None else now
     if required is None or runs is None or busy is None:
         if notes:
             return [{"step": "unreadable", "check": "", "why": f"{'; '.join(notes)}: not every page could be read, nothing starts for it"}]
@@ -10828,6 +11045,24 @@ def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=Fal
         pool = board.get("pool_wait") if isinstance(board, dict) and isinstance(board.get("pool_wait"), dict) else {}
         waited = {str(i) for i in pool[name]} if isinstance(pool.get(name), list) else set()
         counted = len([t for t in tries if str(t.get("id")) not in waited])
+        if runner and api_limited(last.get("log")):
+            # #1640: GitHub's API limit: it waits for the reset, and runs again then.
+            reset = api_limit_reset(last.get("log"), last.get("completed_at"))
+            if reset is not None and now < reset and counted < CANCELLED_TRIES:
+                when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset))
+                steps.append(dict(base, step="limit-wait", reset=int(reset),
+                                  why=f"`{name}` failed on GitHub's API rate limit (attempt {counted} of {CANCELLED_TRIES}): "
+                                      f"it runs again once the limit resets, at {when}, and no fix round starts"))
+                continue
+            if counted >= CANCELLED_TRIES and reset is not None and now < reset + API_LIMIT_SPENT_WAIT:
+                # Its tries spent: it waits one more window of the limit at
+                # most, then is the counted fix below, as before #1640: the
+                # usual stop, which names a person, never a wait with no end.
+                until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset + API_LIMIT_SPENT_WAIT))
+                steps.append(dict(base, step="limit", reset=int(reset),
+                                  why=f"`{name}` failed on GitHub's API rate limit at each of its {len(tries)} attempts at this head: "
+                                      f"it waits on the limit until {until}, and no fix round starts before then"))
+                continue
         if cut or runner:
             if counted < CANCELLED_TRIES:
                 steps.append(dict(base, step="rerun", target="job", id=last.get("id"), run_id=last.get("run_id"),
@@ -18688,7 +18923,7 @@ def too_old_start(repo, pr, head, board, call=None):
     return "empty-commit", f"{too_old_how()['empty-commit']}, {str(pushed)[:12]}"
 
 
-def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state=None, renew=True):
+def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state=None, renew=True, limit_board=False):
     """What the sweep does with head_check_steps' answer (#1392): every
     `rerun` posted once (a job's, or a whole run's; two failed jobs or more
     of one run, and a job whose run has a later attempt, through that run's
@@ -18708,6 +18943,10 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
     is the pull request's board (read when the board is set_board's); a
     board that could not be read, or is not intact, or a writer passed
     without STATE, is unknown, and then nothing is pushed for a run too old.
+    #1640: the checks GitHub's API limit cut (`limit-wait`, `limit`) go on
+    the pull request's board (`api_limit_checks`, `api_limit_head`,
+    `api_limit_reset`, `api_limit_spent` for a `limit`); with LIMIT_BOARD
+    (STEPS are every one at HEAD) and none of them, those keys come off.
     One line per act on stdout. Returns the acts that failed."""
     call = call or gh
     known = state is not None
@@ -18839,6 +19078,8 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
             except RuntimeError as err:
                 print(f"::warning::{repo}#{pr}: its board could not keep the checks that wait for the runner pool ({str(err)[:200]}).")
                 failed.append("pool_wait")
+    if pr:
+        failed += _limit_board_apply(repo, pr, head, steps, board, state, limit_board)
     second = [{"check": s.get("check"), "failed_url": s.get("failed_url"), "url": s.get("url")} for s in steps or []
               if isinstance(s, dict) and s.get("step") == "passed-second"]
     if second and pr:
@@ -18852,6 +19093,36 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             print(f"::warning::{repo}#{pr}: its board could not name the runs whose failed jobs were re-run ({str(err)[:200]}).")
     return failed
+
+
+def _limit_board_apply(repo, pr, head, steps, board, state, clear):
+    """#1640: the checks GitHub's API limit cut at HEAD (STEPS' `limit-wait`
+    and `limit`) on the pull request's board, or, with CLEAR and none of
+    them, the keys off once STATE (its board) names them. Returns the acts
+    that failed."""
+    limited = [s for s in steps or [] if isinstance(s, dict) and s.get("step") in ("limit-wait", "limit")]
+    if limited:
+        keys = {"api_limit_checks": list(dict.fromkeys(str(s.get("check")) for s in limited)), "api_limit_head": head,
+                "api_limit_reset": max(int(s.get("reset") or 0) for s in limited),
+                "api_limit_spent": any(s.get("step") == "limit" for s in limited)}
+        if isinstance(state, dict) and all(state.get(k) == v for k, v in keys.items()):
+            return []
+        what = "names the checks that wait on GitHub's API rate limit"
+    elif clear and isinstance(state, dict) and any(state.get(k) is not None for k in API_LIMIT_KEYS):
+        keys = dict.fromkeys(API_LIMIT_KEYS)
+        what = "no longer names a check that waits on GitHub's API rate limit"
+    else:
+        return []
+    try:
+        board(repo, pr, "pr", **keys)
+    except RuntimeError as err:
+        print(f"::warning::{repo}#{pr}: the checks that wait on GitHub's API rate limit could not be written on its board ({str(err)[:200]}).")
+        return ["api_limit"]
+    print(f"{repo}#{pr}: its board {what} at {str(head)[:12]}: {', '.join(f'`{c}`' for c in keys.get('api_limit_checks') or []) or 'none'}")
+    return []
+
+
+API_LIMIT_KEYS = ("api_limit_checks", "api_limit_head", "api_limit_reset", "api_limit_spent")
 
 
 def _scan_board_apply(repo, pr, head, steps, board):
@@ -19121,6 +19392,10 @@ def dependabot_red_step(repo, pr, head_steps, issue):
         return "open", "; ".join(str(s.get("why") or f"`{s.get('check')}` is red") for s in fix) + ", after its re-runs"
     if any(s.get("step") == "rerun" for s in steps):
         return "rerun", "; ".join(str(s.get("why")) for s in steps if s.get("step") == "rerun")
+    limited = [s for s in steps if s.get("step") in ("limit-wait", "limit")]
+    if limited:
+        # #1640: GitHub's API limit is nothing to do yet, never an issue.
+        return "", "; ".join(str(s.get("why")) for s in limited)
     return "", "no required check is red at its head"
 
 
@@ -21094,6 +21369,17 @@ def main(argv):
             print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1
         return 1 if failed else 0
+    if argv[:2] == ["sweep", "limit-stops"]:
+        # #1640: the open pull requests of GITHUB_REPOSITORY stopped only
+        # for checks GitHub's API rate limit cut, which then succeeded at
+        # the same head (sweep_limit_stops). Exit 1 when one could not be
+        # handled.
+        try:
+            failed = sweep_limit_stops(repo, autonomy.policy_in_force(), os.environ.get("DX_AUTOPILOT", ""))
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
     if argv[:1] == ["stop-record"]:
         # #1546: PR stopped for a reason of kind argv[1] (STOP_KINDS), at
         # HEAD when given: on its board, best effort.
@@ -21299,7 +21585,10 @@ def main(argv):
                 print(f"head-checks --apply needs head-checks' JSON on stdin ({err})", file=sys.stderr)
                 return 64
             with contextlib.redirect_stdout(sys.stderr):
-                bad = head_checks_apply(repo, pr, os.environ.get("ISSUE", ""), sha, steps if isinstance(steps, list) else [])
+                # #1640: LIMIT_BOARD=1, every step at the head: the board's
+                # checks cut by the API limit are written, or come off.
+                bad = head_checks_apply(repo, pr, os.environ.get("ISSUE", ""), sha, steps if isinstance(steps, list) else [],
+                                        limit_board=os.environ.get("LIMIT_BOARD") == "1")
             return 1 if bad else 0
         notes = []
         with contextlib.redirect_stdout(sys.stderr):
