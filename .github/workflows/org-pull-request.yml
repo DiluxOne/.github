@@ -81,7 +81,9 @@ jobs:
 
   # The "Test first" check (#734, test-first.yml): a `fix` or `feat` pull
   # request carries a test that fails at its base and passes at its head,
-  # where its declaration (`test-first:`, its kind's pack) says tests are.
+  # where its declaration (`test-first:`, its kind's pack) says tests are;
+  # the autopilot's of any other type (#1847) runs at its head the tests it
+  # changes whose entry names no `check:`, gate G7's proof of them.
   # On a fork's too: its tests run on GitHub's fresh runner, sandboxed, with
   # no secret. An edit runs it again only when it changes the title (the
   # type).

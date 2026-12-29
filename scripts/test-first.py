@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """The "Test first" check (#734, rules/test-first.md): a `fix` or `feat`
-pull request carries a test that fails at its base and passes at its head.
+pull request carries a test that fails at its base and passes at its head;
+the autopilot's of any other type (#1847) runs at its head the tests it
+adds or changes whose entry names no `check:`, which must pass there.
 
 The rule is held by this check and by the review. The check runs on every
 pull request of every repository (.github/workflows/test-first.yml): it
@@ -31,7 +33,8 @@ request cannot exempt itself:
              optional) names the required check that runs them too, which
              gate G7 reads (scripts/autopilot.py criteria_evidence): none,
              and it is this check, "test-first / Test first", for a `fix`
-             or `feat` pull request only
+             or `feat` pull request and (#1847) for the autopilot's of any
+             other type, which runs these tests at the head
   folder     {glob, pattern} (#1136): the root file whose name, without its
              extension, names the folder each tree runs in (a plugin's
              slug); left out, the checkout's own name
@@ -47,6 +50,10 @@ request cannot exempt itself:
 The verdict:
   - a pull request whose type is neither `fix` nor `feat` (`docs`, `style`,
     `ci`, `chore`, `refactor`, ...) passes, running nothing, and says why;
+  - but the autopilot's (#1847, AUTOPILOT=1): the tests it adds or changes
+    whose entry (read at the base) names no `check:` run at the head only,
+    as type `head` (HEAD_ONLY), and each must pass there; with none, or no
+    valid declaration, it passes running nothing, as above;
   - a `fix` or `feat` one in a repository that declares no `test-first:`
     fails, saying how to declare it;
   - one that adds or changes no test fails: a test that fails before the
@@ -68,7 +75,8 @@ The verdict:
                          commits), CENTRAL (the organisation's checkout),
                          REPO, NUMBER (the pull request's), DECLARATION_AT_BASE
                          (1: read kinds/ and repos.yml at BASE in DIR too,
-                         the organisation's own repository): result=pass|
+                         the organisation's own repository), AUTOPILOT
+                         (#1847, 1: the autopilot's pull request): result=pass|
                          fail|run, type, message, tests (JSON), setup
                          (JSON), shards (JSON [{id, tests}]), jobs, to
                          $GITHUB_OUTPUT too; exit 1 on fail;
@@ -81,7 +89,8 @@ The verdict:
                          budget is not started, and is unreached), GATHERED
                          (#1349: 1 for one job of several, which gives no
                          verdict and exits 0): each test
-                         at the base and at the head, then the verdict; exit 1
+                         at the base and at the head (type `head`: at the
+                         head only, the base `skipped`), then the verdict; exit 1
                          when it fails; RESULTS_FILE (#1149): {ok,
                          message, results, unreached} there
   test-first.py verdict  TYPE, RESULTS (JSON [{test, base, head}]): the
