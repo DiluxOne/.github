@@ -1029,7 +1029,19 @@ jobs:
             # checked with the Spec's.
             files=$(jq -r '.core_files // [] | if type == "array" then .[] else empty end' <<<"$st")
             busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" FILES="$files" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-wait) || { echo "::warning::$repo#$n: the core could not be checked."; continue; }
-            if [ -n "$busy" ]; then echo "$repo#$n: still waits for #$busy"; continue; fi
+            if [ -n "$busy" ]; then
+              echo "$repo#$n: still waits for #$busy"
+              # #1819: an expedited one the one predicate says is accepted
+              # still reserves its parts of the core (`blocked`): a later
+              # waiter that shares one waits for it (core-next); unread
+              # acceptance, it reserves nothing.
+              if grep -qx "$repo $n" "$RUNNER_TEMP/expedite.txt" && GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py accepted >/dev/null 2>&1; then
+                entries=$(GITHUB_REPOSITORY="$repo" FILES="$files" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-entries) || entries=""
+                [ -n "$entries" ] || entries="[]"
+                jq -nc --arg repo "$repo" --argjson number "$n" --argjson waits "$waits" --argjson entries "$entries" '$ARGS.named + {expedite: true, blocked: true}' >> "$RUNNER_TEMP/core-free.txt"
+              fi
+              continue
+            fi
             # #1438: the one predicate, whatever label, lane or parent made
             # it so; unread, it waits for the next sweep.
             if ! why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py accepted); then

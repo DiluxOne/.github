@@ -177,3 +177,19 @@ def test_c9_the_expedited_waiter_waits_behind_a_start_held(tmp_path):
     out = w.run(sweep_run())
     assert w.started() == [], out
     assert "o/r#9: still waits, #7 goes first" in out
+
+
+def test_1819_a_blocked_expedited_waiter_reserves_its_parts_and_starts_nothing():
+    mod = autopilot()
+    core = lambda repo: ["scripts/autopilot.py"]
+    waiters = [{"repo": "o/r", "number": 9, "expedite": True, "blocked": True, "entries": ["scripts/autopilot.py::core_next"]},
+               {"repo": "o/r", "number": 7, "entries": ["scripts/autopilot.py::core_next"]},
+               {"repo": "o/r", "number": 8, "entries": ["docs/x.md"]}]
+    got = {(r, n): what for r, n, what in mod.core_next(waiters, [], NOW, core_of=core, limit=1)}
+    # #9 gets no line of its own; #7 shares its part; #8 shares nothing and,
+    # the reservation holding no run, is not told `full`.
+    assert got == {("o/r", 7): "first 9", ("o/r", 8): "start"}
+    # Unblocked, the same #9 starts, and #7 waits for it as before.
+    waiters[0]["blocked"] = False
+    got = {(r, n): what for r, n, what in mod.core_next(waiters[:2], [], NOW, core_of=core, limit=1)}
+    assert got == {("o/r", 9): "start", ("o/r", 7): "first 9"}

@@ -6396,7 +6396,13 @@ def core_next(waiters, started, now=None, core_of=None, limit=1):
     #n, which shares its part, goes first), `full <limit>` (it shares
     nothing, but LIMIT starts already run) or `expired` (its
     `core_started` comes off): a start whose time cannot be read, or
-    CORE_HOLD_MINUTES old or more and not busy. Pure."""
+    CORE_HOLD_MINUTES old or more and not busy. #1819: a waiter marked
+    `blocked` (an accepted, expedited issue whose core is still busy with
+    a pull request) starts nothing and gets no line, but reserves its
+    parts for its repository, in the same order: a later waiter that
+    shares one with it is `first <n>`, checked after the starts held and
+    those of this pass; a reservation holds no run, so it counts against
+    no LIMIT. Pure."""
     def shares(a, b, repo):
         return not a or not b or core_of is None or core_shares(a, b, core_of(repo))
 
@@ -6411,9 +6417,13 @@ def core_next(waiters, started, now=None, core_of=None, limit=1):
             out.append((s["repo"], int(s["number"]), "expired"))
         else:
             held.setdefault(s["repo"], []).append((int(s["number"]), s.get("entries")))
+    reserved = {}
     for w in sorted(waiters or [], key=lambda w: (w["repo"], not w.get("expedite"), int(w.get("number") or 0))):
         n, taken = int(w["number"]), held.setdefault(w["repo"], [])
-        first = next((m for m, entries in taken if shares(w.get("entries"), entries, w["repo"])), None)
+        if w.get("blocked"):
+            reserved.setdefault(w["repo"], []).append((n, w.get("entries")))
+            continue
+        first = next((m for m, entries in taken + reserved.get(w["repo"], []) if shares(w.get("entries"), entries, w["repo"])), None)
         if first is not None:
             out.append((w["repo"], n, f"first {first}"))
         elif len(taken) >= limit:
@@ -21541,8 +21551,10 @@ def main(argv):
         return 0
     if argv[:1] == ["core-next"]:
         # #832 C1, for autopilot-sweep.yml: {waiters: [{repo, number,
-        # expedite, entries}], started: [{repo, number, at, busy, entries}]}
-        # on stdin; prints `repo<TAB>number<TAB>what` per issue (core_next).
+        # expedite, entries, blocked}], started: [{repo, number, at, busy, entries}]}
+        # on stdin (`blocked`, #1819: an expedited issue still waiting for a
+        # pull request, which only reserves its parts); prints
+        # `repo<TAB>number<TAB>what` per issue (core_next).
         # #1540: up to org.yml `core-starts` per repository; one that cannot
         # be read exits non-zero and starts nothing, never a guessed limit.
         try:
