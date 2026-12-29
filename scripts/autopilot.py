@@ -4296,11 +4296,12 @@ def refusal_rule_digest(no_widening_text, autopilot_text):
 
 def refusal_rule_here():
     """refusal_rule_digest of these scripts' own files (#1859), the commit
-    engine_ref names; "" when one cannot be read."""
+    engine_ref names, read in text mode as gh's output is; "" when one
+    cannot be read."""
     try:
         texts = []
         for path in REFUSAL_RULE_FILES:
-            with open(os.path.join(HERE, os.path.basename(path)), encoding="utf-8", newline="") as f:
+            with open(os.path.join(HERE, os.path.basename(path)), encoding="utf-8") as f:
                 texts.append(f.read())
     except (OSError, UnicodeDecodeError):
         return ""
