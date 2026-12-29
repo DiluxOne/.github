@@ -991,7 +991,8 @@ def bug_refusal(repo, lane, issue_type, policy_path):
 
 
 # The check test-first.yml gives, as a caller's job `test-first` names it
-# (#842): it runs a `fix` or `feat` pull request's tests at the head.
+# (#842): it runs a `fix` or `feat` pull request's tests at the head, and
+# (#1847) the autopilot's of any type whose entry names no `check:`.
 TEST_FIRST_CHECK = "test-first / Test first"
 
 
@@ -1030,16 +1031,16 @@ def check_of(decl, path, pr_type):
     """The required check that runs the test at PATH (#842), from the
     `test-first:` declaration DECL (scripts/test-first.py, read at the
     base): its entry's `check:` (its first alternative, #1545), else "test-
-    first / Test first" for a `fix` or `feat` pull request (PR_TYPE); None
-    when no entry holds it, it is one of `not-tests`, or nothing runs it.
-    Pure."""
+    first / Test first", whatever the type (PR_TYPE): for a `fix` or `feat`
+    it runs the test at the base and at the head, and (#1847) for the
+    autopilot's pull request of any other type at the head, the only pull
+    requests G7 decides; None when no entry holds it or it is one of
+    `not-tests`. Pure."""
     entry = entry_of(decl, path)
     if entry is None:
         return None
     alts = check_alternatives(entry)
-    if alts:
-        return alts[0]
-    return TEST_FIRST_CHECK if pr_type in test_first.TESTED else None
+    return alts[0] if alts else TEST_FIRST_CHECK
 
 
 def check_names(decl, path, pr_type, required):
@@ -1051,7 +1052,8 @@ def check_names(decl, path, pr_type, required):
     entry = entry_of(decl, path)
     if entry is None:
         return None
-    alts = check_alternatives(entry) or ([TEST_FIRST_CHECK] if pr_type in test_first.TESTED else [])
+    # #1847: no `check:`, "Test first" runs it, whatever the type.
+    alts = check_alternatives(entry) or [TEST_FIRST_CHECK]
     if not alts:
         return None
     required = sorted(set(required or []))
@@ -12215,9 +12217,9 @@ A class on html.
            is_fixed(fpat, "scenarios/a/b/12.test.md")),
           ([], ["C1"], ["C1"], ["C1"], False))
     unit = spec.replace("tests/e2e/toggle.spec.ts", "tests/unit/toggle.ts")
-    check("#842 C2 criteria evidence: an entry with no check is Test first's, for a fix only",
+    check("#842 C2 #1847 criteria evidence: an entry with no check is Test first's, for a fix and for the autopilot's chore",
           (ce("success", (TEST_FIRST_CHECK,), unit, "fix", {"header.php", "tests/unit/toggle.ts"}),
-           ce("success", (TEST_FIRST_CHECK,), unit, "chore", {"header.php", "tests/unit/toggle.ts"})), ([], ["C1"]))
+           ce("success", (TEST_FIRST_CHECK,), unit, "chore", {"header.php", "tests/unit/toggle.ts"})), ([], []))
     other = spec.replace("tests/e2e/toggle.spec.ts", "tests/other/toggle.spec.ts")
     check("#842 C2 criteria evidence: a test in no entry of a non-fix type: not met",
           ce("success", ("tests / E2E", TEST_FIRST_CHECK), other, "chore", {"header.php", "tests/other/toggle.spec.ts"}), ["C1"])

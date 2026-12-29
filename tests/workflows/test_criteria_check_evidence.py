@@ -4,7 +4,8 @@ runs it concluded success at the head.
 
 Which check runs a test is the `test-first:` declaration's data: an entry
 of `tests` may name its `check:`; one that names none is run by "test-first
-/ Test first", for a `fix` or `feat` pull request only."""
+/ Test first", for a `fix` or `feat` pull request and (#1847) for the
+autopilot's of any other type."""
 import importlib.util
 import json
 import sys
@@ -110,8 +111,11 @@ def test_an_entry_with_no_check_is_run_by_test_first_for_a_fix_or_a_feature(kind
 
 
 @pytest.mark.parametrize("kind", ["chore", "refactor", "docs", ""])
-def test_an_entry_with_no_check_proves_nothing_for_another_type(kind):
-    assert evidence({TEST_FIRST: "success", SCRIPTS: "success"}, pr_type=kind, head=UNIT_HEAD, changed=UNIT_HEAD, body=UNIT) == ["C1"]
+def test_an_entry_with_no_check_is_run_by_test_first_for_any_type_of_the_autopilot(kind):
+    # #1847: G7 decides only on the autopilot's pull requests, whose
+    # check-less tests "Test first" runs at the head whatever their type.
+    assert evidence({TEST_FIRST: "success", SCRIPTS: "success"}, pr_type=kind, head=UNIT_HEAD, changed=UNIT_HEAD, body=UNIT) == []
+    assert evidence({TEST_FIRST: "failure", SCRIPTS: "success"}, pr_type=kind, head=UNIT_HEAD, changed=UNIT_HEAD, body=UNIT) == ["C1"]
 
 
 def test_a_test_in_no_entry_or_among_the_not_tests_proves_nothing():
