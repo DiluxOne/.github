@@ -2526,6 +2526,28 @@ def runner_lost(work_result, agent_outcome):
     return work_result == "failure" and not agent_outcome
 
 
+def runner_shut_down(work_result, agent_outcome):
+    """Whether the work job ended as when GitHub shuts its runner down
+    (#1894): the job `cancelled`, and its agent's step `cancelled` or with
+    no outcome. A person's cancel ends the same way, so the end continues
+    only when the job's log shows the runner itself went away
+    (shutdown_failure). Pure."""
+    return work_result == "cancelled" and agent_outcome in ("", "cancelled", None)
+
+
+def shutdown_failure(log):
+    """The log line that shows the runner itself went away (#1894): GitHub
+    shut it down or lost it; "" otherwise. Narrower than infra_failure on
+    purpose: a cancelled job whose log shows only exit code 143, a 5xx or
+    "The operation was canceled" stays a person's cancel (#479). Pure."""
+    shutdown = re.compile(r"The runner has received a shutdown signal|lost communication with the server"
+                          r"|The hosted runner\b.*\blost\b", re.I)
+    for line in str(log or "").splitlines():
+        if shutdown.search(line):
+            return line.strip()
+    return ""
+
+
 # #1062 C4: the runner's own lines when the infrastructure, not the work,
 # failed a job; with waiting.py's TRANSIENT (GitHub's 5xx, a timeout, a
 # reset connection), read from there. #1272: a registry's or package host's
@@ -2695,12 +2717,14 @@ def lost_jobs(env):
     return out
 
 
-def infra_of_run(repo, run_id, attempt, names, pick=None):
+def infra_of_run(repo, run_id, attempt, names, pick=None, conclusions=("failure",)):
     """infra_failure's line (or PICK's) for the first of the jobs NAMES
     (lost_jobs, or the job FAILED names) that failed in this attempt of the
-    run, its log read with the App token (#1062 C4, C5); "" when none shows
-    one, or a log cannot be read (the end's way as before)."""
+    run (or ended with one of CONCLUSIONS: `cancelled` for a runner GitHub
+    shut down, #1894), its log read with the App token (#1062 C4, C5); ""
+    when none shows one, or a log cannot be read (the end's way as before)."""
     pick = pick or infra_failure
+    conclusions = tuple(conclusions or ("failure",))
     if not names or not run_id:
         return ""
     try:
@@ -2710,7 +2734,7 @@ def infra_of_run(repo, run_id, attempt, names, pick=None):
         return ""
     for j in jobs:
         name = str(j.get("name") or "")
-        if j.get("conclusion") != "failure" or not any(name.endswith(LOST_JOBS[n]) for n in names if n in LOST_JOBS):
+        if j.get("conclusion") not in conclusions or not any(name.endswith(LOST_JOBS[n]) for n in names if n in LOST_JOBS):
             continue
         try:
             line = pick(gh("api", f"repos/{repo}/actions/jobs/{j.get('id')}/logs"))
@@ -2726,15 +2750,17 @@ def infra_rerun_step(board, run):
     """What the hourly sweep does for an issue whose run the infrastructure
     failed (#1062 C4, `infra_rerun` on its board, the maintainer's answer B
     1): `rerun` its failed jobs once that run (`run`, the API's) completed
-    failed, `clear` the key once it completed otherwise, "" while it runs,
-    cannot be read, or no key is there. Returns (what, why). Pure."""
+    failed (or cancelled: a runner GitHub shut down, #1894, whose jobs
+    GitHub's rerun-failed-jobs runs again too), `clear` the key once it
+    completed otherwise, "" while it runs, cannot be read, or no key is
+    there. Returns (what, why). Pure."""
     if not isinstance(board, dict) or not board.get("infra_rerun"):
         return "", "no run waits for a re-run"
     if not isinstance(run, dict):
         return "", "the run could not be read: the next sweep tries again"
     if run.get("status") != "completed":
         return "", "the run has not completed yet"
-    if run.get("conclusion") == "failure":
+    if run.get("conclusion") in ("failure", "cancelled"):
         return "rerun", "the infrastructure failed a job of the run, which has completed: its failed jobs run again"
     return "clear", f"the run completed ({run.get('conclusion') or 'no conclusion'}): nothing to re-run"
 
@@ -15160,6 +15186,17 @@ Clamp the value in Sum::add.
     check("#1062 C4 infra_rerun_step: once the run completed",
           [infra_rerun_step({"infra_rerun": 1}, r)[0] for r in (None, {"status": "queued"}, {"status": "completed", "conclusion": "failure"},
                                                                  {"status": "completed", "conclusion": "success"})], ["", "", "rerun", "clear"])
+    check("#1894 infra_rerun_step: a cancelled run (a runner GitHub shut down) runs again too",
+          infra_rerun_step({"infra_rerun": 1}, {"status": "completed", "conclusion": "cancelled"})[0], "rerun")
+    check("#1894 runner_shut_down: the work job and its agent's step cancelled, or the step with no outcome",
+          (runner_shut_down("cancelled", "cancelled"), runner_shut_down("cancelled", ""), runner_shut_down("failure", ""),
+           runner_shut_down("cancelled", "failure"), runner_shut_down("success", "success")), (True, True, False, False, False))
+    check("#1894 shutdown_failure: the runner went away, never a person's cancel (exit code 143, the operation canceled)",
+          (shutdown_failure("x\n2026Z ##[error]The runner has received a shutdown signal. y\nz"),
+           bool(shutdown_failure("##[error]The hosted runner: GitHub Actions 7 lost communication with the server.")),
+           shutdown_failure("##[error]The operation was canceled."), shutdown_failure("##[error]Process completed with exit code 143."),
+           shutdown_failure("HTTP 503 Service Unavailable"), shutdown_failure(None)),
+          ("2026Z ##[error]The runner has received a shutdown signal. y", True, "", "", "", ""))
     check("#1329 network_failure: github.com unreachable or the central scripts missing, never a bad ref or auth",
           [bool(network_failure(x)) for x in ("fatal: unable to access 'https://github.com/o/r/': Failed to connect to github.com port 443 after 1 ms",
                                               "python3: can't open file '/w/.dx-central/scripts/claim.py': [Errno 2] No such file or directory",
@@ -22970,6 +23007,11 @@ def main(argv):
         if network:
             return infra_end(repo, number, target, network, attempt, network_line, run_url, cause="network")
         infra_line = "" if stopped or asked else infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, lost_jobs(os.environ))
+        # #1894: a runner GitHub shut down ends the work job and its
+        # agent's step `cancelled`: its log's shutdown line, and only that,
+        # makes it the infrastructure's failure too.
+        if not infra_line and not stopped and not asked and runner_shut_down(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
+            infra_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["work"], shutdown_failure, conclusions=("cancelled",))
         infra = infra_plan(attempt, infra_line)
         if infra:
             return infra_end(repo, number, target, infra, attempt, infra_line, run_url)
