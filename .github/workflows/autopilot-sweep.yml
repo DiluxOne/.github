@@ -778,9 +778,13 @@ jobs:
             # alerts that could not be read (an `unreadable` step of `scan`).
             # #1439 C2: so is a check cut while the runner pool is busy
             # (`wait`): its attempt is not counted when it runs again.
-            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or .step == "wait" or (.step == "unreadable" and .scan == true))]'
-            if [ "$head_steps" != null ] && jq -e "$board_only | length > 0" >/dev/null <<<"$head_steps"; then
-              GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
+            # #1640: so is a check GitHub's API rate limit cut (`limit-wait`
+            # until the reset, `limit` with its tries spent), and the board
+            # stops naming it once no such step is left at the head.
+            board_only='[.[] | select(.step == "passed-second" or .step == "scan-same" or .step == "wait" or .step == "limit-wait" or .step == "limit" or (.step == "unreadable" and .scan == true))]'
+            if [ "$head_steps" != null ] && { jq -e "$board_only | length > 0" >/dev/null <<<"$head_steps" \
+                || { jq -e '.api_limit_head != null' >/dev/null 2>&1 <<<"$pr_board" && jq -e 'all(.[]; .step != "unreadable")' >/dev/null <<<"$head_steps"; }; }; then
+              LIMIT_BOARD=1 GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c "$board_only" <<<"$head_steps")" || true
             fi
             # #1706: with no other step, a ready one the merge queue dropped
