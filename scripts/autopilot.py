@@ -4398,7 +4398,9 @@ def limit_stop_step(pr, board, intact, issue, runs, required, policy_cap=5):
     busy, board (the issue's, its `red_checks` at `red_checks_head`); RUNS,
     the head's check runs with every attempt, a failed one's `log` (None
     unread); REQUIRED, the base branch's required checks (None unread).
-    Pure but for org.yml."""
+    Once per head (`limit_lift_head` on BOARD): a stop again after the lift
+    is kept. An issue's board edited by hand (ISSUE's `intact` False) keeps
+    it too. Pure but for org.yml."""
     pr = pr if isinstance(pr, dict) else {}
     board = board if isinstance(board, dict) else {}
     issue = issue if isinstance(issue, dict) else {}
@@ -4417,6 +4419,9 @@ def limit_stop_step(pr, board, intact, issue, runs, required, policy_cap=5):
         return "keep", "its stop has a pass of its own"
     if board.get("stop_head") and board.get("stop_head") != head:
         return "keep", "it stopped at another head"
+    if head and board.get("limit_lift_head") == head:
+        # Once per head: a stop again after the lift is not the limit's.
+        return "keep", "a stop made for the rate limit was already lifted at this head"
     if runs is None or required is None:
         return "keep", "the head's checks could not be read"
     verdict, gate_app = verdict_identity()
@@ -4451,6 +4456,8 @@ def limit_stop_step(pr, board, intact, issue, runs, required, policy_cap=5):
         return "keep", f"`{absent[0]}` is required and absent at the head"
     if not limited:
         return "keep", "no check failed on GitHub's API rate limit at the head"
+    if issue.get("intact") is False:
+        return "keep", "its issue's board was edited by hand"
     red = [str(c.get("check")) for c in red_checks_of_board(issue.get("board"), head)]
     if not red:
         return "keep", "its issue's board names no red check at this head: the stop was for something else"
@@ -4519,7 +4526,8 @@ def _limit_stop(repo, node, labels, pol, var):
             r["log"] = scrub(gh("api", f"repos/{repo}/actions/jobs/{r['id']}/logs") or "")[-LOG_TAIL:]
         except RuntimeError:
             r["log"] = None
-    issue = {"board": board_state(repo, issues[0])[0], "accepted": True, "labels": [], "busy": False}
+    issue_board, issue_intact = board_state(repo, issues[0])
+    issue = {"board": issue_board, "intact": issue_intact, "accepted": True, "labels": [], "busy": False}
     policy_cap = int(pol.get("autopilot-runs", 5))
     what, why = limit_stop_step(pr, st, intact, issue, runs, required, policy_cap)
     if what == "lift":
@@ -4529,7 +4537,7 @@ def _limit_stop(repo, node, labels, pol, var):
         what, why = limit_stop_step(pr, st, intact, issue, runs, required, policy_cap)
     print(f"#{n}: {what or 'nothing'}: {why}")
     if what == "lift":
-        stop_resume(repo, n, issues[0], st, stop_over())
+        stop_resume(repo, n, issues[0], st, {**stop_over(), "limit_lift_head": head})
 
 
 # #1860: the stops in conflict with main that get a round of their own: the

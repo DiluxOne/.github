@@ -158,13 +158,15 @@ def test_c2_the_sweep_takes_the_label_off_and_the_pull_request_goes_on(ap, monke
     monkeypatch.setattr(ap, "stop_resume", lambda repo, pr, issue, board, changes: resumed.append((pr, issue, changes)))
     assert ap.sweep_limit_stops("o/r", {}, "") == []
     assert resumed and resumed[0][:2] == (5, 7)
-    assert all(v is None for v in resumed[0][2].values()) and "stop_kind" in resumed[0][2]
+    assert "stop_kind" in resumed[0][2] and resumed[0][2]["stop_kind"] is None
+    assert resumed[0][2]["limit_lift_head"] == HEAD, "lifted once per head"
 
 
 def test_c2_the_hourly_sweep_runs_the_pass(ap):
     wf = (ROOT / ".github" / "workflows" / "autopilot-sweep.yml").read_text(encoding="utf-8")
     assert "sweep limit-stops" in wf
-    assert wf.index("name: Run again a job the rate limit stopped") < wf.index("sweep limit-stops")
+    after = wf.index("name: Run again a job the rate limit stopped")
+    assert "autopilot.py sweep limit-stops" in wf[after:], "the pass runs after the rate limit's re-runs"
 
 
 
@@ -188,6 +190,9 @@ def test_c3_the_engine_s_own_stops_and_an_edited_board_stay(ap):
     for kind in ("g6", "g7", "cap"):
         assert decide(ap, pr=stopped(kind=kind))[0] == "keep"
     assert decide(ap, intact=False)[0] == "keep"
+    # A stop again after the lift at this head, or an issue's board edited by hand.
+    assert decide(ap, board={"limit_lift_head": HEAD})[0] == "keep"
+    assert decide(ap, issue=issue_of(intact=False))[0] == "keep"
     # A log that could not be read cannot tell: kept.
     runs = [dict(run(1), log=None), run(4, "success")]
     assert decide(ap, runs=runs)[0] == "keep"
