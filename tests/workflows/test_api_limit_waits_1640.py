@@ -240,6 +240,7 @@ def blocker(board, state="FAILURE"):
 
 
 def test_c4_with_its_tries_spent_it_waits_on_the_limit_never_a_round(ap):
+    assert hasattr(ap, "API_LIMIT_SPENT_WAIT"), "a limit with its tries spent has no wait of its own"
     runs = [run(1), run(2), run(3)]
     # Past the reset, within one more window of the limit: still the limit's.
     steps = steps_at(ap, [JOB], runs, epoch(ENDED) + 3600 + ap.API_LIMIT_SPENT_WAIT - 60)
@@ -273,6 +274,7 @@ def test_a_spent_limit_ends_in_the_counted_fix_after_one_more_window(ap):
     """A spent `limit` is no wait with no end: one more window past its
     reset, it is the counted fix it was before #1640, whose usual stop names
     a person, and the sweep's board-only call takes its keys off."""
+    assert hasattr(ap, "API_LIMIT_SPENT_WAIT"), "a limit with its tries spent has no wait of its own"
     runs = [run(1), run(2), run(3)]
     steps = steps_at(ap, [JOB], runs, epoch(ENDED) + 3600 + ap.API_LIMIT_SPENT_WAIT)
     assert [s["step"] for s in steps] == ["fix"], steps
@@ -321,6 +323,7 @@ def test_the_limit_line_never_hides_another_red_check():
 def test_the_sweep_s_cheap_read_is_named_not_matched_by_its_wording(ap):
     """_limit_stop reads the rest only when the lean read ends at
     LIMIT_NONE_FAILED, a constant, never a prefix of its wording."""
+    assert hasattr(ap, "limit_stop_step") and hasattr(ap, "LIMIT_NONE_FAILED"), "no pass reads a stop made for the API limit"
     lean = {"accepted": True, "labels": [], "busy": False, "board": {"red_checks": [{"check": "?"}], "red_checks_head": HEAD}}
     assert ap.limit_stop_step(stopped(), {}, True, lean, [], []) == ("keep", ap.LIMIT_NONE_FAILED)
     assert 'startswith("no check failed")' not in inspect.getsource(ap._limit_stop)
