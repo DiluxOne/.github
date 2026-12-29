@@ -110,3 +110,38 @@ def test_c3_another_check_s_red_keeps_today_s_reason():
     ok, why = decide({SCRIPTS: "failure", TEST_FIRST: "success"}, decl=decl)
     assert ok is False and why == f"C1: `{SCRIPTS}` concluded failure at {SHA} (G6)"
     assert ap.fixable_refusal(why) == ""
+
+
+BASE_POLICY = """test-first:
+  tests:
+    - paths: ["tests/unit/test_*.py"]
+      way: python
+"""
+# What the pull request writes: a `check:` its base does not have.
+HEAD_POLICY = BASE_POLICY + '      check: "Scripts (self-tests)"\n'
+
+
+def test_c4_the_check_a_chore_adds_is_not_read_and_test_first_is_its_proof(tmp_path):
+    base_file, head_file = tmp_path / "base.yml", tmp_path / "head.yml"
+    base_file.write_text(BASE_POLICY)
+    head_file.write_text(HEAD_POLICY)
+    # G7 reads the declaration from TEST_FIRST_POLICY, the base's file.
+    got = ap.check_evidence({"TEST_FIRST_POLICY": str(base_file), "TITLE": "chore: name the check", "HEAD": SHA}, "Acme/none-such")
+    assert got["pr_type"] == "chore"
+    entry = ap.entry_of(got["decl"], TEST)
+    assert entry is not None and "check" not in entry
+    assert ap.check_names(got["decl"], TEST, "chore", REQUIRED) == [TEST_FIRST]
+    ok, why = decide({TEST_FIRST: "success", SCRIPTS: "failure"}, decl=got["decl"])
+    assert ok is True, why
+    ok, why = decide({TEST_FIRST: "failure", SCRIPTS: "success"}, decl=got["decl"])
+    assert ok is False and f"`{TEST}` did not pass in `{TEST_FIRST}`" in why
+    # Read at the head, the added line would have made the other check the proof.
+    head = ap.check_evidence({"TEST_FIRST_POLICY": str(head_file), "TITLE": "chore: x", "HEAD": SHA}, "Acme/none-such")
+    assert ap.check_names(head["decl"], TEST, "chore", REQUIRED) == [SCRIPTS]
+
+
+def test_c4_the_decision_reads_the_policy_at_the_base_commit():
+    flow = (ROOT / ".github" / "workflows" / "auto-merge.yml").read_text(encoding="utf-8")
+    assert 'contents/.github/review-policy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/test-first-policy.yml"' in flow
+    assert 'TEST_FIRST_POLICY="$RUNNER_TEMP/test-first-policy.yml"' in flow
+    assert "BASE: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}" in flow
