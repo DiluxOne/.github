@@ -212,3 +212,39 @@ def test_c3_the_sweep_leaves_the_label_on(ap, monkeypatch, by_bot, runs):
     monkeypatch.setattr(ap, "stop_resume", lambda *a: resumed.append(a))
     assert ap.sweep_limit_stops("o/r", {}, "") == []
     assert resumed == []
+
+
+# C4 -------------------------------------------------------------------------
+
+def blocker(board, state="FAILURE"):
+    w = _load("waiting_1640", ROOT / "scripts" / "waiting.py")
+    w.board_of = lambda item, read_all=None: (board, True)
+    pr = {"number": 9, "isDraft": False, "author": {"login": "dilux-bot"}, "labels": {"nodes": [{"name": "autopilot"}]},
+          "closingIssuesReferences": {"nodes": []},
+          "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"state": state}}}]}}
+    return w, w.blocker_of(pr, rounds=3, deciders=[])
+
+
+def test_c4_with_its_tries_spent_it_waits_on_the_limit_never_a_round(ap):
+    runs = [run(1), run(2), run(3)]
+    steps = steps_at(ap, [JOB], runs, epoch(ENDED) + 7200)
+    assert [s["step"] for s in steps] == ["limit"], steps
+    assert steps[0]["check"] == JOB and ap.red_checks_of(steps) == []
+    wrote = []
+    ap.head_checks_apply("o/r", 5, 7, HEAD, steps, call=lambda *a: "", board=lambda *a, **k: wrote.append((a, k)), state={})
+    keys = [k for a, k in wrote if a[1] == 5][-1]
+    assert keys["api_limit_spent"] is True and keys["api_limit_checks"] == [JOB]
+
+
+def test_c4_the_board_says_it_waits_on_the_limit_and_names_the_job():
+    spent = {"api_limit_checks": [JOB], "api_limit_head": HEAD, "api_limit_reset": int(epoch(ENDED) + 3600), "api_limit_spent": True}
+    w, (what, who) = blocker(spent)
+    assert hasattr(w, "api_limit_wait"), "waiting.py reads no check the API limit cut"
+    assert JOB in what and "rate limit" in what and "every try" in what, what
+    assert who == w.RATE_LIMIT_WHO and w.people({"author": {"login": "x"}}, who, ["maintainer"]) == []
+    # While it waits for the reset: when it runs again.
+    _, (what, who) = blocker(dict(spent, api_limit_spent=False))
+    assert JOB in what and "2026-12-24 00:00 UTC" in what and who == w.RATE_LIMIT_WHO, what
+    # Another head's, or a head whose checks are green again: not this wait.
+    assert JOB not in blocker(dict(spent, api_limit_head="b" * 40))[1][0]
+    assert JOB not in blocker(spent, state="SUCCESS")[1][0]
