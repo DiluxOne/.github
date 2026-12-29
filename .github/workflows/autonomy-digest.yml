@@ -83,5 +83,5 @@ jobs:
           # no one (needed-a-person.py counts them in a dx-proposals comment).
           needs=0
           if grep -qE '<!-- dx-proposals: [1-9][0-9]* -->' <<<"$person"; then needs=1; fi
-          printf 'Week since %s:\n\n%s\n\n%s\n\n%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$since" "$body" "$person" "$outcomes" |
+          printf 'Week since %s:\n\n%s\n\n%s\n\n%s\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)\n' "$since" "$body" "$person" "$outcomes" |
             NEEDS=$needs bash scripts/run-issue.sh open autonomy-digest "Decided by policy, week since $since"

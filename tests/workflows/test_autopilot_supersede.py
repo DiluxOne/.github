@@ -57,7 +57,7 @@ Closes #7. The autopilot works it here.
 <!-- dx-tested -->
 The test note.
 
-🤖 AI-generated · Claude Opus 5.5 (Anthropic)
+🤖 AI-generated · Claude Opus 5.6 (Anthropic)
 """
 
 

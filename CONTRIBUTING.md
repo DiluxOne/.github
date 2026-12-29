@@ -142,12 +142,12 @@ Use any tool you like; you sign the commit and you own every line. Read what you
 When AI took part, say so in one sober line at the end of the pull request description, with the model and its maker. Because the description becomes the commit body on `main`, the line lands in the history too.
 
 ```text
-🤖 AI-assisted · Claude Opus 5.5 (Anthropic)
+🤖 AI-assisted · Claude Opus 5.6 (Anthropic)
 ```
 
 - **AI-assisted:** a person wrote or directed the change and an AI helped.
 - **AI-generated:** an AI wrote the change and a person reviewed it.
-- Several models: `🤖 AI-generated · Claude Opus 5.5, Claude Sonnet 5.5 (Anthropic)`.
+- Several models: `🤖 AI-generated · Claude Opus 5.6, Claude Sonnet 5.5 (Anthropic)`.
 - The same line closes any issue or pull request comment an agent writes for someone.
 - No product advertising: CI rejects a description that says "Generated with Claude Code" or similar.
 
@@ -155,7 +155,7 @@ When AI took part, say so in one sober line at the end of the pull request descr
 
 A model is never a co-author: the field is moving away from it (the Linux kernel and LLVM ask for `Assisted-by:` and never let a tool sign), and a model cannot be an author. People are, and the credit in the history is what brings contributors back. The rule is the same in every repository (the organisation's block of each `AGENTS.md`):
 
-- A commit written with a model's help ends with `Assisted-by: <model> (<maker>)`, e.g. `Assisted-by: Claude Opus 5.5 (Anthropic)`. A `Co-authored-by` that names a model (`Co-Authored-By: Claude <noreply@anthropic.com>`, Copilot, Gemini, ChatGPT, Codex…) is refused by the conventions check, which names the `Assisted-by:` line to use (a warning while org.yml `attribution` is `warn`, a failure once it is `required`). Claude Code adds its own trailer unless its settings say `"includeCoAuthoredBy": false`.
+- A commit written with a model's help ends with `Assisted-by: <model> (<maker>)`, e.g. `Assisted-by: Claude Opus 5.6 (Anthropic)`. A `Co-authored-by` that names a model (`Co-Authored-By: Claude <noreply@anthropic.com>`, Copilot, Gemini, ChatGPT, Codex…) is refused by the conventions check, which names the `Assisted-by:` line to use (a warning while org.yml `attribution` is `warn`, a failure once it is `required`). Claude Code adds its own trailer unless its settings say `"includeCoAuthoredBy": false`.
 - A person is a co-author, `Co-authored-by: Name <id+login@users.noreply.github.com>`, when they wrote commits of the pull request, opened the issue whose "Proposed solution" it uses, proposed in a comment on the issue what it uses, or claimed the issue and wrote code for it. `Suggested-by:` credits an idea used in part, `Reported-by:` a report without a proposal that was used. The address is always GitHub's noreply form, built from the account's id, never a private e-mail.
 - Never a co-author: the maintainer who accepts or merges, dilux-bot, Dependabot, any bot, a model.
 

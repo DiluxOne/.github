@@ -6842,8 +6842,8 @@ def callers_commits_test(check):
            or m.split("\n")[1] != "" or m.rstrip("\n").split("\n")[-2:] != ["AI-assisted: yes", assisted]]
     check("#681 C3: every commit of the callers run, by git and by the API, for every template, keep or move",
           len(messages) == 4 * len(wanted) and not bad, bad[:3] or len(messages))
-    check("#681 C3: ends with `AI-assisted: yes` and `Assisted-by: Claude Opus 5.5 (Anthropic)`",
-          messages[:1] and messages[0].endswith("\n\nAI-assisted: yes\nAssisted-by: Claude Opus 5.5 (Anthropic)"), messages[:1])
+    check("#681 C3: ends with `AI-assisted: yes` and `Assisted-by: Claude Opus 5.6 (Anthropic)`",
+          messages[:1] and messages[0].endswith("\n\nAI-assisted: yes\nAssisted-by: Claude Opus 5.6 (Anthropic)"), messages[:1])
     check("#681 C3: names the file, not its path", "ci: keep pull-request-comments.yml in step with its template" in [m.split("\n")[0] for m in messages], "")
     check("#681 C3: credits.py models() finds no model named as a co-author (C8's reference)", not any(credits.models(m) for m in messages), "")
 

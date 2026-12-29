@@ -19,7 +19,7 @@ PRD = ("### Problem\n\nThe board does not say who owns a file.\n\n### Scope\n\n-
        "### Out of scope\n\nNothing.\n\n### Acceptance criteria\n\n"
        "C1: Given a file with an owner, when the board is built, then it shows that owner.\n\n### Criticality\n\nNormal\n")
 URL = "https://github.com/o/r/issues/5#issuecomment-30"
-ANSWER = "The owner is the first code owner in CODEOWNERS.\n\n🤖 AI-assisted · Claude Opus 5.5 (Anthropic)"
+ANSWER = "The owner is the first code owner in CODEOWNERS.\n\n🤖 AI-assisted · Claude Opus 5.6 (Anthropic)"
 
 
 def receipts():

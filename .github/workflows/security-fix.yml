@@ -261,7 +261,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       - name: Claude writes the test and the fix
         id: agent
@@ -274,7 +274,7 @@ jobs:
           github_token: ${{ github.token }}
           prompt: ${{ steps.task.outputs.prompt }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 120
             --max-budget-usd ${{ needs.plan.outputs.budget || '10' }}
             --allowedTools "Bash,Read,Edit,Write,Glob,Grep"
@@ -434,7 +434,7 @@ jobs:
           OWNER: ${{ github.repository_owner }}
         run: |
           set -uo pipefail
-          say() { GH_TOKEN="$ISSUE_TOKEN" gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$1"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic), in a private repository" >/dev/null || true; echo "::warning::$GHSA: $1"; }
+          say() { GH_TOKEN="$ISSUE_TOKEN" gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$1"$'\n\n'"🤖 AI-generated · Claude Opus 5.6 (Anthropic), in a private repository" >/dev/null || true; echo "::warning::$GHSA: $1"; }
           export REPOSITORIES="${REPO#*/}"
           if ! GH_TOKEN=$(bash .dx-central/scripts/app-token.sh mint '{"repository_advisories":"write","metadata":"read"}'); then
             say "The advisory was not moved to draft: dilux-security could not get a token that writes advisories (its key must be set here, and its \"Repository security advisories\" permission write). A maintainer moves it by hand."; exit 0
@@ -452,7 +452,7 @@ jobs:
             --jq ".[] | select(.user.login == env.DX_BOT_LOGIN) | select((.body // \"\") | startswith(\"<!-- dx-unvetted: $REPO $GHSA -->\")) | .number" 2>/dev/null || true)
           if [ "$now" = draft ] && [ -n "$pending" ]; then
             for p in $pending; do
-              GH_TOKEN="$ISSUE_TOKEN" gh issue close "$p" --repo "$GITHUB_REPOSITORY" --reason completed --comment "Confirmed: the triage reproduced it and fixed it with checks that did not fail."$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic), in a private repository" >/dev/null \
+              GH_TOKEN="$ISSUE_TOKEN" gh issue close "$p" --repo "$GITHUB_REPOSITORY" --reason completed --comment "Confirmed: the triage reproduced it and fixed it with checks that did not fail."$'\n\n'"🤖 AI-generated · Claude Opus 5.6 (Anthropic), in a private repository" >/dev/null \
                 || say "Confirming the advisory failed: a maintainer closes #$p by hand."
             done
             echo "$GHSA confirmed."

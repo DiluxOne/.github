@@ -323,7 +323,7 @@ def ask_text(why, who):
     return (f"{STOP}\n{ASK_MARK}\n**The autopilot waits for a decision:** {why}.\n\n"
             f"{who[:1].upper() + who[1:]} answers in one comment: `go on` without it (the bot takes the dependency off, "
             "and the issue starts once nothing else holds it), or `drop` this issue (the bot closes it as not planned).\n\n"
-            "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")
+            "🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
 
 
 STOP = "<!-- dx-autopilot-stop -->"

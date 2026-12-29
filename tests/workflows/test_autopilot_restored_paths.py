@@ -176,7 +176,7 @@ def test_c2_an_agents_commit_that_carried_the_restore_is_set_back(tmp_path):
     assert subjects == [KEEP_SUBJECT, "fix: the app (C1)"]
     assert changed(repo, tip) == ["AGENTS.md"]
     assert git(repo, "show", f"{tip}:AGENTS.md") == "pull request text\n"
-    assert "Assisted-by: Claude Opus 5.5 (Anthropic)" in git(repo, "log", "-1", "--format=%B", tip)
+    assert "Assisted-by: Claude Opus 5.6 (Anthropic)" in git(repo, "log", "-1", "--format=%B", tip)
 
 
 def test_c2_an_agents_change_on_purpose_stays(tmp_path):

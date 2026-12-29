@@ -50,9 +50,9 @@ MARK = "<!-- dx-nightly-review: {repo} -->"
 # listed again: a hidden line of keys, the newest kept past MAX_CLOSED.
 CLOSED = re.compile(r"^<!-- dx-nightly-closed: (\[.*\]) -->$")
 MAX_CLOSED = 500
-AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic), the nightly review"
+AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic), the nightly review"
 # The AI line the issue schema reads, alone on the bug's last line (#694).
-BUG_AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+BUG_AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 ITEM = re.compile(r"^- \[( |x|X)\] (~~)?\*\*(blocker|major|minor)\*\* `([^`]+)`: (.*?)( → (https://\S+))?(~~)?( _\(since [^)]+\)_)?$")
 SEVERITY = ("blocker", "major", "minor")
 MAX_ITEMS = 60

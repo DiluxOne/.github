@@ -46,7 +46,9 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANE = "bugfix-reproduced"
-AI_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+# #1648 C2 asks for this line: "a comment, issue, pull request or commit the
+# engine writes with Opus ... names Claude Opus 5.6"; the issue below is one.
+AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 
 
 def _load(name, file):

@@ -88,7 +88,7 @@ TITLE = re.compile(r"^Release (\d+\.\d+\.\d+)$")
 # one the labels of what merged give, worked out when the release pull
 # request is prepared, and dilux-bot then renames it `Release X.Y.Z`.
 NEXT_TITLE = "Release next"
-AI_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 # Who may approve a release: the roles that administer or maintain the
 # repository, read at verify time. Triage and write may accept an ordinary
 # issue; publishing to users takes more (#82).

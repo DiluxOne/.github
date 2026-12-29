@@ -1125,7 +1125,7 @@ jobs:
           # #1610: the pull request's run, whose gates the engine's run has not.
           DX_GATES_RUN: ${{ inputs.gates-run }}
           # At its cap the autopilot hands the issue to people (#488).
-          OPEN_TO_CLAIM: "The autopilot reached its cap on this issue, and its pull request waits for a person: anyone may `/claim` this issue to finish it with their own code (CONTRIBUTING.md). It is on the daily list of claims until someone does.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+          OPEN_TO_CLAIM: "The autopilot reached its cap on this issue, and its pull request waits for a person: anyone may `/claim` this issue to finish it with their own code (CONTRIBUTING.md). It is on the daily list of claims until someone does.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
         run: |
           set -euo pipefail
           export BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$RUNNER_TEMP/repo-autonomy.yml"
@@ -1188,7 +1188,7 @@ jobs:
             if [ "$rc" -eq 2 ]; then
               gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "The autopilot did not run: $held, so it could not tell whether a person holds this issue. A maintainer accepts it again (remove and add \`accepted\`) to try once more.
 
-          🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null || true
+          🤖 AI-generated · Claude Opus 5.6 (Anthropic)" >/dev/null || true
             fi
             no_round "The autopilot does not start: $held" "$([ "$rc" -eq 1 ] && echo "the autopilot steps aside while a person holds the issue" || echo "a maintainer accepts it again (remove and add \`accepted\`) to try once more")"
           fi
@@ -1206,7 +1206,7 @@ jobs:
               if [ "$rc" -eq 2 ]; then
                 gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "The autopilot did not run: $taken, so it could not tell whether the fix is already on its way. A maintainer accepts it again (remove and add \`accepted\`) to try once more.
 
-          🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null || true
+          🤖 AI-generated · Claude Opus 5.6 (Anthropic)" >/dev/null || true
               fi
               no_round "The autopilot does not start: $taken" "$([ "$rc" -eq 1 ] && echo "the fix already on its way goes on" || echo "a maintainer accepts it again (remove and add \`accepted\`) to try once more")"
             fi
@@ -1323,7 +1323,7 @@ jobs:
             rc=0; sealed=$(NUMBER="$ISSUE" POLICY_REF="$POLICY_REF" ACCEPTED_BY="policy (lane delegated)" python3 .dx-central/scripts/receipts.py seal-prd) || rc=$?
             if [ "$rc" -eq 3 ]; then
               errors=$(jq -r '(.errors // ["the check could not be read"]) | join("; ")' <<<"$sealed" 2>/dev/null || echo "the check could not be read")
-              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3 (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and the autopilot does not start. G3 needs: ${errors}. A maintainer fixes the Spec, then accepts it (\`accepted\`)." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null || true
+              gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3 (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and the autopilot does not start. G3 needs: ${errors}. A maintainer fixes the Spec, then accepts it (\`accepted\`)." "🤖 AI-generated · Claude Opus 5.6 (Anthropic)")" >/dev/null || true
               no_round "The Spec on #$ISSUE does not pass G3: its PRD is not sealed." "a maintainer fixes the Spec, then accepts it (\`accepted\`)"
             fi
             [ "$rc" -eq 0 ] || echo "::warning::Sealing the PRD of #$ISSUE failed."
@@ -1334,7 +1334,7 @@ jobs:
             echo "$msg"
             gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$msg
 
-          🤖 AI-generated · Claude Opus 5.5 (Anthropic)" >/dev/null || true
+          🤖 AI-generated · Claude Opus 5.6 (Anthropic)" >/dev/null || true
             no_round "The issue's PRD is not the one sealed when it was accepted ($v)." "a maintainer accepts it again (remove and add \`accepted\`)"
           fi
           # A new acceptance after the autopilot's stop or silent end (#696):
@@ -1433,7 +1433,7 @@ jobs:
                 cap=$(python3 .dx-central/scripts/autopilot.py cap-comment "$why") && [[ "$cap" == "<!-- dx-autopilot-cap -->"* ]] \
                   || cap="The autopilot does not continue: $why. A person takes it from here.
 
-          🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+          🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
                 gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body "$cap" >/dev/null
               fi
               # #1546: why it stopped, under which engine, on its board (below too).
@@ -2015,7 +2015,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       - name: Claude writes the Spec
         id: spec
@@ -2047,7 +2047,7 @@ jobs:
           # scripts/agent-keys.py BOT_ONLY).
           restrict_untrusted_prs: ${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.login || (github.event.issue.pull_request && github.event.issue.user.login)) == vars.DX_BOT_LOGIN && 'false' || 'true' }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 60
             --max-budget-usd ${{ needs.prep.outputs.budget-spec || '3' }}
             --allowedTools "Bash,Read,Write,Glob,Grep"
@@ -2705,7 +2705,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       - name: The model proposes the parts (try 1)
         id: model1
@@ -2721,7 +2721,7 @@ jobs:
           allowed_non_write_users: '*'
           prompt: ${{ steps.inputs.outputs.prompt }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 40
             --max-budget-usd ${{ needs.prep.outputs.budget-spec || 3 }}
             --allowedTools "Read,Glob,Grep"
@@ -2772,7 +2772,7 @@ jobs:
           allowed_non_write_users: '*'
           prompt: ${{ steps.check1.outputs.prompt }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 40
             --max-budget-usd ${{ needs.prep.outputs.budget-spec || 3 }}
             --allowedTools "Read,Glob,Grep"
@@ -2823,7 +2823,7 @@ jobs:
           allowed_non_write_users: '*'
           prompt: ${{ steps.check2.outputs.prompt }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 40
             --max-budget-usd ${{ needs.prep.outputs.budget-spec || 3 }}
             --allowedTools "Read,Glob,Grep"
@@ -3320,7 +3320,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       - name: Claude works
         id: work
@@ -3376,7 +3376,7 @@ jobs:
           # scripts/agent-keys.py BOT_ONLY).
           restrict_untrusted_prs: ${{ vars.DX_BOT_LOGIN != '' && (github.event.pull_request.user.login || (github.event.issue.pull_request && github.event.issue.user.login)) == vars.DX_BOT_LOGIN && 'false' || 'true' }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 150
             --max-budget-usd ${{ needs.prep.outputs.budget-work || (needs.prep.outputs.mode == 'fix' && '10' || '20') }}
             --allowedTools "Bash,Read,Edit,MultiEdit,Write,Glob,Grep"
@@ -3512,7 +3512,7 @@ jobs:
             if ! git diff --cached --quiet; then
               git commit -q --no-verify -m "chore(autopilot): work left when the run ended" \
                 -m "The run ended before the agent committed this; the continue run picks it up." \
-                -m "Assisted-by: Claude Opus 5.5 (Anthropic)" || echo "::warning::The work left in the tree could not be committed."
+                -m "Assisted-by: Claude Opus 5.6 (Anthropic)" || echo "::warning::The work left in the tree could not be committed."
             fi
           fi
           # #1065 C2: an agent's `git commit -a` or `git add -A` can carry the
@@ -3555,7 +3555,7 @@ jobs:
             if [ "${#back[@]}" -gt 0 ]; then
               git commit -q --no-verify -m "chore(autopilot): keep the configuration the run started with" \
                 -m "The action restored ${back[*]} from $DEFAULT before the agent ran, and a commit of the run carried it." \
-                -m "Assisted-by: Claude Opus 5.5 (Anthropic)" -- "${back[@]}" \
+                -m "Assisted-by: Claude Opus 5.6 (Anthropic)" -- "${back[@]}" \
                 || echo "::warning::The configuration the run started with could not be kept."
             fi
           fi

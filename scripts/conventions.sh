@@ -245,7 +245,7 @@ check() {
   # AI involvement is disclosed in one sober line, not a product ad
   # (CONTRIBUTING.md, "Saying that AI was involved").
   if printf '%s\n' "$BODY" | grep -qiE 'generated (with|by) \[?(claude|copilot|chatgpt|cursor|codex)'; then
-    error "Replace the \"Generated with …\" footer with the AI line, e.g. \"🤖 AI-assisted · Claude Opus 5.5 (Anthropic)\"."
+    error "Replace the \"Generated with …\" footer with the AI line, e.g. \"🤖 AI-assisted · Claude Opus 5.6 (Anthropic)\"."
   fi
   if [ "$AUTHOR_TYPE" != Bot ] && [ -n "$SECTIONS" ]; then
     IFS=, read -ra required <<< "$SECTIONS"

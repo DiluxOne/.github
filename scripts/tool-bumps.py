@@ -45,7 +45,7 @@ VERSIONS = os.path.join(HERE, "..", "tools", "versions.yml")
 PATH = "tools/versions.yml"
 VERSION_RE = re.compile(r"^\d+\.\d+\.\d+$")
 SHA512_RE = re.compile(r"^[0-9a-f]{128}$")
-AI_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 
 
 def parse(text):

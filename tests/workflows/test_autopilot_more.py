@@ -191,7 +191,7 @@ def test_c3_a_contributor_gets_one_reply_and_the_board_is_unchanged(tmp_path, mo
     [reply] = w.replies()
     assert "<!-- dx-autopilot-more-refused -->" in reply
     assert "A maintainer decides" in reply and ISSUE_URL in reply
-    assert reply.rstrip().endswith("🤖 AI-generated · Claude Opus 5.5 (Anthropic)")
+    assert reply.rstrip().endswith("🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
 
 
 def test_c3_a_repeat_gets_no_second_reply(tmp_path, monkeypatch):
@@ -338,7 +338,7 @@ def test_past_the_second_extension_the_issue_is_told_only_claim_and_closing(tmp_
     none_left = ap.open_to_claim(5, False)
     assert "/autopilot more" not in none_left
     assert "`/claim`" in none_left and "closes the pull request" in none_left
-    assert none_left.rstrip().endswith("🤖 AI-generated · Claude Opus 5.5 (Anthropic)")
+    assert none_left.rstrip().endswith("🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
     # `cap-comment --issue` reads the pull request's board.
     w = World(tmp_path, monkeypatch, runs=15, extensions=TWO)
     monkeypatch.setenv("PR", "8")

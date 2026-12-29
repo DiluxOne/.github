@@ -617,7 +617,7 @@ jobs:
             echo "#$NUMBER already says the triage could not run."; exit 0
           fi
           run="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n**The triage could not run** on this issue, so it has no answer yet; its board says so. A maintainer can re-run the job or triage it by hand; the run is in %s.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$marker" "$run")" >/dev/null
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n**The triage could not run** on this issue, so it has no answer yet; its board says so. A maintainer can re-run the job or triage it by hand; the run is in %s.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$marker" "$run")" >/dev/null
 
       # What this run spent (#694): its runner minutes and the model's
       # tokens, numbers only (this run may have read the paid roadmap).
@@ -1073,7 +1073,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       - name: Investigate (read-only)
         id: claude
@@ -1099,7 +1099,7 @@ jobs:
             - findings: what you found, with the files and lines that show it, in a few paragraphs.
             - next: the one step that should follow.
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 40
             --max-budget-usd 2
             --allowedTools "Read,Glob,Grep"
