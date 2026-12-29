@@ -203,6 +203,7 @@ def test_c3_the_engine_s_own_stops_and_an_edited_board_stay(ap):
     (True, green_again() + [run(10, name=PRODUCT, log="Expected 1, got 2"), run(11, "success", name=PRODUCT)]),
 ])
 def test_c3_the_sweep_leaves_the_label_on(ap, monkeypatch, by_bot, runs):
+    assert hasattr(ap, "sweep_limit_stops"), "the sweep has no pass for a stop made for the API limit"
     node = {"number": 5, "headRefOid": HEAD, "baseRefName": "main", "isCrossRepository": False, "author": {"login": "dilux-bot"},
             "labels": {"nodes": [{"name": "autopilot"}, {"name": "needs-human"}]}}
     boards = {(5, "pr"): ({"stop_kind": "agent", "stop_head": HEAD}, True), (7, "issue"): (issue_of()["board"], True)}
