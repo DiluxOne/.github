@@ -79,7 +79,7 @@ def family_prd(n=2):
     split whatever its size."""
     crit = "\n".join(f"- C{i}: Given the date format, when step {i} runs, then it works." for i in range(1, n + 1))
     return (f"### Problem\n\nDates show in two formats.\n\n### Scope\n\n- One date format.\n\n### Out of scope\n\n- Time zones.\n\n"
-            f"### Acceptance criteria\n\n{crit}\n\n### Criticality\n\nNormal\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n")
+            f"### Acceptance criteria\n\n{crit}\n\n### Criticality\n\nNormal\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)\n")
 
 
 def offer_and_use(lib="o/lib", app="o/app", others=()):

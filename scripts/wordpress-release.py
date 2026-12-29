@@ -37,7 +37,7 @@ KIND = "wordpress-plugin"
 VERSION_RE = re.compile(r"^\d+\.\d+(?:\.\d+)?$")
 TESTED_RE = re.compile(r"^[ \t*]*Tested up to:[ \t]*(\d+(?:\.\d+){0,2})[ \t]*$", re.I | re.M)
 MARK = "<!-- dx-wordpress-release: {version} -->"
-AI_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 
 
 def mark(version):

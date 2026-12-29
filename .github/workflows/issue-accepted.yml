@@ -514,7 +514,7 @@ jobs:
             done
           fi
           if [ -n "$add" ]; then gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label "$add" >/dev/null; fi
-          body="<!-- dx-g1 -->"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+          body="<!-- dx-g1 -->"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then
             gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
@@ -588,7 +588,7 @@ jobs:
               gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label accepted >/dev/null 2>&1 || true
               gh label create incomplete --repo "$GITHUB_REPOSITORY" --color D4C5F9 --description "The issue does not follow the schema yet; a comment says what is missing" >/dev/null 2>&1 || true
               gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label incomplete >/dev/null
-              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "**Its dependencies are refused (G1):** ${why}. So it is not accepted, and \`accepted\` came off. Correct them (its \`Depends on\`, or its \"blocked by\" on the issue), then edit the issue." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "**Its dependencies are refused (G1):** ${why}. So it is not accepted, and \`accepted\` came off. Correct them (its \`Depends on\`, or its \"blocked by\" on the issue), then edit the issue." "🤖 AI-generated · Claude Opus 5.6 (Anthropic)")" >/dev/null
               echo "#$NUMBER's dependencies are refused ($why): not sealed."
               exit 0
             fi
@@ -600,7 +600,7 @@ jobs:
             gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label accepted >/dev/null 2>&1 || true
             gh label create awaiting-acceptance --repo "$GITHUB_REPOSITORY" --color FBCA04 --description "The issue follows the schema; it waits for a maintainer's decision" >/dev/null 2>&1 || true
             gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label awaiting-acceptance >/dev/null
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and \`accepted\` came off. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` again." "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")" >/dev/null
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '%s\n\n%s' "The Spec on this issue does not pass G3, the check the autopilot's draft pull request waits on (\`issue-schema.py check --stage spec\`), so its PRD is not sealed and \`accepted\` came off. G3 needs: ${errors}. Fix the Spec on the issue, then add \`accepted\` again." "🤖 AI-generated · Claude Opus 5.6 (Anthropic)")" >/dev/null
             echo "#$NUMBER's Spec fails G3 ($errors): not sealed."
             exit 0
           fi
@@ -709,7 +709,7 @@ jobs:
             printf '**What changed since the seal:**\n\n%s\n\n' "$changed"
             [ "$spec_gone" != true ] || printf 'The Spec was written for the PRD as it was accepted, so it was taken off the issue: the autopilot writes a new one for this PRD.\n\n'
             [ -z "$missing" ] || printf '**What is missing before it can be accepted (G1):**\n\n%s\n\n' "$missing"
-            printf 'Who may accept it again: %s.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$who"
+            printf 'Who may accept it again: %s.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)\n' "$who"
           } > "$RUNNER_TEMP/unseal.md"
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/unseal.md" >/dev/null
           cat "$RUNNER_TEMP/unseal.md"
@@ -908,7 +908,7 @@ jobs:
           if [ "$rc" != 0 ]; then
             why=$(jq -r '.why // "the check failed"' <<<"$verdict" 2>/dev/null || echo "the check failed")
             # #1453: a rewrite that does not pass the schema is never saved.
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers could not be written into the issue:** the rewrite did not pass the check made before it is saved, the schema'"'"'s included (%s), so it was not saved and the issue body is left as it was. Edit the issue to answer, or answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$why")" >/dev/null
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers could not be written into the issue:** the rewrite did not pass the check made before it is saved, the schema'"'"'s included (%s), so it was not saved and the issue body is left as it was. Edit the issue to answer, or answer again.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$why")" >/dev/null
             exit 0
           fi
           changed=$(python3 .dx-central/scripts/issue-schema.py diff "$RUNNER_TEMP/body.md" < "$RUNNER_TEMP/new.md")
@@ -929,7 +929,7 @@ jobs:
             rc=0; back=$(SEAL="$RUNNER_TEMP/prev-seal.json" python3 .dx-central/scripts/receipts.py reseal-prd 2>&1) || rc=$?
             if [ "$rc" = 0 ]; then why="the PRD is sealed again as it was, so the acceptance stays as it was, and the answers are not in it"
             else why="and the seal it replaced could not be written again ($back): the PRD's newest seal holds the answers, the body does not"; fi
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers were not written into the accepted PRD (G1):** GitHub refused to edit the issue'"'"'s body after @%s'"'"'s answers (%s) were sealed; %s. Answer again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answers were not written into the accepted PRD (G1):** GitHub refused to edit the issue'"'"'s body after @%s'"'"'s answers (%s) were sealed; %s. Answer again.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
             echo "::error::#$NUMBER's body could not be edited with the answers: $why."
             exit 1
           fi
@@ -946,7 +946,7 @@ jobs:
           fi
           {
             printf '**The issue, rewritten with the answers (G1):** after @%s'"'"'s comment, a model with no tools wrote the answers of the author and the maintainers into the schema'"'"'s sections, checked before it was saved. Anyone else'"'"'s comment was left out.\n\n' "$LOGIN"
-            printf '**What changed:**\n\n%s\n\n%s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n' "$changed" "$state"
+            printf '**What changed:**\n\n%s\n\n%s\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)\n' "$changed" "$state"
           } > "$RUNNER_TEMP/shaped.md"
           gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/shaped.md" >/dev/null
       - name: The others' summary, on the issue
@@ -1370,11 +1370,11 @@ jobs:
               why="and the seal it replaced could not be written again ($back): the PRD's newest seal holds the answer, the body does not"
             fi
             if [ "$moved" = true ]; then
-              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer was not written into the accepted PRD (G2):** the issue'"'"'s PRD changed after @%s'"'"'s answer (%s) was sealed, so the body was not edited over that change; %s. Answer again on the PRD as it is now.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer was not written into the accepted PRD (G2):** the issue'"'"'s PRD changed after @%s'"'"'s answer (%s) was sealed, so the body was not edited over that change; %s. Answer again on the PRD as it is now.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
               echo "::warning::#$NUMBER's PRD changed while the answer was sealed: the body is not edited, $why."
               exit 0
             fi
-            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer was not written into the accepted PRD (G2):** GitHub refused to edit the issue'"'"'s body three times after @%s'"'"'s answer (%s) was sealed; %s.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer was not written into the accepted PRD (G2):** GitHub refused to edit the issue'"'"'s body three times after @%s'"'"'s answer (%s) was sealed; %s.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LOGIN" "$COMMENT_URL" "$why")" >/dev/null || true
             echo "::error::#$NUMBER's body could not be edited with the answer: $why."
             exit 1
           fi
@@ -1387,7 +1387,7 @@ jobs:
           question=$(jq -r --argjson s "$stop" '.[] | select(.id == $s) | .body' <<<"$comments")
           [ ! -f .dx-central/scripts/depends.py ] || QUESTION="$question" ANSWER="$COMMENT_BODY" python3 .dx-central/scripts/depends.py answered \
             || echo "::warning::#$NUMBER: the answer on its blocker could not be applied."
-          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer, written into the accepted PRD (G2):** @%s'"'"'s answer (%s) is now the last line of its Scope, word for word, and the PRD is sealed again with it, so the acceptance stays. Any other edit of the PRD still takes the acceptance off.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LOGIN" "$COMMENT_URL")" >/dev/null
+          gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**The answer, written into the accepted PRD (G2):** @%s'"'"'s answer (%s) is now the last line of its Scope, word for word, and the PRD is sealed again with it, so the acceptance stays. Any other edit of the PRD still takes the acceptance off.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LOGIN" "$COMMENT_URL")" >/dev/null
           echo "#$NUMBER: @$LOGIN's answer is in the PRD, sealed."
 
   receipt:
@@ -1511,7 +1511,7 @@ jobs:
           report=$(BODY="$RUNNER_TEMP/lane.md" python3 .dx-central/scripts/repro-lane.py evidence | jq -r '.report // empty' || true)
           [ -n "$report" ] || { echo "::warning::#$NUMBER names no report in its PRD; nothing closed."; exit 0; }
           if [ "$(gh issue view "$report" --repo "$GITHUB_REPOSITORY" --json state --jq .state)" != OPEN ]; then echo "#$report is already closed."; exit 0; fi
-          gh issue close "$report" --repo "$GITHUB_REPOSITORY" --reason completed --comment "$(printf 'Fixed by #%s, through #%s: the test this report became passes there, and it ships with the next release.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$PR" "$NUMBER")" >/dev/null
+          gh issue close "$report" --repo "$GITHUB_REPOSITORY" --reason completed --comment "$(printf 'Fixed by #%s, through #%s: the test this report became passes there, and it ships with the next release.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$PR" "$NUMBER")" >/dev/null
           echo "Closed #$report (fixed by #$PR)."
 
   release:
@@ -1601,7 +1601,7 @@ jobs:
           # One comment on the issue, kept up to date: what was opened, or why not.
           say() {
             local body id
-            body="<!-- dx-release -->"$'\n'"$1"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+            body="<!-- dx-release -->"$'\n'"$1"$'\n\n'"🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
             echo "$1"
             id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-release -->"))) | .id' | tail -1)
             if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
@@ -1816,7 +1816,7 @@ jobs:
           else
             LANE="" DECIDED=withdrawn POLICY_REF="$POLICY_SHA" python3 .dx-central/scripts/receipts.py lane-decision >/dev/null
           fi
-          body="<!-- dx-lane-verdict -->"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+          body="<!-- dx-lane-verdict -->"$'\n'"$text"$'\n\n'"🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
           id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-lane-verdict -->"))) | .id' | tail -1)
           if [ -n "$id" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -f body="$body" >/dev/null
           else gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$body" >/dev/null; fi

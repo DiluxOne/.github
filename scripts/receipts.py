@@ -187,7 +187,7 @@ BOARD = "<!-- dx-board -->"
 # The hidden mark of a sealed acceptance (#715): the board's second line once
 # the issue's acceptance is sealed, which the release scenarios wait for.
 SEAL_MARK = "<!-- dx-prd-seal -->"
-AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 
 
 def sha(text):

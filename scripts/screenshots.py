@@ -53,7 +53,7 @@ BRANCH = "dx-screenshots"
 CONFIG = "playwright.dx-shots.config.ts"
 START, END = "<!-- dx-screenshots -->", "<!-- /dx-screenshots -->"
 HEADING = "## 📸 Screenshots"
-AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 # At most this many images per side: a section people read, not a gallery.
 MAX_SHOTS = 40
 
@@ -373,9 +373,9 @@ def self_test():
     once = set_section(tpl, f"{START}\nx\n{END}")
     check("C4 the template's section is filled between its markers", (f"{HEADING}\n\n" in once and f"{START}\nx\n{END}" in once, once.count(START)), (True, 1))
     check("C4 a later run replaces it", set_section(once, f"{START}\ny\n{END}").count("y\n" + END), 1)
-    body = "## 📝 What changes\n\nA.\n\n## 🧪 How I tested it\n\nB.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n"
+    body = "## 📝 What changes\n\nA.\n\n## 🧪 How I tested it\n\nB.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)\n"
     added = set_section(body, f"{START}\nz\n{END}")
-    check("C4 a description with no section gets one, before its AI line", added.endswith(f"{HEADING}\n\n{START}\nz\n{END}\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)\n"), True)
+    check("C4 a description with no section gets one, before its AI line", added.endswith(f"{HEADING}\n\n{START}\nz\n{END}\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)\n"), True)
     check("C4 a run that failed says so and does not block", "does not block the merge" in section("o/r", 1, {"before": set(), "after": set()}, failed=True), True)
     print("all tests passed" if not failed else "some tests failed")
     return 1 if failed else 0

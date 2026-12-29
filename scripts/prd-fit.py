@@ -44,7 +44,7 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 G1_MARK = "<!-- dx-g1 -->"
 FIT_MARK = re.compile(r"^<!-- dx-fit: ([0-9a-f]{64}) -->$", re.M)
 # #1363: no mark keeps a dependency any more; the model's become GitHub's

@@ -37,7 +37,7 @@ unverified() {
   echo "ok=false" >> "$GITHUB_OUTPUT"
   gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
   # shellcheck disable=SC2016 # Markdown's backticks, not a command.
-  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '`%s` was taken off for now: GitHub'"'"'s API rate limit left no way to verify who may add it. Nothing was refused; put it back in a while.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LABEL")" >/dev/null
+  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '`%s` was taken off for now: GitHub'"'"'s API rate limit left no way to verify who may add it. Nothing was refused; put it back in a while.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LABEL")" >/dev/null
   echo "::warning::\`$LABEL\` could not be verified after the rate limit's reset: taken off, to be put back."
 }
 
@@ -80,7 +80,7 @@ steer() {
         why="#$first already carries it, and one issue per repository goes first in the core's queue: take it off #$first first."
       fi
       # shellcheck disable=SC2016 # Markdown's backticks, not a command.
-      gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**Not expedited:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LABEL" "$why")" >/dev/null
+      gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**Not expedited:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LABEL" "$why")" >/dev/null
       return 0
     fi
   fi
@@ -91,7 +91,7 @@ steer() {
   [ "$rc" = 1 ] || why="Who may add it could not be read now; add it again in a while, or ask a maintainer."
   title="The autopilot does not continue"; [ "$LABEL" != expedite ] || title="Not expedited"
   # shellcheck disable=SC2016 # Markdown's backticks, not a command.
-  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**%s:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$title" "$LABEL" "$why")" >/dev/null
+  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**%s:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$title" "$LABEL" "$why")" >/dev/null
 }
 
 self_test() {

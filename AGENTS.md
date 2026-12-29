@@ -78,7 +78,7 @@ step-by-step flow with its commands is in
    is [DiluxOne/.github, `docs/model.md`](https://github.com/DiluxOne/.github/blob/main/docs/model.md).
 10. **Who signs what.** A model is never a co-author: a commit written
    with its help carries `Assisted-by: <model> (<maker>)`, e.g.
-   `Assisted-by: Claude Opus 5.5 (Anthropic)`, never a `Co-authored-by`
+   `Assisted-by: Claude Opus 5.6 (Anthropic)`, never a `Co-authored-by`
    that names a model (the conventions check refuses it). A person is a
    co-author, `Co-authored-by: Name <id+login@users.noreply.github.com>`
    (GitHub's noreply address, never a private e-mail), when they wrote
@@ -227,7 +227,7 @@ Rules for any coding agent working in `DiluxOne/.github`.
   required); commit and PR bodies are plain paragraphs, never hard-wrapped.
 - When you write a pull request, issue or comment, end it with the AI line from
   CONTRIBUTING.md ("Saying that AI was involved"), e.g.
-  `🤖 AI-generated · Claude Opus 5.5 (Anthropic)`. Never "Generated with …".
+  `🤖 AI-generated · Claude Opus 5.6 (Anthropic)`. Never "Generated with …".
 - Never push to `main`, create or move tags, or change organisation settings.
 - Before a pull request exists, run `scripts/local-review.sh` (CONTRIBUTING.md,
   "Review before the pull request"), fix every blocker and major listed in

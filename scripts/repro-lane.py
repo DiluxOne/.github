@@ -46,7 +46,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANE = "bugfix-reproduced"
-AI_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 
 
 def _load(name, file):

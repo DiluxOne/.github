@@ -24,7 +24,7 @@ ROOT = Path(__file__).resolve().parents[2]
 BOT = "app/dilux-bot"
 BOT_REST = "dilux-bot[bot]"
 PR_URL = "https://github.com/o/r/pull/8"
-AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 COMMAND = "/autopilot " + "workflows"
 
 

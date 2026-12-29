@@ -41,3 +41,54 @@ def test_c1_no_setting_selects_opus_5_5():
         assert flags(name).count(NEW) == n, name
     assert policy()["second-review"]["model"] == NEW
     assert OLD not in (ROOT / "policy/review-policy.default.yml").read_text(encoding="utf-8")
+
+
+SIGNED = "Claude Opus 5.6 (Anthropic)"
+# Recorded history, kept as it was written (out of scope): the changelog, the
+# old issues kept as eval cases and the fixtures that record old bodies.
+HISTORY = ("CHANGELOG.md", "evals/", "tests/workflows/fixtures/supersede/pr135.md", "scripts/fixtures/waiting.json",
+           "tests/workflows/test_opus_5_6.py")
+# The one line that names the old signature on purpose: how the engine still
+# reads a line it signed before (C3).
+KEPT = 'AI_LINE_5_5 = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"'
+CONSTANT = re.compile(r'^(?:AI|AI_LINE|BUG_AI|ASSISTED) = "(.*)"$', re.M)
+
+
+def autopilot():
+    spec = importlib.util.spec_from_file_location("autopilot_opus_5_6", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_c2_what_the_engine_signs_names_opus_5_6():
+    ap = autopilot()
+    assert ap.AI_LINE == f"🤖 AI-generated · {SIGNED}"
+    assert ap.ASSISTED == f"Assisted-by: {SIGNED}"
+    found = 0
+    for path in sorted((ROOT / "scripts").glob("*.py")):
+        for value in CONSTANT.findall(path.read_text(encoding="utf-8")):
+            if "Claude Opus" in value:
+                assert SIGNED in value, (path.name, value)
+                found += 1
+    assert found >= 14
+    # Every AI and Assisted-by line the workflows and scripts write with Opus
+    # (a Sonnet step signs with its own name).
+    line = re.compile(r"(?:🤖 AI-(?:generated|assisted) · |Assisted-by: )(Claude Opus [^\"'\\\n]*?\(Anthropic\))")
+    for path in sorted(list(WORKFLOWS.glob("*.yml")) + list((ROOT / "scripts").glob("*.*"))):
+        for name in line.findall(path.read_text(encoding="utf-8")):
+            assert name == SIGNED or name == "Claude Opus 5.5 (Anthropic)" and path.name == "autopilot.py", (path.name, name)
+
+
+def test_c2_no_opus_5_5_left_outside_recorded_history():
+    files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
+    left = []
+    for rel in filter(None, files):
+        if rel.startswith(HISTORY) or not (ROOT / rel).is_file():
+            continue
+        try:
+            text = (ROOT / rel).read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        left += [f"{rel}: {ln.strip()}" for ln in text.splitlines() if "Claude Opus 5.5" in ln and ln.strip() != KEPT]
+    assert left == []

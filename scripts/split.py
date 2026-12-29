@@ -96,7 +96,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 # What policy/autonomy.yml's `split:` block holds when it is missing; a
 # repository's own file may only lower each (autonomy.py merge).
 DEFAULTS = {"max-criteria": 7, "max-modules": 3, "retries": 2, "extra-parts": 2, "budget-usd": 150}

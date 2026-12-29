@@ -122,7 +122,7 @@ def test_every_repository_reads_the_same_who_signs_what():
     rules = [item for item in numbered(block) if item.startswith("**Who signs what.**")]
     assert len(rules) == 1, "the block has one numbered rule `Who signs what`"
     rule = " ".join(rules[0].split())
-    for said in ("A model is never a co-author", "`Assisted-by: <model> (<maker>)`", "`Assisted-by: Claude Opus 5.5 (Anthropic)`",
+    for said in ("A model is never a co-author", "`Assisted-by: <model> (<maker>)`", "`Assisted-by: Claude Opus 5.6 (Anthropic)`",
                  "Co-authored-by: Name <id+login@users.noreply.github.com>", "never a private e-mail", "`Suggested-by:`", "`Reported-by:`",
                  "Never a co-author: the maintainer who accepts or merges, dilux-bot, Dependabot, any bot, a model", "`/coauthor @login`"):
         assert said in rule, said

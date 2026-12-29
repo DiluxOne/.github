@@ -57,7 +57,7 @@ sys.path.insert(0, HERE)
 import org  # noqa: E402  the organisation, from org.yml (#191)
 
 GHSA = re.compile(r"^GHSA(-[23456789cfghjmpqrvwx]{4}){3}$")
-AI = "🤖 AI-generated · Claude Opus 5.5 (Anthropic), in a private repository"
+AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic), in a private repository"
 MARK = "<!-- dx-advisory-fix: {repo} {ghsa} -->"
 
 

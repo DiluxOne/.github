@@ -567,7 +567,7 @@ jobs:
           for l in "patch:ready|FBCA04|A security patch is ready and waits for a maintainer's patch:go" "patch:go|0E8A16|A maintainer approves the security patch as announced" "patch:failed|B60205|The security patch did not get ready" "patch:pushed|0E8A16|The security patch is pushed for release" "patch:released|0E8A16|The security patch is released" "patch:not-released|C5DEF5|No released version holds it: its fix goes into the default branch"; do
             IFS='|' read -r name color desc <<<"$l"; gh label create "$name" --repo "$GITHUB_REPOSITORY" --color "$color" --description "$desc" --force >/dev/null
           done
-          sign="🤖 AI-generated · Claude Opus 5.5 (Anthropic), in a private repository"
+          sign="🤖 AI-generated · Claude Opus 5.6 (Anthropic), in a private repository"
           # No result at all is the tooling (a fetch or a build that did not
           # run): the next run tries again, and nothing is marked.
           [ -f "$RUNNER_TEMP/in/build" ] || { echo "::error::No build result for #$ISSUE: the next run tries again."; exit 1; }
@@ -631,7 +631,7 @@ jobs:
           set -euo pipefail
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
-          sign="🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+          sign="🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
           say() { GH_TOKEN="$ISSUE_TOKEN" gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$1"$'\n\n'"$sign, in a private repository" >/dev/null; }
           tag=$(sed -n 's/^tag=//p' "$RUNNER_TEMP/in/build" | head -1)
           default=$(sed -n 's/^default=//p' "$RUNNER_TEMP/in/build" | head -1)
@@ -697,7 +697,7 @@ jobs:
           set -euo pipefail
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
-          sign="🤖 AI-generated · Claude Opus 5.5 (Anthropic), in a private repository"
+          sign="🤖 AI-generated · Claude Opus 5.6 (Anthropic), in a private repository"
           say() { GH_TOKEN="$ISSUE_TOKEN" gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" --body "$1"$'\n\n'"$sign" >/dev/null; }
           fail() { GH_TOKEN="$ISSUE_TOKEN" gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label patch:ready --add-label patch:failed >/dev/null; say "$1"; exit 0; }
           [ -f "$RUNNER_TEMP/in/build" ] || { echo "::error::No build result for #$ISSUE: the next run tries again."; exit 1; }
@@ -766,7 +766,7 @@ jobs:
           set -euo pipefail
           # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
           dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
-          sign="🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+          sign="🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
           # Released when it is the version in production (#287): its GitHub
           # release exists (plugin-release-wp.yml) and, where the kind
           # publishes too, that place says it (plugin-publish-wp.yml sends it

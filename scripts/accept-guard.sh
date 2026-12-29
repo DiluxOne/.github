@@ -52,7 +52,7 @@ guard() {
   gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
   [ "$rc" = 1 ] || why="Who may add it could not be read now; add it again in a while, or ask a maintainer."
   # shellcheck disable=SC2016 # Markdown's backticks, not a command.
-  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**Not accepted:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)' "$LABEL" "$why")" >/dev/null
+  gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '**Not accepted:** `%s` was taken off. %s\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LABEL" "$why")" >/dev/null
 }
 
 self_test() {

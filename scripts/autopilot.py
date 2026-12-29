@@ -810,7 +810,7 @@ def add_trailer(base, trailer, cwd=None):
 def held_comment(why):
     """The run's word when a person took the issue mid-run (#488)."""
     return (f"The autopilot steps aside: {why}. It pushed nothing more and opens nothing; the issue is the person's. "
-            "If they release it, the autopilot starts again.\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)")
+            "If they release it, the autopilot starts again.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
 
 
 def read_holder(repo, number):
@@ -5040,9 +5040,9 @@ RETRY_CHARS = 12000
 # continues once, and this comment says so and marks that it did.
 UNFINISHED = "<!-- dx-autopilot-unfinished -->"
 TESTED = "<!-- dx-tested -->"
-AI_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 # How a commit names the model that wrote it (#491): never as a co-author.
-ASSISTED = "Assisted-by: Claude Opus 5.5 (Anthropic)"
+ASSISTED = "Assisted-by: Claude Opus 5.6 (Anthropic)"
 TYPES = {"bug": "fix", "feature": "feat", "docs": "docs"}
 
 
@@ -7277,7 +7277,7 @@ def shape_refusal(why):
     return (f"{SHAPE_MARK}\n**The autopilot does not start:** {why}.\n\n"
             "Fix the issue's text (the sections, nothing outside them): an edit that makes it pass starts it, with no label. "
             "An edit that changes the PRD that was accepted takes the acceptance back, and it needs `accepted` again.\n\n"
-            "🤖 AI-generated · Claude Opus 5.5 (Anthropic)")
+            "🤖 AI-generated · Claude Opus 5.6 (Anthropic)")
 
 
 def edit_starts(step, board):

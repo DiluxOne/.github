@@ -227,7 +227,7 @@ jobs:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          ai="🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+          ai="🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
           result=$(bash scripts/run-issue.sh build "$OUTCOME" "$SMOKE_OUTCOME" "$AUTOPILOT")
           if [ "$result" = promoted ]; then
             fence='```'
