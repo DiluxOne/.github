@@ -2694,7 +2694,9 @@ jobs:
           set -euo pipefail
           printf '%s' "${OUT:-null}" > "$RUNNER_TEMP/second-answer.json"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          if ! body=$(ANSWER="$RUNNER_TEMP/second-answer.json" RUN_URL="$run_url" python3 .dx-central/scripts/autopilot.py second-comment); then
+          # #1759: the PRD it read, so a later head can tell the issue did not change.
+          PRD=$(ISSUE_BODY="$RUNNER_TEMP/issue.md" python3 .dx-central/scripts/second-review.py prd 2>/dev/null || true)
+          if ! body=$(ANSWER="$RUNNER_TEMP/second-answer.json" PRD="$PRD" RUN_URL="$run_url" python3 .dx-central/scripts/autopilot.py second-comment); then
             echo "::error::The second review gave no answer at ${HEAD:0:7}: nothing is recorded, and a re-run asks for it again ($run_url)."
             exit 1
           fi

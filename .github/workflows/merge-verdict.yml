@@ -354,7 +354,14 @@ jobs:
               RECORD="$t/record.json" python3 scripts/second-review.py publish > "$t/publish.md"
             fi
           fi
-          RECORD="$RUNNER_TEMP/second/record.json" FILES="$RUNNER_TEMP/files" WIDENING="$RUNNER_TEMP/widening" \
+          # #1759 C4: what an earlier head's record answered `yes` whose
+          # code (git, nothing run) and sealed issue did not change since.
+          echo '[]' > "$t/kept.json"
+          if [ -s "$t/record.json" ]; then
+            COMMENTS="$t/comments.json" CHECKS="$t/checks.json" HEAD="$HEAD_SHA" RECORD="$t/record.json" \
+              ISSUE_BODY="$RUNNER_TEMP/issue.md" python3 scripts/second-review.py kept > "$t/kept.json" || echo '[]' > "$t/kept.json"
+          fi
+          RECORD="$RUNNER_TEMP/second/record.json" KEPT="$RUNNER_TEMP/second/kept.json" FILES="$RUNNER_TEMP/files" WIDENING="$RUNNER_TEMP/widening" \
             python3 scripts/autopilot.py engine-verdict >> "$GITHUB_OUTPUT"
 
       # The engine's rule over the gates' verdict (merge-verdict.py engine):
