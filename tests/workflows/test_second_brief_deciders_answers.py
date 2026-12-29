@@ -113,9 +113,15 @@ def brief_at_new_head(tmp_path):
 
 
 def section(brief, title):
-    start = brief.index(title)
-    nxt = brief.find("\n## ", start + 1)
-    return brief[start:nxt if nxt != -1 else len(brief)]
+    """The brief's section under the heading TITLE, read line by line up to
+    the next `## ` heading ("" with no such heading)."""
+    out, inside = [], False
+    for line in brief.splitlines():
+        if line.startswith("## "):
+            inside = line == title
+        if inside:
+            out.append(line)
+    return "\n".join(out)
 
 
 def test_the_brief_carries_the_earlier_answers_and_the_deciders_answers_as_data(tmp_path):
