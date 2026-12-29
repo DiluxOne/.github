@@ -2455,8 +2455,9 @@ jobs:
   # No way back) or the first review was unsure, another model
   # (policy/review-policy.default.yml `second-review`, the organisation's
   # alone) reads the diff, the sealed PRD and the Spec, and its own
-  # earlier answers on the pull request at a new head (#1759, as data),
-  # never the first review's answer (scripts/second-review-brief.sh), and
+  # earlier answers on the pull request at a new head and the issue's
+  # answers from those who decide (#1759, as data), never the first
+  # review's answer (scripts/second-review-brief.sh), and
   # says whether it
   # blocks and whether the reasons' tests prove them. Its record
   # (dx-second-review-record) is G7's evidence (auto-merge.yml). Skipped
@@ -2530,9 +2531,10 @@ jobs:
           set -euo pipefail
           # Once per head: a record of this head that answered is already
           # there (#1624: a record with no answer counts as none).
-          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            | jq -r '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith("<!-- dx-second-review -->"))) | .body' \
-            > "$RUNNER_TEMP/second-bodies.txt" || true # a read that fails: asked again, as before
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate | jq -s 'add // []' > "$RUNNER_TEMP/second-comments.json" \
+            || echo '[]' > "$RUNNER_TEMP/second-comments.json" # a read that fails: asked again, as before
+          jq -r '.[] | select(.user.login == env.DX_BOT_LOGIN and (.body | startswith("<!-- dx-second-review -->"))) | .body' \
+            "$RUNNER_TEMP/second-comments.json" > "$RUNNER_TEMP/second-bodies.txt" || : > "$RUNNER_TEMP/second-bodies.txt"
           if [ "$(BODIES="$RUNNER_TEMP/second-bodies.txt" python3 .dx-central/scripts/autopilot.py second-done)" = true ]; then
             echo "done=true" >> "$GITHUB_OUTPUT"; echo "The second review of ${HEAD:0:7} is already there."; exit 0
           fi
@@ -2558,8 +2560,17 @@ jobs:
           esac
           FILES="$RUNNER_TEMP/asks-files" WIDENING="$RUNNER_TEMP/asks-widening" python3 .dx-central/scripts/autopilot.py engine-asks > "$RUNNER_TEMP/asks" \
             || echo "Widens: unknown: whether it widens a permission, a secret, a lane or a limit could not be told" > "$RUNNER_TEMP/asks"
-          # #1759: its own earlier answers on this pull request, as data.
-          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" EARLIER="$RUNNER_TEMP/second-bodies.txt" OUT=.dx-central/second-brief.md bash .dx-central/scripts/second-review-brief.sh
+          # #1759: its own earlier answers on this pull request, the trusted
+          # records only (scripts/second-review.py, C6), and the issue's
+          # answers from those who decide (C3), as data; a read that fails
+          # gives no section.
+          COMMENTS="$RUNNER_TEMP/second-comments.json" python3 .dx-central/scripts/second-review.py earlier > "$RUNNER_TEMP/second-earlier.txt" \
+            || : > "$RUNNER_TEMP/second-earlier.txt"
+          : > "$RUNNER_TEMP/second-answers.txt"
+          [ -z "$issue" ] || ISSUE="$issue" python3 .dx-central/scripts/second-review.py answers > "$RUNNER_TEMP/second-answers.txt" \
+            || : > "$RUNNER_TEMP/second-answers.txt"
+          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" EARLIER="$RUNNER_TEMP/second-earlier.txt" \
+            ANSWERS="$RUNNER_TEMP/second-answers.txt" OUT=.dx-central/second-brief.md bash .dx-central/scripts/second-review-brief.sh
 
       - name: The Claude token (#1400)
         id: token
@@ -2683,7 +2694,9 @@ jobs:
           set -euo pipefail
           printf '%s' "${OUT:-null}" > "$RUNNER_TEMP/second-answer.json"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          if ! body=$(ANSWER="$RUNNER_TEMP/second-answer.json" RUN_URL="$run_url" python3 .dx-central/scripts/autopilot.py second-comment); then
+          # #1759: the PRD it read, so a later head can tell the issue did not change.
+          PRD=$(ISSUE_BODY="$RUNNER_TEMP/issue.md" python3 .dx-central/scripts/second-review.py prd 2>/dev/null || true)
+          if ! body=$(ANSWER="$RUNNER_TEMP/second-answer.json" PRD="$PRD" RUN_URL="$run_url" python3 .dx-central/scripts/autopilot.py second-comment); then
             echo "::error::The second review gave no answer at ${HEAD:0:7}: nothing is recorded, and a re-run asks for it again ($run_url)."
             exit 1
           fi

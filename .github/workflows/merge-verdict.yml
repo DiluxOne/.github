@@ -56,6 +56,17 @@ name: Merge verdict
 #
 # #1738: a verdict that rule failed for a refusal a fix round fixes asks,
 # in the job `asks` after it (below), never in the key's job.
+#
+# #1759: one second review in force per head. Before its own, the job
+# reads the head's records through main's scripts/second-review.py:
+# dilux-bot's dx-second-review comments and dilux-gate's own `Merge
+# verdict` records, any other's counting as none. With an answered one, no
+# second review runs and G7 decides with it; with none, its own runs (its
+# brief with the earlier answers and the issue's answers from those who
+# decide, as data), and its record is the one G7 decides with. The record
+# G7 decides with goes out whole in the verdict (SECOND). An ask an earlier
+# head answered `yes`, whose file has no diff since and whose sealed issue
+# did not change, is kept (second-review.py kept), never over a block.
 
 on:
   workflow_run:
@@ -198,23 +209,70 @@ jobs:
           SEALED: ${{ steps.change.outputs.sealed }}
         run: FILES="$RUNNER_TEMP/files" WIDENING="$RUNNER_TEMP/widening" python3 scripts/autopilot.py engine-verdict >> "$GITHUB_OUTPUT"
 
-      # The second review of #1391, at the end of the engine's run only:
-      # the diff, the sealed PRD and the Spec, and what git and main's
-      # policy ask, never the first review's answer.
+      # #1759 C1: one second review in force per head. The head's records
+      # (dilux-bot's dx-second-review comments, dilux-gate's own published
+      # `Merge verdict` at this and earlier heads), read with this job's
+      # token (issues: read, checks: read), each trusted only by who wrote
+      # it (scripts/second-review.py, C6). With an answered one of this
+      # head, no second review runs here: G7 decides with that record. A
+      # read that fails finds none, and the review runs as before.
+      - name: The second review in force
+        id: inforce
+        if: steps.first.outputs.state == 'review'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ steps.pr.outputs.pr }}
+          HEAD: ${{ steps.pr.outputs.head }}
+          DX_BOT_LOGIN: ${{ vars.DX_BOT_LOGIN }}
+        run: |
+          set -uo pipefail
+          t="$RUNNER_TEMP/second"; mkdir -p "$t"
+          gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments?per_page=100" --paginate | jq -s 'add // []' > "$t/comments.json" \
+            || echo '[]' > "$t/comments.json"
+          { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/commits?per_page=100" --paginate --jq '.[].sha' || true; } \
+            | tail -n 20 > "$t/heads"
+          echo "$HEAD" >> "$t/heads"
+          : > "$t/runs.jsonl"
+          sort -u "$t/heads" | while read -r sha; do
+            gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=Merge%20verdict&per_page=100" --paginate \
+              --jq '.check_runs[]' >> "$t/runs.jsonl" || true
+          done
+          jq -s . "$t/runs.jsonl" > "$t/checks.json" 2>/dev/null || echo '[]' > "$t/checks.json"
+          export COMMENTS="$t/comments.json" CHECKS="$t/checks.json"
+          python3 scripts/second-review.py in-force > "$t/record.json" || : > "$t/record.json"
+          python3 scripts/second-review.py earlier > "$t/earlier" || : > "$t/earlier"
+          if [ -s "$t/record.json" ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"; echo "The second review of ${HEAD:0:7} is already there: none runs here."
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The second review of #1391, at the end of the engine's run only,
+      # when the head has none in force: the diff, the sealed PRD and the
+      # Spec, and what git and main's policy ask, never the first review's
+      # answer.
       - name: The second brief
         id: brief
-        if: steps.first.outputs.state == 'review' && github.event.workflow.name == 'Pull request engine'
+        if: steps.first.outputs.state == 'review' && steps.inforce.outputs.found != 'true' && github.event.workflow.name == 'Pull request engine'
         env:
+          GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.pr }}
           BASE: ${{ steps.pr.outputs.base }}
           HEAD: ${{ steps.pr.outputs.head }}
+          ISSUE: ${{ steps.pr.outputs.issue }}
         run: |
           set -euo pipefail
           FILES="$RUNNER_TEMP/files" WIDENING="$RUNNER_TEMP/widening" python3 scripts/autopilot.py engine-asks > "$RUNNER_TEMP/asks"
+          # #1759 C3: the second review's own earlier answers (the step
+          # before read them) and the issue's answers from those who
+          # decide, as data; a read that fails gives no section.
+          : > "$RUNNER_TEMP/second/answers"
+          [ -z "$ISSUE" ] || python3 scripts/second-review.py answers > "$RUNNER_TEMP/second/answers" || : > "$RUNNER_TEMP/second/answers"
           model=$(python3 -c 'import sys, yaml; d = (yaml.safe_load(open(sys.argv[1])) or {}).get("second-review") or {}; print(d.get("model", "")); print(d.get("effort", "high"))' policy/review-policy.default.yml)
           { echo "model=$(sed -n 1p <<<"$model")"; echo "effort=$(sed -n 2p <<<"$model")"; } >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/brief"
-          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" OUT="$RUNNER_TEMP/brief/second-brief.md" bash scripts/second-review-brief.sh
+          REPO="$GITHUB_REPOSITORY" ISSUE_BODY="$RUNNER_TEMP/issue.md" ASKS="$RUNNER_TEMP/asks" EARLIER="$RUNNER_TEMP/second/earlier" \
+            ANSWERS="$RUNNER_TEMP/second/answers" OUT="$RUNNER_TEMP/brief/second-brief.md" bash scripts/second-review-brief.sh
           cp "$RUNNER_TEMP/brief/second-brief.md" second-brief.md
 
       # #1400: the first loaded Claude token that answers, from main's
@@ -279,10 +337,12 @@ jobs:
 
       # An answer missing (the model did not finish) is no record (#1624):
       # the rule finds the second review missing, the verdict fails, and
-      # the engine's next run at this head asks again.
+      # the engine's next run at this head asks again. #1759 C1: with a
+      # record in force, G7 decides with it (RECORD), and with none, with
+      # this job's own, built here once.
       - name: G7 from main, with its second review
         id: final
-        if: steps.brief.outcome == 'success'
+        if: steps.inforce.outputs.found == 'true' || steps.brief.outcome == 'success'
         env:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ steps.pr.outputs.pr }}
@@ -290,11 +350,32 @@ jobs:
           ISSUE: ${{ steps.pr.outputs.issue }}
           DEFAULT: ${{ github.event.repository.default_branch }}
           SEALED: ${{ steps.change.outputs.sealed }}
+          FOUND: ${{ steps.inforce.outputs.found }}
           OUT: ${{ steps.second.outputs.structured_output }}
         run: |
           set -euo pipefail
-          printf '%s' "${OUT:-null}" > "$RUNNER_TEMP/second-answer.json"
-          ANSWER="$RUNNER_TEMP/second-answer.json" FILES="$RUNNER_TEMP/files" WIDENING="$RUNNER_TEMP/widening" \
+          t="$RUNNER_TEMP/second"; mkdir -p "$t"
+          if [ "$FOUND" != true ]; then
+            # #1759 C2: this job's own record, with the PRD it read, goes
+            # out whole in the verdict dilux-gate publishes on the head.
+            printf '%s' "${OUT:-null}" > "$t/answer.json"
+            PRD=$(ISSUE_BODY="$RUNNER_TEMP/issue.md" python3 scripts/second-review.py prd || true)
+            ANSWER="$t/answer.json" HEAD="$HEAD_SHA" PRD="$PRD" python3 scripts/second-review.py record > "$t/record.json" || : > "$t/record.json"
+          fi
+          # #1759 C7: the record G7 decides with, this job's own or the one
+          # in force, goes out whole in the verdict (SECOND), so a refusal
+          # because it blocks can be read whole on the pull request.
+          if [ -s "$t/record.json" ]; then
+            RECORD="$t/record.json" python3 scripts/second-review.py publish > "$t/publish.md" || rm -f "$t/publish.md"
+          fi
+          # #1759 C4: what an earlier head's record answered `yes` whose
+          # code (git, nothing run) and sealed issue did not change since.
+          echo '[]' > "$t/kept.json"
+          if [ -s "$t/record.json" ]; then
+            COMMENTS="$t/comments.json" CHECKS="$t/checks.json" HEAD="$HEAD_SHA" RECORD="$t/record.json" \
+              ISSUE_BODY="$RUNNER_TEMP/issue.md" python3 scripts/second-review.py kept > "$t/kept.json" || echo '[]' > "$t/kept.json"
+          fi
+          RECORD="$RUNNER_TEMP/second/record.json" KEPT="$RUNNER_TEMP/second/kept.json" FILES="$RUNNER_TEMP/files" WIDENING="$RUNNER_TEMP/widening" \
             python3 scripts/autopilot.py engine-verdict >> "$GITHUB_OUTPUT"
 
       # The engine's rule over the gates' verdict (merge-verdict.py engine):
@@ -305,6 +386,7 @@ jobs:
           STATE: ${{ steps.carry.outputs.state || steps.final.outputs.state || steps.first.outputs.state }}
           WHY: ${{ steps.carry.outputs.why || steps.final.outputs.why || steps.first.outputs.why }}
           ENGINE_RUN: ${{ github.event.workflow.name == 'Pull request engine' }}
+          SECOND: ${{ runner.temp }}/second/publish.md # #1759: the record it decided with, whole
         run: |
           set -euo pipefail
           python3 scripts/merge-verdict.py engine "$RUNNER_TEMP/verdict.json" > "$RUNNER_TEMP/verdict-engine.json"
