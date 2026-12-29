@@ -133,6 +133,14 @@ name: Autopilot in step with main
 # GitHub's HTTP 5xx (#1542, stopped before the engine retried them) those
 # keys and `stale_stop_head`, takes `needs-human` off, and runs its failed
 # review or decision again, once per head.
+# A failed check at an autopilot pull request's head whose log shows
+# GitHub's API rate limit and no failed test (#1640, head-checks'
+# `limit-wait`) runs again only once the limit reset, never a fix round;
+# its tries spent (`limit`), the board names it (`api_limit_checks`). A
+# stop made only for such checks, which then succeeded at the same head,
+# comes off (scripts/autopilot.py sweep limit-stops, the step "Lift a stop
+# made only for the API rate limit"): never a person's label, an engine's
+# rule's stop or one with a product's failure.
 # An accepted issue whose start was missed (#1002: an edit, a comment or a
 # refused run that started nothing) gets its `autopilot:continue`, with
 # `swept_start` (the time) and `swept_tries` (the count) on its board, when
