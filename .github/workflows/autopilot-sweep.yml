@@ -100,7 +100,9 @@ name: Autopilot in step with main
 # repository start (#832, #1540), none that shares a part of the core with
 # a start held or an earlier one: first the one a decider labelled
 # `expedite` (#1177 C9, one per repository, issue-triage.yml's `steer`),
-# then the oldest; each carries
+# then the oldest (an accepted, expedited one still waiting for a pull
+# request keeps its parts for itself, #1819, but never from the issues
+# that pull request closes); each carries
 # `core_started` on its board until its draft opens, its run waits on the
 # core again or stops, or 90 minutes pass with no autopilot run of its
 # issue queued or in progress (#1177 C5, scripts/autopilot.py runs-busy):
@@ -1029,7 +1031,27 @@ jobs:
             # checked with the Spec's.
             files=$(jq -r '.core_files // [] | if type == "array" then .[] else empty end' <<<"$st")
             busy=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" FILES="$files" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-wait) || { echo "::warning::$repo#$n: the core could not be checked."; continue; }
-            if [ -n "$busy" ]; then echo "$repo#$n: still waits for #$busy"; continue; fi
+            if [ -n "$busy" ]; then
+              echo "$repo#$n: still waits for #$busy"
+              # #1819: an expedited one the one predicate says is accepted
+              # still reserves its parts of the core (`blocked`): a later
+              # waiter that shares one waits for it (core-next); unread
+              # acceptance, it reserves nothing. Never for the issues the
+              # pull request it waits for closes (`behind`): that one's own
+              # issue would wait for it, and it for that pull request (a
+              # circular wait); unread, it reserves nothing.
+              if grep -qx "$repo $n" "$RUNNER_TEMP/expedite.txt" && GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py accepted >/dev/null 2>&1; then
+                if behind=$(gh pr list --repo "$repo" --state open --label autopilot --limit 200 --json number,closingIssuesReferences \
+                     | jq -ce --argjson b "$busy" '[.[] | select(.number == $b) | .closingIssuesReferences[]?.number]'); then
+                  entries=$(GITHUB_REPOSITORY="$repo" FILES="$files" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/autopilot.py core-entries) || entries=""
+                  [ -n "$entries" ] || { echo "::warning::$repo#$n: the parts of the core it keeps could not be read: it keeps the whole core."; entries="[]"; }
+                  jq -nc --arg repo "$repo" --argjson number "$n" --argjson waits "$waits" --argjson entries "$entries" --argjson behind "$behind" '$ARGS.named + {expedite: true, blocked: true}' >> "$RUNNER_TEMP/core-free.txt"
+                else
+                  echo "::warning::$repo#$n: the issues #$busy closes could not be read: it keeps no part of the core."
+                fi
+              fi
+              continue
+            fi
             # #1438: the one predicate, whatever label, lane or parent made
             # it so; unread, it waits for the next sweep.
             if ! why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py accepted); then
