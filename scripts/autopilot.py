@@ -6402,7 +6402,9 @@ def core_next(waiters, started, now=None, core_of=None, limit=1):
     parts for its repository, in the same order: a later waiter that
     shares one with it is `first <n>`, checked after the starts held and
     those of this pass; a reservation holds no run, so it counts against
-    no LIMIT. Pure."""
+    no LIMIT. Its `behind` (the issues the pull request it waits for
+    closes) are never held by it: that pull request's own issue, waiting
+    too, would wait for one that waits for it (a circular wait). Pure."""
     def shares(a, b, repo):
         return not a or not b or core_of is None or core_shares(a, b, core_of(repo))
 
@@ -6421,9 +6423,11 @@ def core_next(waiters, started, now=None, core_of=None, limit=1):
     for w in sorted(waiters or [], key=lambda w: (w["repo"], not w.get("expedite"), int(w.get("number") or 0))):
         n, taken = int(w["number"]), held.setdefault(w["repo"], [])
         if w.get("blocked"):
-            reserved.setdefault(w["repo"], []).append((n, w.get("entries")))
+            behind = {int(b) for b in w.get("behind") or [] if str(b).isdigit()}
+            reserved.setdefault(w["repo"], []).append((n, w.get("entries"), behind))
             continue
-        first = next((m for m, entries in taken + reserved.get(w["repo"], []) if shares(w.get("entries"), entries, w["repo"])), None)
+        mine = [(m, entries) for m, entries, behind in reserved.get(w["repo"], []) if n not in behind]
+        first = next((m for m, entries in taken + mine if shares(w.get("entries"), entries, w["repo"])), None)
         if first is not None:
             out.append((w["repo"], n, f"first {first}"))
         elif len(taken) >= limit:
@@ -21551,9 +21555,10 @@ def main(argv):
         return 0
     if argv[:1] == ["core-next"]:
         # #832 C1, for autopilot-sweep.yml: {waiters: [{repo, number,
-        # expedite, entries, blocked}], started: [{repo, number, at, busy, entries}]}
+        # expedite, entries, blocked, behind}], started: [{repo, number, at, busy, entries}]}
         # on stdin (`blocked`, #1819: an expedited issue still waiting for a
-        # pull request, which only reserves its parts); prints
+        # pull request, which only reserves its parts, never for `behind`,
+        # the issues that pull request closes); prints
         # `repo<TAB>number<TAB>what` per issue (core_next).
         # #1540: up to org.yml `core-starts` per repository; one that cannot
         # be read exits non-zero and starts nothing, never a guessed limit.
