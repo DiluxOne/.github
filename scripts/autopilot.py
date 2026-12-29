@@ -3501,7 +3501,8 @@ def kept_rereview(repo, n, head, base, board):
     board is written after the ask, so one that failed is tried again. Also
     at the head itself when its record does not block but judged no
     criterion (`"criteria": []`), for the autopilot's own finished pull
-    request (#1886): once per head, as the others. True when it asked. Raises when GitHub cannot be read or written."""
+    request (#1886): once per head, as the others. True when it asked.
+    Raises when GitHub cannot be read or written."""
     if board.get("person_merges") != UNJUDGED or board.get("person_merges_head") != head or board.get("kept_rereview_head") == head:
         return False
     pages = json.loads(gh("api", f"repos/{repo}/issues/{n}/comments?per_page=100", "--paginate", "--slurp") or "[]")
