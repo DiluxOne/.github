@@ -116,3 +116,20 @@ def test_c3_set_tested_keeps_either_line_at_the_end_of_a_body():
         assert out.rstrip().endswith(signed), signed
         assert "Ran the tests." in out and "_later_" not in out
         assert out.count("🤖 AI-generated") == 1
+
+
+SONNET_STEPS = {"issue-accepted.yml": 3, "review-reply.yml": 1, "org-drift.yml": 1}
+
+
+def test_c4_the_sonnet_steps_keep_their_model():
+    for name, n in SONNET_STEPS.items():
+        assert flags(name).count(SONNET) == n, name
+    review = (WORKFLOWS / "claude-review.yml").read_text(encoding="utf-8")
+    assert re.findall(r"\bmodel=(claude-[\w.-]+)", review) == [SONNET]
+    autonomy = yaml.safe_load((ROOT / "policy/autonomy.yml").read_text(encoding="utf-8"))
+    assert autonomy["security-patch"]["reviewer-model"] == SONNET
+    assert [policy()["review"][k]["model"] for k in ("low", "medium", "high")] == [SONNET] * 3
+    # Every other model the workflows select is Opus 5.6.
+    for path in sorted(WORKFLOWS.glob("*.yml")):
+        others = [m for m in models(path) if m.startswith("claude-") and m != SONNET]
+        assert set(others) <= {NEW}, (path.name, others)
