@@ -16284,6 +16284,8 @@ def run_test_first(base, head, title, number, left, central=None, env=None):
             planned = subprocess.run([sys.executable, script, "plan"], cwd=tree, capture_output=True, text=True, timeout=bounded(PLAN_SECONDS),
                                      env={**common, "TITLE": title, "NUMBER": str(number or 0), "PLAN_FILE": plan_file,
                                           "REPO": env.get("GITHUB_REPOSITORY", ""),
+                                          # #1847: the autopilot's pull request, as the check sees it.
+                                          "AUTOPILOT": "1",
                                           "DECLARATION_AT_BASE": "1" if env.get("GITHUB_REPOSITORY") == "DiluxOne/.github" else ""})
         except subprocess.TimeoutExpired:
             if rest() == 0:

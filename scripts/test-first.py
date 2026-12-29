@@ -355,19 +355,39 @@ def missing_message(kind_of_pr, decl):
             ". Write the test first, see it fail on the code as it was, then change the code (rules/test-first.md).")
 
 
-def plan(root, central, title, base, head, name, number, at_base=False):
+def entry_of(decl, path):
+    """The `tests` entry of DECL that PATH falls under (the first whose
+    paths match), never for a `not-tests` path; None when none. The same
+    as scripts/autopilot.py entry_of (#1847). Pure."""
+    if any(glob_match(path, g) for g in decl["not-tests"]):
+        return None
+    return next((e for e in decl["tests"] if any(glob_match(path, g) for g in e["paths"])), None)
+
+
+def check_less(decl, tests):
+    """Of TESTS ([(path, way)]), those whose entry names no `check:`
+    (#1847): no other required check proves them, so "Test first" does,
+    at the head. Pure."""
+    return [(p, w) for p, w in tests if not (entry_of(decl, p) or {}).get("check")]
+
+
+def plan(root, central, title, base, head, name, number, at_base=False, autopilot=False):
     """What the check does for the pull request: {result: pass|fail|run,
     type, message, tests: [{test, way, sandbox, spec}], setup: [commands]},
     shards: [{id, tests}] (#1349: the tests spread over parallel jobs),
     jobs (the declaration's cap on them), and, when it fails, its reason
     (#1149): `declaration` (the repository's, none or not valid), `no-test`
-    or `path` (the change's)."""
+    or `path` (the change's). AUTOPILOT (#1847): the autopilot's pull
+    request, whose changed tests with no `check:` run at the head (type
+    HEAD_ONLY) whatever its type."""
     kind_of_pr, bang = pr_type(title)
     out = {"result": "pass", "type": kind_of_pr, "message": "", "tests": [], "setup": []}
     if kind_of_pr not in TESTED:
         said = f"`{kind_of_pr}`" if kind_of_pr else "untyped"
         out["message"] = (f"Test first: a {said} pull request alters no behaviour the check tests: no test is run "
                           "(only `fix` and `feat` pull requests carry a test that fails before the change).")
+        if autopilot:
+            return head_only(out, root, central, base, head, name, number, at_base)
         return out
     kind, decl, repro = declaration(root, central, name, base, at_base)
     out["result"] = "fail"
@@ -396,6 +416,14 @@ def plan(root, central, title, base, head, name, number, at_base=False):
         out["reason"] = "path"
         out["message"] = f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it."
         return out
+    planned(out, tests, decl, repro, root, central, head, number, kind)
+    out["message"] = ("Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head"
+                      + (f", in {len(out['shards'])} jobs." if len(out["shards"]) > 1 else "."))
+    return out
+
+
+def planned(out, tests, decl, repro, root, central, head, number, kind):
+    """OUT, a plan, made to run TESTS ([(path, way)])."""
     for path, way_name in tests:
         way = repro["ways"][way_name]
         # The kind goes with the test: the sandbox runs that kind's unit
@@ -407,7 +435,34 @@ def plan(root, central, title, base, head, name, number, at_base=False):
     out["jobs"] = decl.get("jobs") or 1
     out["shards"] = shards(out["tests"], out["jobs"])
     out["result"] = "run"
-    out["message"] = ("Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head"
+    return out
+
+
+def head_only(out, root, central, base, head, name, number, at_base):
+    """#1847: the autopilot's pull request of a type other than `fix` and
+    `feat`: the tests it adds or changes whose entry (the declaration read
+    at BASE) names no `check:` run at the head only (type HEAD_ONLY), and
+    must pass there, so that gate G7 has their proof. OUT, the plan that
+    runs nothing, as it is when there are none, or the declaration is
+    missing or not valid (a type with nothing to prove is never failed
+    for it)."""
+    kind, decl, repro = declaration(root, central, name, base, at_base)
+    if decl is None or problems(decl, repro["ways"]):
+        return out
+    tests = check_less(decl, tests_of(decl, changed(root, base, head)))
+    if not tests:
+        return out
+    unsafe = [p for p, _ in tests if not SAFE_PATH.fullmatch(p) or ".." in p.split("/")]
+    if unsafe:
+        # Never a green check over a test it did not run: G7 reads it.
+        out.update(result="fail", reason="path",
+                   message=f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it.")
+        return out
+    out["type"] = HEAD_ONLY
+    planned(out, tests, decl, repro, root, central, head, number, kind)
+    out["message"] = ("Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"])
+                      + " run at the head only: the autopilot's pull request changes tests no other required check runs "
+                      "(their `test-first:` entry names no `check:`), so this check is their proof, and they must pass"
                       + (f", in {len(out['shards'])} jobs." if len(out["shards"]) > 1 else "."))
     return out
 
@@ -448,6 +503,7 @@ def shards(tests, cap, budget=BUDGET_MINUTES):
 
 
 TESTS_ALONE = "tests"  # the type a change to tests alone is judged as (#1264)
+HEAD_ONLY = "head"  # #1847: the autopilot's check-less tests, run and judged at the head only
 
 
 def verdict(kind_of_pr, results, unreached=()):
@@ -468,6 +524,8 @@ def verdict(kind_of_pr, results, unreached=()):
         return False, said
     if not results:
         return False, "A test that fails before the change is missing: no test ran."
+    if kind_of_pr == HEAD_ONLY:
+        return head_verdict(results)
     limited = [r for r in results if "limit" in (r["base"], r["head"]) or r["base"] not in OUTCOMES or r["head"] not in OUTCOMES]
     if limited:
         said = []
@@ -500,6 +558,30 @@ def verdict(kind_of_pr, results, unreached=()):
                            "the feature adds. A feature's test asserts on what it runs (a script's exit code and output, a "
                            "function's result), so that the base fails an assertion.")
     return True, f"Test first: {names(proving)} fails at the base and passes at the head."
+
+
+def head_verdict(results):
+    """#1847: (passed, message) of the autopilot's check-less tests, judged
+    at the head alone: each must pass there; one that could not run fails
+    as such, as everywhere else."""
+    def named(rs):
+        return ", ".join(f"`{r['test']}`" for r in rs)
+    limited = [r for r in results if r["head"] not in OUTCOMES[:3]]
+    if limited:
+        said = []
+        for r in limited:
+            reason = ((r.get("why") or {}).get("head") or {}).get("reason")
+            said.append(f"Test first: `{r['test']}` could not run at the head: {reason}" if reason else
+                        f"Test first: `{r['test']}` could not run (its setup failed or it took longer than its way's minutes).")
+        return False, (" ".join(said) + " The check has no verdict, and no verdict never passes it: what keeps the test from "
+                       "running (its last error lines, below, say what) is to fix, in the environment or in the test.")
+    failing = [r for r in results if r["head"] != "passed"]
+    if failing:
+        return False, (f"Test first: {named(failing)} does not pass at the head "
+                       f"({', '.join(r['head'] for r in failing)}): no other required check runs it, so it is the proof of what "
+                       "it tests, and must pass.")
+    return True, (f"Test first: {named(results)} pass at the head "
+                  "(run at the head only: no other required check runs them).")
 
 
 def gathered(expected, docs):
@@ -638,8 +720,9 @@ def run_reaching(root, central, tests, kind_of_pr, base, head, others=(), deadli
                 unreached.append(test["test"])
                 keep()
                 continue
-            at_base = run_one(root, central, test, base, head, os.path.join(tmp, f"{i}-base"),
-                              support_files(files, test["test"], every))
+            # #1847: a head-only test needs no base, and its base is not run.
+            at_base = "skipped" if kind_of_pr == HEAD_ONLY else run_one(
+                root, central, test, base, head, os.path.join(tmp, f"{i}-base"), support_files(files, test["test"], every))
             at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
             result = {"test": test["test"], "base": at_base, "head": at_head}
             # #1047: why a side could not run, read before its folder goes.
@@ -657,7 +740,7 @@ def summary(message, results=(), unreached=()):
     lines = ["### Test first", "", message, ""]
     if results or unreached:
         lines += ["| Test | At the base | At the head |", "| --- | --- | --- |"]
-        lines += [f"| `{r['test']}` | {r['base']} | {r['head']} |" for r in results]
+        lines += [f"| `{r['test']}` | {'not run' if r['base'] == 'skipped' else r['base']} | {r['head']} |" for r in results]
         lines += [f"| `{p}` | did not run | did not run |" for p in unreached]
         lines.append("")
         for r in results:
@@ -793,7 +876,8 @@ def main():
     if args == ["plan"]:
         name = (os.environ.get("REPO") or os.environ.get("GITHUB_REPOSITORY") or "").split("/")[-1]
         p = plan(root, central, os.environ.get("TITLE") or "", os.environ.get("BASE") or "HEAD^1", os.environ.get("HEAD") or "HEAD",
-                 name, os.environ.get("NUMBER") or "0", os.environ.get("DECLARATION_AT_BASE") == "1")
+                 name, os.environ.get("NUMBER") or "0", os.environ.get("DECLARATION_AT_BASE") == "1",
+                 autopilot=os.environ.get("AUTOPILOT") == "1")
         summary(p["message"])
         if os.environ.get("PLAN_FILE"):
             # #1149: the plan whole, for the autopilot's own run of the check.
