@@ -4016,16 +4016,19 @@ STOP_WAIT_ROLE = "the maintainer"
 STOP_WAIT_WHAT = "a person takes it from here (`needs-human`): read why and decide"
 
 
-def stop_pairs(kind, ref, head, wait=False, refusal=None):
+def stop_pairs(kind, ref, head, wait=False, refusal=None, rule=None):
     """The board's record of a stop (#1546), its answers cleared, with the
-    kind of G7's refusal it was for at HEAD (REFUSAL, #1749). With WAIT
+    kind of G7's refusal it was for at HEAD (REFUSAL, #1749), and RULE, the
+    digest of the rule that refused its workflow change (#1859,
+    refusal_rule_digest; None for any other stop, so an old digest never
+    outlives its stop). With WAIT
     (#1641 C4, the stop itself, record_stop), its `waits` replaced by the
     needs-human wait, so a fix round written before it is never shown on
     a stopped pull request; with no `step` and no `who`, the next update
     still mentions the maintainer once. The sweep's record of a stop it
     looks at again passes none: its waits stay the update's. Pure."""
     pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None,
-             "stop_refusal": refusal or None}
+             "stop_refusal": refusal or None, "stop_rule": rule or None}
     if wait:
         pairs["waits"] = {"role": STOP_WAIT_ROLE, "what": STOP_WAIT_WHAT}
     return pairs
@@ -4073,18 +4076,27 @@ def record_stop(repo, pr, kind, head="", refusal=""):
     commit; an `agent` stop where G7 refused the head is `g7`. A `g7` stop
     records the kind of its own refusal (#1749): REFUSAL, given by the stop
     that knows it, or else the refusal the board holds of that same head
-    (refusal_of), never one of an older head; none when neither. Best
-    effort: the stop stands when it cannot be written."""
+    (refusal_of), never one of an older head; none when neither. An
+    `agent` stop whose board holds a workflow change the engine refused to
+    push (`workflows_refused`, #1859) records it as its cause (`stop_refusal`
+    workflows) with the digest of the rule that refused it, read from these
+    scripts (`stop_rule`, refusal_rule_here), which the sweep compares with
+    the latest release's. Best effort: the stop stands when it cannot be
+    written."""
     try:
         head = head or pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+        rule = None
         if kind == "agent" or (kind == "g7" and not refusal):
-            at_head = (refusal_of(board_state(repo, pr, "pr")[0], head) or {}).get("kind") or ""
+            board = board_state(repo, pr, "pr")[0]
+            at_head = (refusal_of(board, head) or {}).get("kind") or ""
             if kind == "agent" and at_head in G7_OWN_REFUSALS:
                 kind = "g7"
             refusal = refusal or (at_head if kind == "g7" else "")
+            if kind == "agent" and board.get("workflows_refused"):
+                refusal, rule = "workflows", refusal_rule_here() or None
         with contextlib.redirect_stdout(sys.stderr):
             set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True,
-                                                    refusal=refusal if kind == "g7" else None))
+                                                    refusal=refusal if kind in ("g7", "agent") else None, rule=rule))
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
         print(f"::warning::#{pr}'s board could not record its stop ({kind}): {str(err)[:200]}", file=sys.stderr)
 
@@ -4252,6 +4264,141 @@ def engine_stop_step(pr, board, issue, latest_ref, policy_cap, kind):
     return "resume", why, {**done, **stop_over()}
 
 
+# #1859: the files of the rule that decides whether a workflow change may be
+# pushed: the whole of the first, and the second's top-level functions
+# whose names start with REFUSAL_RULE_PREFIX.
+REFUSAL_RULE_FILES = ("scripts/no-widening.py", "scripts/autopilot.py")
+REFUSAL_RULE_PREFIX = "workflows_"
+# refusal_rule_at's reads within one sweep, by commit.
+_REFUSAL_RULES = {}
+
+
+def refusal_rule_digest(no_widening_text, autopilot_text):
+    """The digest of the rule that refuses a workflow change (#1859): the
+    SHA-256 of NO_WIDENING_TEXT, then `\0name\0text` of each top-level
+    function of AUTOPILOT_TEXT whose name starts with `workflows_`, sorted
+    by name. "" when either text is missing or AUTOPILOT_TEXT does not
+    parse. Pure."""
+    import ast
+    if not isinstance(no_widening_text, str) or not isinstance(autopilot_text, str) or not no_widening_text or not autopilot_text:
+        return ""
+    try:
+        tree = ast.parse(autopilot_text)
+    except (SyntaxError, ValueError):
+        return ""
+    funcs = sorted((node.name, ast.get_source_segment(autopilot_text, node) or "") for node in tree.body
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(REFUSAL_RULE_PREFIX))
+    digest = hashlib.sha256(no_widening_text.encode("utf-8"))
+    for name, text in funcs:
+        digest.update(b"\0" + name.encode("utf-8") + b"\0" + text.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def refusal_rule_here():
+    """refusal_rule_digest of these scripts' own files (#1859), the commit
+    engine_ref names, read in text mode as gh's output is; "" when one
+    cannot be read."""
+    try:
+        texts = []
+        for path in REFUSAL_RULE_FILES:
+            with open(os.path.join(HERE, os.path.basename(path)), encoding="utf-8") as f:
+                texts.append(f.read())
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return refusal_rule_digest(*texts)
+
+
+def refusal_rule_at(ref):
+    """refusal_rule_digest of DiluxOne/.github at commit REF (#1859), read
+    with the raw contents API; "" when REF is no commit's full SHA or a file
+    cannot be read (counted as unchanged). Each commit is read at most once
+    in a run. Never raises."""
+    ref = str(ref or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", ref):
+        return ""
+    if ref not in _REFUSAL_RULES:
+        try:
+            texts = [gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{org.CENTRAL}/contents/{path}?ref={ref}")
+                     for path in REFUSAL_RULE_FILES]
+            _REFUSAL_RULES[ref] = refusal_rule_digest(*texts)
+        except (RuntimeError, OSError, ValueError, TypeError) as err:
+            print(f"::warning::The rule that refuses a workflow change could not be read at {ref[:12]} ({str(err)[:200]}): "
+                  "counted as unchanged; the next sweep reads it again.")
+            _REFUSAL_RULES[ref] = ""
+    return _REFUSAL_RULES[ref]
+
+
+def refusal_stopped(pr, board, intact):
+    """Whether pull request PR (labels, head) is an `agent` stop whose
+    board holds a workflow change the engine refused to push (#1859), with
+    no pass of its own elsewhere. Pure."""
+    head = pr.get("head") or ""
+    board = board if isinstance(board, dict) else {}
+    return bool(intact and head and "needs-human" in (pr.get("labels") or []) and board.get("stop_kind") == "agent"
+                and board.get("workflows_refused") and not any(board.get(k) for k in STOP_ELSEWHERE)
+                and not any(board.get(k) == head for k in STOP_ELSEWHERE_AT))
+
+
+def refusal_stop_step(pr, board, issue, then, now, policy_cap, rounds_cap):
+    """What the hourly sweep does about a refusal_stopped pull request
+    (#1859): (what, why, the board's changes). THEN, the digest of the rule
+    it stopped under; NOW, the latest release's (refusal_rule_digest).
+    - "" with no changes when either is "" (counted as unchanged, read
+      again next sweep), when they are equal (C2, C3), when it was already
+      taken up at this digest and head (`stop_rule_swept`, C3), when its
+      issue is not accepted, is claimed or has a run in progress (C6), or
+      when its rounds or runs are spent (C5): it waits for a person;
+    - `record` when a person added `needs-human` (`by_bot` false): theirs;
+    - `resume` (C1): the stop over, `needs-human` off and one round asked.
+    PR: labels, head, body, by_bot, green; ISSUE: accepted, labels, busy.
+    Pure."""
+    head = pr.get("head") or ""
+    board = board if isinstance(board, dict) else {}
+    if not then or not now:
+        return "", "the rule that refused its workflow change could not be read: counted as unchanged", {}
+    if then == now:
+        return "", "the rule that refused its workflow change is the same at the latest release: it waits for a person", {}
+    mark = f"{now}@{head}"
+    if board.get("stop_rule_swept") == mark:
+        return "", "it was taken up already under this rule and head", {}
+    if not pr.get("by_bot"):
+        return "record", "a person added needs-human: it is theirs", {"stop_kind": "other", "stop_rule_swept": mark}
+    issue = issue if isinstance(issue, dict) else {}
+    if not issue.get("accepted") or CLAIMED in (issue.get("labels") or []) or issue.get("busy"):
+        return "", "its issue is not accepted, is claimed or has a run in progress: left for the next sweep", {}
+    if not rounds_left(board, rounds_cap):
+        return "", f"its rounds are spent (the cap is {rounds_cap}): it waits for a person", {}
+    labels = [l for l in pr.get("labels") or [] if l != "needs-human"]
+    ok, why = may_continue(labels, pr.get("body") or "", run_numbers(board)[1], runs_cap(policy_cap, board), bool(pr.get("green")))
+    if not ok:
+        return "", f"{why}: it waits for a person", {}
+    return ("resume", f"the rule that refused its workflow change is another one at the latest release: one round ({why})",
+            {**stop_over(), "stop_rule": None, "stop_rule_swept": mark})
+
+
+def refusal_stop(repo, n, pr, st, issue, accepted, labels, latest_ref, pol):
+    """refusal_stop_step for pull request N (#1859), applied: `resume` by
+    stop_resume, `record` on the board. Raises when GitHub cannot be read or
+    written."""
+    then = st.get("stop_rule") or refusal_rule_at(st.get("stop_ref"))
+    now = refusal_rule_at(latest_ref) if then else ""
+    policy_cap, rounds_cap = int(pol.get("autopilot-runs", 5)), int(pol.get("autopilot-rounds", 3))
+    lean = {"accepted": accepted, "labels": labels, "busy": False}
+    head = pr.get("head") or ""
+    if then and now and then != now and st.get("stop_rule_swept") != f"{now}@{head}":
+        # What costs a read only once the rule is another one.
+        pr["by_bot"] = stopped_by_bot(repo, n)
+        if pr["by_bot"] and accepted and issue:
+            lean["busy"] = bool(runs_busy(repo, issue))
+            pr["green"] = run_numbers(st)[1] >= runs_cap(policy_cap, st) and head_green(repo, n)
+    what, why, changes = refusal_stop_step(pr, st, lean if issue else {}, then, now, policy_cap, rounds_cap)
+    print(f"#{n}: {what or 'nothing'}: {why}")
+    if what == "resume":
+        stop_resume(repo, n, issue, st, changes)
+    elif changes:
+        set_board(repo, n, "pr", **changes)
+
+
 def asks_accepted(waits):
     """Whether a board's `waits` asks somebody for `accepted` (#1546 C3): an
     acceptance (waiting.py) or a round refused for it (no-round). Pure."""
@@ -4349,8 +4496,11 @@ def _engine_stop(repo, node, latest_ref, pol, var):
     st, intact = board_state(repo, n, "pr")
     pr = {"labels": _labels(node), "head": head}
     asks = intact and asks_accepted(st.get("waits"))
+    # #1859: an agent's stop on a refused workflow change, decided on the
+    # rule that refused it.
+    refused = refusal_stopped(pr, st, intact)
     left = engine_stop_left(pr, st, intact, latest_ref)
-    if left and not asks:
+    if left and not asks and not refused:
         if intact and "needs-human" in pr["labels"] and st.get("stop_kind") == "g6" and st.get("stop_redecide_ref") == latest_ref:
             rereview_run(repo, node, st, latest_ref)
         print(f"#{n}: nothing: {left}")
@@ -4363,6 +4513,10 @@ def _engine_stop(repo, node, latest_ref, pol, var):
         labels = _labels(got)
     if asks and accepted:
         accepted_waits_stale(repo, n, issue)
+    if refused:
+        pr["body"] = info.get("body")
+        refusal_stop(repo, n, pr, st, issue, accepted, labels, latest_ref, pol)
+        return
     if left:
         print(f"#{n}: nothing: {left}")
         return
@@ -13885,6 +14039,22 @@ A class on html.
           ["confirm", "resume", "redecide", "redecide", "resume", "", "record"])
     check("#1546: once per release and head", [bool(engine_stop_left(s1546, b, True, "r")) for b in ({}, {"stop_swept_ref": "r", "stop_swept_head": "h"}, {"stop_swept_ref": "r", "stop_swept_head": "g"}, {"stop_ref": "r"})],
           [False, True, False, True])
+    src1859 = "def workflows_a(x):\n    return x\n\n\ndef other():\n    return 1\n"
+    d1859 = refusal_rule_digest("rule", src1859)
+    check("#1859: the rule's digest is no-widening.py and the workflows_ functions, nothing else",
+          (len(d1859), refusal_rule_digest("rule 2", src1859) != d1859, refusal_rule_digest("rule", src1859.replace("x\n", "x + 1\n")) != d1859,
+           refusal_rule_digest("rule", src1859.replace("1\n", "2\n")) == d1859, refusal_rule_digest("", src1859), refusal_rule_digest("rule", "def (:")),
+          (64, True, True, True, "", ""))
+    p1859 = {"labels": ["autopilot", "needs-human"], "head": "h", "body": "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n", "by_bot": True}
+    i1859 = {"accepted": True, "labels": ["accepted"], "busy": False}
+    b1859 = {"runs": [{"n": 1, "free": False}]}
+    check("#1859: a refused workflow change goes on once the rule is another one, once per digest and head, within its caps and its acceptance",
+          [refusal_stop_step(dict(p1859, **pr), dict(b1859, **b), dict(i1859, **i), t, n, 5, 3)[0] for pr, b, i, t, n in (
+              ({}, {}, {}, "x", "y"), ({}, {}, {}, "x", "x"), ({}, {}, {}, "", "y"), ({}, {}, {}, "x", ""),
+              ({}, {"stop_rule_swept": "y@h"}, {}, "x", "y"), ({"by_bot": False}, {}, {}, "x", "y"),
+              ({}, {"rounds": 3}, {}, "x", "y"), ({}, {"runs": [{"n": i, "free": False} for i in range(1, 6)]}, {}, "x", "y"),
+              ({}, {}, {"accepted": False}, "x", "y"), ({}, {}, {"labels": ["accepted", CLAIMED]}, "x", "y"), ({}, {}, {"busy": True}, "x", "y"))],
+          ["resume", "", "", "", "", "record", "", "", "", "", ""])
     check("C1 (#112): every prompt says foreground, never background", all("never start one in the background" in p for p in (prompt_spec("o/r", 7, "x"), prompt_work("o/r", 7, 5, "b", "x", [], False), prompt_fix("o/r", 9, 1, 3))), True)
     w = prompt_work("o/r", 7, 5, "feat/7-x", "### Problem\n\nx", [c for c in criteria(two) if c[0] == "C2"], True)
     check("C4: the continue prompt lists only what is left", ("C2:" in w, "- C1:" in w, "continues earlier work" in w), (True, False, True))
