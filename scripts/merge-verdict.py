@@ -32,8 +32,9 @@ second verdict, App or environment: this check is the one main requires.
   merge-verdict.py engine VERDICT
                      the verdict of VERDICT (decide's JSON) with the
                      engine's rule: STATE and WHY (engine-verdict's, or a
-                     merge group's carried one) and ENGINE_RUN (`true` in
-                     the run where the second review runs)
+                     merge group's carried one), ENGINE_RUN (`true` in
+                     the run where the second review runs) and SECOND
+                     (#1759: a file, the whole record it decided with)
   merge-verdict.py --test   self-test
 """
 import json
@@ -101,14 +102,18 @@ def decide(rules, checks):
     return {"status": "completed", "conclusion": "success", "title": "Every required check passed", "summary": summary}
 
 
-def with_engine(verdict, state, why, engine_run):
+def with_engine(verdict, state, why, engine_run, second=""):
     """#1421 C6: VERDICT (decide's) with the engine's rule laid over it.
     The gates decide first: a verdict that did not pass stays as it is.
     STATE "" or "skip" (nothing of the engine's to say) leaves it; "success"
     keeps it, saying why; "failure" fails it with WHY; "review" (only the
     second review is missing) waits for the engine's run (ENGINE_RUN false),
     and in that run, where the second review ran and gave no answer, fails
-    (its next run asks again); anything else fails closed. Pure."""
+    (its next run asks again); anything else fails closed. SECOND
+    (#1759 C2): the whole text of the second review's record the engine's
+    rule decided with (scripts/second-review.py publish), carried whole
+    in the summary of a verdict it decides, so the head's record is the
+    one published. Pure."""
     verdict = dict(verdict or {})
     if verdict.get("status") != "completed" or verdict.get("conclusion") != "success":
         return verdict
@@ -116,8 +121,10 @@ def with_engine(verdict, state, why, engine_run):
     gates = str(verdict.get("summary") or "")
     if state in ("", "skip"):
         return verdict
+    second = str(second or "").strip()
+    tail = f"\n\n{second}" if second else ""
     if state == "success":
-        return dict(verdict, summary=f"{gates}\n- engine's rule: {why}".strip())
+        return dict(verdict, summary=f"{gates}\n- engine's rule: {why}".strip() + tail)
     if state == "review" and not engine_run:
         return {"status": "in_progress", "conclusion": None, "title": "Waiting on the second review",
                 "summary": f"{why}\n\n{gates}".strip()}
@@ -126,7 +133,7 @@ def with_engine(verdict, state, why, engine_run):
     elif state != "failure":
         why = f"no verdict could be reached: {why or 'nothing was decided'}"
     return {"status": "completed", "conclusion": "failure", "title": "The engine's rule refuses it",
-            "summary": f"{why}\n\n{gates}".strip()}
+            "summary": f"{why}\n\n{gates}".strip() + tail}
 
 
 def self_test():
@@ -166,6 +173,9 @@ def self_test():
     check("engine: review waits outside the engine's run", with_engine(green, "review", "x", False)["status"], "in_progress")
     check("engine: review with no answer fails in it", with_engine(green, "review", "x", True)["conclusion"], "failure")
     check("engine: unknown fails closed", with_engine(green, "weird", "", False)["conclusion"], "failure")
+    rec = "### Second review at abc1234 · blocks\n\nthe whole reason\n<!-- dx-second-review-record {} -->"
+    check("#1759 engine: the record goes out whole", [rec in with_engine(green, st, "x", True, rec)["summary"] for st in ("success", "failure")], [True, True])
+    check("#1759 engine: no record, the summary as before", with_engine(green, "success", "asked", True, ""), with_engine(green, "success", "asked", True))
     print("merge-verdict.py: all tests passed" if ok else "merge-verdict.py: FAILED")
     return 0 if ok else 1
 
@@ -183,8 +193,13 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "engine":
         with open(argv[1], encoding="utf-8") as f:
             verdict = json.load(f)
+        second = ""
+        path = os.environ.get("SECOND", "")
+        if path and os.path.isfile(path):
+            with open(path, encoding="utf-8") as f:
+                second = f.read()
         print(json.dumps(with_engine(verdict, os.environ.get("STATE", ""), os.environ.get("WHY", ""),
-                                     os.environ.get("ENGINE_RUN", "") == "true")))
+                                     os.environ.get("ENGINE_RUN", "") == "true", second)))
         return 0
     print(__doc__, file=sys.stderr)
     return 2

@@ -211,6 +211,9 @@ name: Autopilot in step with main
 # release, or whose board asks for an acceptance its issue has, is decided
 # again once per release and head (#1546, scripts/autopilot.py sweep
 # engine-stops, the step "Decide again what an older release stopped").
+# So is an agent's stop on a workflow change the engine refused to push,
+# once the latest release carries another digest of the rule that refused
+# it, once per digest and head (#1859, the same step).
 # One in conflict with main whose last stop, the bot's, is the agent's or a
 # run that ended without a result gets one round there after a newer
 # release, at most two over its life, while runs are left: one per
@@ -1146,6 +1149,14 @@ jobs:
       # label off (`stop-clear`). One that conflicts with main goes to the
       # round that merges it. Only a label the bot added comes off. A board that
       # asks for `accepted` on an issue already accepted is corrected.
+      # #1859: an agent's stop whose board holds a workflow change the
+      # engine refused to push (`workflows_refused`) records the digest of
+      # the rule that refused it (`stop_rule`: no-widening.py and the
+      # `workflows_` functions of autopilot.py; one from before it is read
+      # at its `stop_ref`). When LATEST_REF's digest is another one, its
+      # `needs-human` comes off and one round is asked, once per digest and
+      # head (`stop_rule_swept`), with rounds and runs left and its issue
+      # accepted; a digest that cannot be read counts as unchanged.
       # #1860: then one stop in conflict with main of the agent's own or of a
       # run that ended without a result (`stop_kind` agent or silent) under
       # an older release gets a round: once per release

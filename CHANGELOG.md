@@ -2,11 +2,35 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.68.0](https://github.com/DiluxOne/.github/releases/tag/v7.68.0) · 2026-12-29
+
+### Features
+
+- a stop on an engine rule stays for a person after the rule changes ([#1890](https://github.com/DiluxOne/.github/pull/1890))
+
+### Fixes
+
+- the second review contradicts itself on the same pull request ([#1888](https://github.com/DiluxOne/.github/pull/1888))
+
+## [7.67.3](https://github.com/DiluxOne/.github/releases/tag/v7.67.3) · 2026-12-29
+
+### Fixes
+
+- the bug reproduced from #1877 ([#1879](https://github.com/DiluxOne/.github/pull/1879))
+
+### Maintenance
+
+- release v7.67.3 ([#1889](https://github.com/DiluxOne/.github/pull/1889))
+
 ## [7.67.2](https://github.com/DiluxOne/.github/releases/tag/v7.67.2) · 2026-12-29
 
 ### Fixes
 
 - an engine check cut by the API limit stops the pull request for go… ([#1869](https://github.com/DiluxOne/.github/pull/1869))
+
+### Maintenance
+
+- release v7.67.2 ([#1872](https://github.com/DiluxOne/.github/pull/1872))
 
 ## [7.67.1](https://github.com/DiluxOne/.github/releases/tag/v7.67.1) · 2026-12-29
 

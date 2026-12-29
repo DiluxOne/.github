@@ -4016,16 +4016,19 @@ STOP_WAIT_ROLE = "the maintainer"
 STOP_WAIT_WHAT = "a person takes it from here (`needs-human`): read why and decide"
 
 
-def stop_pairs(kind, ref, head, wait=False, refusal=None):
+def stop_pairs(kind, ref, head, wait=False, refusal=None, rule=None):
     """The board's record of a stop (#1546), its answers cleared, with the
-    kind of G7's refusal it was for at HEAD (REFUSAL, #1749). With WAIT
+    kind of G7's refusal it was for at HEAD (REFUSAL, #1749), and RULE, the
+    digest of the rule that refused its workflow change (#1859,
+    refusal_rule_digest; None for any other stop, so an old digest never
+    outlives its stop). With WAIT
     (#1641 C4, the stop itself, record_stop), its `waits` replaced by the
     needs-human wait, so a fix round written before it is never shown on
     a stopped pull request; with no `step` and no `who`, the next update
     still mentions the maintainer once. The sweep's record of a stop it
     looks at again passes none: its waits stay the update's. Pure."""
     pairs = {"stop_kind": kind, "stop_ref": ref or None, "stop_head": head or None, "stop_redecide_ref": None, "stop_confirmed_ref": None,
-             "stop_refusal": refusal or None}
+             "stop_refusal": refusal or None, "stop_rule": rule or None}
     if wait:
         pairs["waits"] = {"role": STOP_WAIT_ROLE, "what": STOP_WAIT_WHAT}
     return pairs
@@ -4073,18 +4076,27 @@ def record_stop(repo, pr, kind, head="", refusal=""):
     commit; an `agent` stop where G7 refused the head is `g7`. A `g7` stop
     records the kind of its own refusal (#1749): REFUSAL, given by the stop
     that knows it, or else the refusal the board holds of that same head
-    (refusal_of), never one of an older head; none when neither. Best
-    effort: the stop stands when it cannot be written."""
+    (refusal_of), never one of an older head; none when neither. An
+    `agent` stop whose board holds a workflow change the engine refused to
+    push (`workflows_refused`, #1859) records it as its cause (`stop_refusal`
+    workflows) with the digest of the rule that refused it, read from these
+    scripts (`stop_rule`, refusal_rule_here), which the sweep compares with
+    the latest release's. Best effort: the stop stands when it cannot be
+    written."""
     try:
         head = head or pr_json(repo, pr, "headRefOid").get("headRefOid") or ""
+        rule = None
         if kind == "agent" or (kind == "g7" and not refusal):
-            at_head = (refusal_of(board_state(repo, pr, "pr")[0], head) or {}).get("kind") or ""
+            board = board_state(repo, pr, "pr")[0]
+            at_head = (refusal_of(board, head) or {}).get("kind") or ""
             if kind == "agent" and at_head in G7_OWN_REFUSALS:
                 kind = "g7"
             refusal = refusal or (at_head if kind == "g7" else "")
+            if kind == "agent" and board.get("workflows_refused"):
+                refusal, rule = "workflows", refusal_rule_here() or None
         with contextlib.redirect_stdout(sys.stderr):
             set_board(repo, pr, "pr", **stop_pairs(kind, _merge_method().engine_ref(), head, wait=True,
-                                                    refusal=refusal if kind == "g7" else None))
+                                                    refusal=refusal if kind in ("g7", "agent") else None, rule=rule))
     except (RuntimeError, ValueError, KeyError, TypeError, AttributeError, OSError) as err:
         print(f"::warning::#{pr}'s board could not record its stop ({kind}): {str(err)[:200]}", file=sys.stderr)
 
@@ -4252,6 +4264,141 @@ def engine_stop_step(pr, board, issue, latest_ref, policy_cap, kind):
     return "resume", why, {**done, **stop_over()}
 
 
+# #1859: the files of the rule that decides whether a workflow change may be
+# pushed: the whole of the first, and the second's top-level functions
+# whose names start with REFUSAL_RULE_PREFIX.
+REFUSAL_RULE_FILES = ("scripts/no-widening.py", "scripts/autopilot.py")
+REFUSAL_RULE_PREFIX = "workflows_"
+# refusal_rule_at's reads within one sweep, by commit.
+_REFUSAL_RULES = {}
+
+
+def refusal_rule_digest(no_widening_text, autopilot_text):
+    """The digest of the rule that refuses a workflow change (#1859): the
+    SHA-256 of NO_WIDENING_TEXT, then `\0name\0text` of each top-level
+    function of AUTOPILOT_TEXT whose name starts with `workflows_`, sorted
+    by name. "" when either text is missing or AUTOPILOT_TEXT does not
+    parse. Pure."""
+    import ast
+    if not isinstance(no_widening_text, str) or not isinstance(autopilot_text, str) or not no_widening_text or not autopilot_text:
+        return ""
+    try:
+        tree = ast.parse(autopilot_text)
+    except (SyntaxError, ValueError):
+        return ""
+    funcs = sorted((node.name, ast.get_source_segment(autopilot_text, node) or "") for node in tree.body
+                   if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith(REFUSAL_RULE_PREFIX))
+    digest = hashlib.sha256(no_widening_text.encode("utf-8"))
+    for name, text in funcs:
+        digest.update(b"\0" + name.encode("utf-8") + b"\0" + text.encode("utf-8"))
+    return digest.hexdigest()
+
+
+def refusal_rule_here():
+    """refusal_rule_digest of these scripts' own files (#1859), the commit
+    engine_ref names, read in text mode as gh's output is; "" when one
+    cannot be read."""
+    try:
+        texts = []
+        for path in REFUSAL_RULE_FILES:
+            with open(os.path.join(HERE, os.path.basename(path)), encoding="utf-8") as f:
+                texts.append(f.read())
+    except (OSError, UnicodeDecodeError):
+        return ""
+    return refusal_rule_digest(*texts)
+
+
+def refusal_rule_at(ref):
+    """refusal_rule_digest of DiluxOne/.github at commit REF (#1859), read
+    with the raw contents API; "" when REF is no commit's full SHA or a file
+    cannot be read (counted as unchanged). Each commit is read at most once
+    in a run. Never raises."""
+    ref = str(ref or "")
+    if not re.fullmatch(r"[0-9a-f]{40}", ref):
+        return ""
+    if ref not in _REFUSAL_RULES:
+        try:
+            texts = [gh("api", "-H", "Accept: application/vnd.github.raw", f"repos/{org.CENTRAL}/contents/{path}?ref={ref}")
+                     for path in REFUSAL_RULE_FILES]
+            _REFUSAL_RULES[ref] = refusal_rule_digest(*texts)
+        except (RuntimeError, OSError, ValueError, TypeError) as err:
+            print(f"::warning::The rule that refuses a workflow change could not be read at {ref[:12]} ({str(err)[:200]}): "
+                  "counted as unchanged; the next sweep reads it again.")
+            _REFUSAL_RULES[ref] = ""
+    return _REFUSAL_RULES[ref]
+
+
+def refusal_stopped(pr, board, intact):
+    """Whether pull request PR (labels, head) is an `agent` stop whose
+    board holds a workflow change the engine refused to push (#1859), with
+    no pass of its own elsewhere. Pure."""
+    head = pr.get("head") or ""
+    board = board if isinstance(board, dict) else {}
+    return bool(intact and head and "needs-human" in (pr.get("labels") or []) and board.get("stop_kind") == "agent"
+                and board.get("workflows_refused") and not any(board.get(k) for k in STOP_ELSEWHERE)
+                and not any(board.get(k) == head for k in STOP_ELSEWHERE_AT))
+
+
+def refusal_stop_step(pr, board, issue, then, now, policy_cap, rounds_cap):
+    """What the hourly sweep does about a refusal_stopped pull request
+    (#1859): (what, why, the board's changes). THEN, the digest of the rule
+    it stopped under; NOW, the latest release's (refusal_rule_digest).
+    - "" with no changes when either is "" (counted as unchanged, read
+      again next sweep), when they are equal (C2, C3), when it was already
+      taken up at this digest and head (`stop_rule_swept`, C3), when its
+      issue is not accepted, is claimed or has a run in progress (C6), or
+      when its rounds or runs are spent (C5): it waits for a person;
+    - `record` when a person added `needs-human` (`by_bot` false): theirs;
+    - `resume` (C1): the stop over, `needs-human` off and one round asked.
+    PR: labels, head, body, by_bot, green; ISSUE: accepted, labels, busy.
+    Pure."""
+    head = pr.get("head") or ""
+    board = board if isinstance(board, dict) else {}
+    if not then or not now:
+        return "", "the rule that refused its workflow change could not be read: counted as unchanged", {}
+    if then == now:
+        return "", "the rule that refused its workflow change is the same at the latest release: it waits for a person", {}
+    mark = f"{now}@{head}"
+    if board.get("stop_rule_swept") == mark:
+        return "", "it was taken up already under this rule and head", {}
+    if not pr.get("by_bot"):
+        return "record", "a person added needs-human: it is theirs", {"stop_kind": "other", "stop_rule_swept": mark}
+    issue = issue if isinstance(issue, dict) else {}
+    if not issue.get("accepted") or CLAIMED in (issue.get("labels") or []) or issue.get("busy"):
+        return "", "its issue is not accepted, is claimed or has a run in progress: left for the next sweep", {}
+    if not rounds_left(board, rounds_cap):
+        return "", f"its rounds are spent (the cap is {rounds_cap}): it waits for a person", {}
+    labels = [l for l in pr.get("labels") or [] if l != "needs-human"]
+    ok, why = may_continue(labels, pr.get("body") or "", run_numbers(board)[1], runs_cap(policy_cap, board), bool(pr.get("green")))
+    if not ok:
+        return "", f"{why}: it waits for a person", {}
+    return ("resume", f"the rule that refused its workflow change is another one at the latest release: one round ({why})",
+            {**stop_over(), "stop_rule": None, "stop_rule_swept": mark})
+
+
+def refusal_stop(repo, n, pr, st, issue, accepted, labels, latest_ref, pol):
+    """refusal_stop_step for pull request N (#1859), applied: `resume` by
+    stop_resume, `record` on the board. Raises when GitHub cannot be read or
+    written."""
+    then = st.get("stop_rule") or refusal_rule_at(st.get("stop_ref"))
+    now = refusal_rule_at(latest_ref) if then else ""
+    policy_cap, rounds_cap = int(pol.get("autopilot-runs", 5)), int(pol.get("autopilot-rounds", 3))
+    lean = {"accepted": accepted, "labels": labels, "busy": False}
+    head = pr.get("head") or ""
+    if then and now and then != now and st.get("stop_rule_swept") != f"{now}@{head}":
+        # What costs a read only once the rule is another one.
+        pr["by_bot"] = stopped_by_bot(repo, n)
+        if pr["by_bot"] and accepted and issue:
+            lean["busy"] = bool(runs_busy(repo, issue))
+            pr["green"] = run_numbers(st)[1] >= runs_cap(policy_cap, st) and head_green(repo, n)
+    what, why, changes = refusal_stop_step(pr, st, lean if issue else {}, then, now, policy_cap, rounds_cap)
+    print(f"#{n}: {what or 'nothing'}: {why}")
+    if what == "resume":
+        stop_resume(repo, n, issue, st, changes)
+    elif changes:
+        set_board(repo, n, "pr", **changes)
+
+
 def asks_accepted(waits):
     """Whether a board's `waits` asks somebody for `accepted` (#1546 C3): an
     acceptance (waiting.py) or a round refused for it (no-round). Pure."""
@@ -4349,8 +4496,11 @@ def _engine_stop(repo, node, latest_ref, pol, var):
     st, intact = board_state(repo, n, "pr")
     pr = {"labels": _labels(node), "head": head}
     asks = intact and asks_accepted(st.get("waits"))
+    # #1859: an agent's stop on a refused workflow change, decided on the
+    # rule that refused it.
+    refused = refusal_stopped(pr, st, intact)
     left = engine_stop_left(pr, st, intact, latest_ref)
-    if left and not asks:
+    if left and not asks and not refused:
         if intact and "needs-human" in pr["labels"] and st.get("stop_kind") == "g6" and st.get("stop_redecide_ref") == latest_ref:
             rereview_run(repo, node, st, latest_ref)
         print(f"#{n}: nothing: {left}")
@@ -4363,6 +4513,10 @@ def _engine_stop(repo, node, latest_ref, pol, var):
         labels = _labels(got)
     if asks and accepted:
         accepted_waits_stale(repo, n, issue)
+    if refused:
+        pr["body"] = info.get("body")
+        refusal_stop(repo, n, pr, st, issue, accepted, labels, latest_ref, pol)
+        return
     if left:
         print(f"#{n}: nothing: {left}")
         return
@@ -8763,11 +8917,14 @@ SECOND_MARK = "<!-- dx-second-review -->"
 SECOND_RECORD = re.compile(r"<!-- dx-second-review-record (\{.*?\}) -->")
 
 
-def second_record(answer, head):
+def second_record(answer, head, prd=None):
     """The second review's record (#1391), from its structured ANSWER, for
     HEAD: {sha, blocking, proves, tests, summary}. None when the model gave
     no answer (#1624): the answer missing, not an object, or its `blocking`
-    not a boolean; nothing is recorded for it, and the job fails. Pure."""
+    not a boolean; nothing is recorded for it, and the job fails. PRD
+    (#1759): the PRD hash of the issue it read (receipts.prd_hash), kept
+    in the record as `prd` when given, so a later head can tell the issue
+    did not change. Pure."""
     if not isinstance(answer, dict) or not isinstance(answer.get("blocking"), bool):
         return None
     proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
@@ -8785,8 +8942,11 @@ def second_record(answer, head):
             "proves": {k: proves.get(k) is True for k in ("access", "no-way-back")},
             "tests": {k: [str(p)[:200] for p in (tests.get(k) or []) if isinstance(p, str)][:5] for k in ("access", "no-way-back")},
             "widens": [one_line(w, 300) for w in widens if isinstance(w, str) and w.strip()][:20],
-            "asked": dict(list(asked.items())[:40]),
-            "summary": one_line(str(answer.get("summary") or ""), 1500)}
+            # #1877: every answer, however many asks: one cut off reads as
+            # not asked, and holds a change the issue asked for.
+            "asked": asked,
+            "summary": one_line(str(answer.get("summary") or ""), 1500),
+            **({"prd": str(prd)[:64]} if prd else {})}
 
 
 def second_unanswered(record):
@@ -8827,14 +8987,29 @@ def second_comment(record, run_url=""):
     # #1421: what the change widens and whether the issue asks for it.
     asked = record.get("asked") or {}
     widens = record.get("widens") or []
-    lines = "".join(f"- {one_line(a, 300)}: {'asked by the issue' if v == 'yes' else 'not asked' if v == 'no' else 'unsure'}\n"
-                    for a, v in asked.items())
-    lines += "".join(f"- It widens, as it reads it: {one_line(w, 300)}\n" for w in widens)
-    lines = f"\n{lines}" if lines else ""
-    text = (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
-            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n{lines}\n"
-            f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
+    def said_of(v):
+        return 'asked by the issue' if v == 'yes' else 'not asked' if v == 'no' else 'unsure'
+
+    def build(shown, note=""):
+        lines = "".join(f"- {one_line(a, 300)}: {said_of(v)}\n" for a, v in shown) + note
+        lines += "".join(f"- It widens, as it reads it: {one_line(w, 300)}\n" for w in widens)
+        lines = f"\n{lines}" if lines else ""
+        return (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
+                f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n{lines}\n"
+                f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
+    text = build(list(asked.items()))
+    if len(text) > SECOND_COMMENT_MAX:
+        # #1877: many asks; the visible list keeps what is not `yes` and
+        # counts the rest; the record stays whole (too big, its post fails
+        # and G7 reads the second review missing: closed).
+        yes = sum(1 for v in asked.values() if v == "yes")
+        text = build([(a, v) for a, v in asked.items() if v != "yes"],
+                     f"- {yes} more line(s), each asked by the issue (the whole list is in the record).\n" if yes else "")
     return text
+
+
+# #1877: GitHub refuses a comment body above 65 536 characters.
+SECOND_COMMENT_MAX = 65536
 
 
 SECOND_MISSING = "second review missing: "
@@ -8963,7 +9138,7 @@ def ask_key(text):
     return " ".join(ASK_QUOTES.sub("'", str(text or "").strip()[:300]).split()).casefold()
 
 
-def engine_refusal(asks, record, head=""):
+def engine_refusal(asks, record, head="", kept=None):
     """What the second review's RECORD at HEAD leaves unanswered of the
     engine's ASKS (#1421, autonomy.engine_asks), "" when nothing: no
     record of this head is "second review missing: …" (it runs at the
@@ -8972,7 +9147,10 @@ def engine_refusal(asks, record, head=""):
     widening the record does not answer `yes` (the sealed issue asks for
     it), and a widening of its own reading (`widens`) it does not answer
     `yes`, is "widening not asked: …", each by name (C4). Only the
-    record's structured keys are read (C11). Pure."""
+    record's structured keys are read (C11). KEPT (#1759 C4,
+    scripts/second-review.py kept: [{ask, head}]): asks an earlier record
+    answered `yes` while their code and the sealed issue did not change,
+    taken as `yes`; a record that blocks still refuses first (C5). Pure."""
     asks = [str(a) for a in asks or []]
     if not asks:
         return ""
@@ -9004,6 +9182,9 @@ def engine_refusal(asks, record, head=""):
     answers = {}
     for k, v in asked.items():
         answers.setdefault(ask_key(k), set()).add(v)
+    for item in kept or []:
+        if isinstance(item, dict) and isinstance(item.get("ask"), str) and ask_key(item["ask"]) in answers:
+            answers[ask_key(item["ask"])] = {"yes"}
     unasked = [a for a in named if answers.get(ask_key(a)) != {"yes"}]
     if unasked:
         return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
@@ -9102,7 +9283,7 @@ def required_unmet(required, checks, head, own=ENGINE_MERGE_CHECK):
     return out
 
 
-def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record):
+def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record, kept=None):
     """#1421 C6: the verdict from `main` on pull request PR (REST) at HEAD,
     the run's head SHA, with main's POLICY: ("skip", why) when the pull
     request is not open on DEFAULT at that head (nothing to say);
@@ -9116,7 +9297,10 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
     (engine_refusal, C2-C4); ("review", why) when only the second review
     of main's job is missing; ("success", why) when it holds. FILES and
     WIDENING (None or "unknown": a widening, C12) are read from git by
-    main's scripts. Only structured keys are read, never text (C11). Pure."""
+    main's scripts. Only structured keys are read, never text (C11). KEPT
+    (#1759 C4): the asks an earlier second review answered `yes` whose
+    code and sealed issue did not change (engine_refusal), each named in
+    the why with the head that answered it. Pure."""
     pr = pr if isinstance(pr, dict) else {}
     if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != default or not head \
             or (pr.get("head") or {}).get("sha") != head:
@@ -9143,10 +9327,17 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
         return "failure", "a required check did not pass at the head: " + "; ".join(unmet)[:400]
     if not isinstance(record, dict) or not record.get("sha"):
         return "review", f"the second review of main's job reads {head[:7]} for {shown}"
-    refused = engine_refusal(asks, record, head)
+    kept = [k for k in kept or [] if isinstance(k, dict) and isinstance(k.get("ask"), str) and isinstance(k.get("head"), str)]
+    refused = engine_refusal(asks, record, head, kept)
     if refused:
         return "failure", refused
-    return "success", f"merges by main's rule: a second review that does not block and finds the issue asks for {shown}"
+    why = f"merges by main's rule: a second review that does not block and finds the issue asks for {shown}"
+    used = [k for k in kept if ask_key(k["ask"]) in {ask_key(a) for a in (record.get("asked") or {})}
+            and (record.get("asked") or {}).get(k["ask"], "") != "yes"]
+    if used:
+        why += ("; kept from an earlier head, whose code and sealed issue did not change since: "
+                + "; ".join(f"{one_line(k['ask'], 150)} (asked by the issue at {k['head'][:7]})" for k in used[:8]))
+    return "success", why
 
 
 def engine_own_pull(pull):
@@ -13857,6 +14048,22 @@ A class on html.
           ["confirm", "resume", "redecide", "redecide", "resume", "", "record"])
     check("#1546: once per release and head", [bool(engine_stop_left(s1546, b, True, "r")) for b in ({}, {"stop_swept_ref": "r", "stop_swept_head": "h"}, {"stop_swept_ref": "r", "stop_swept_head": "g"}, {"stop_ref": "r"})],
           [False, True, False, True])
+    src1859 = "def workflows_a(x):\n    return x\n\n\ndef other():\n    return 1\n"
+    d1859 = refusal_rule_digest("rule", src1859)
+    check("#1859: the rule's digest is no-widening.py and the workflows_ functions, nothing else",
+          (len(d1859), refusal_rule_digest("rule 2", src1859) != d1859, refusal_rule_digest("rule", src1859.replace("x\n", "x + 1\n")) != d1859,
+           refusal_rule_digest("rule", src1859.replace("1\n", "2\n")) == d1859, refusal_rule_digest("", src1859), refusal_rule_digest("rule", "def (:")),
+          (64, True, True, True, "", ""))
+    p1859 = {"labels": ["autopilot", "needs-human"], "head": "h", "body": "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n", "by_bot": True}
+    i1859 = {"accepted": True, "labels": ["accepted"], "busy": False}
+    b1859 = {"runs": [{"n": 1, "free": False}]}
+    check("#1859: a refused workflow change goes on once the rule is another one, once per digest and head, within its caps and its acceptance",
+          [refusal_stop_step(dict(p1859, **pr), dict(b1859, **b), dict(i1859, **i), t, n, 5, 3)[0] for pr, b, i, t, n in (
+              ({}, {}, {}, "x", "y"), ({}, {}, {}, "x", "x"), ({}, {}, {}, "", "y"), ({}, {}, {}, "x", ""),
+              ({}, {"stop_rule_swept": "y@h"}, {}, "x", "y"), ({"by_bot": False}, {}, {}, "x", "y"),
+              ({}, {"rounds": 3}, {}, "x", "y"), ({}, {"runs": [{"n": i, "free": False} for i in range(1, 6)]}, {}, "x", "y"),
+              ({}, {}, {"accepted": False}, "x", "y"), ({}, {}, {"labels": ["accepted", CLAIMED]}, "x", "y"), ({}, {}, {"busy": True}, "x", "y"))],
+          ["resume", "", "", "", "", "record", "", "", "", "", ""])
     check("C1 (#112): every prompt says foreground, never background", all("never start one in the background" in p for p in (prompt_spec("o/r", 7, "x"), prompt_work("o/r", 7, 5, "b", "x", [], False), prompt_fix("o/r", 9, 1, 3))), True)
     w = prompt_work("o/r", 7, 5, "feat/7-x", "### Problem\n\nx", [c for c in criteria(two) if c[0] == "C2"], True)
     check("C4: the continue prompt lists only what is left", ("C2:" in w, "- C1:" in w, "continues earlier work" in w), (True, False, True))
@@ -15369,7 +15576,36 @@ Clamp the value in Sum::add.
            (second_record({"blocking": True, "summary": "a hole"}, "h") or {}).get("blocking"),
            (second_record({"blocking": False}, "h") or {}).get("blocking")],
           [None, None, None, True, False])
-    no_answer = {"sha": "h", "blocking": True, "proves": {"access": False}, "tests": {"access": []}, "summary": ""}
+    many = [f"Controls: scripts/file-{i}.py" for i in range(60)]
+    many_rec = second_record({"blocking": False, "asked": [{"ask": a, "answer": "yes"} for a in many]}, "h")
+    one_no = second_record({"blocking": False, "asked": [{"ask": a, "answer": "no" if a == many[-1] else "yes"} for a in many]}, "h")
+    long_ask = [f"Controls: scripts/{i}-{'x' * 270}.py" for i in range(150)]
+    big_rec = second_record({"blocking": False, "asked": [{"ask": a, "answer": "unsure" if i == 7 else "yes"} for i, a in enumerate(long_ask)]}, "h")
+    big = second_comment(big_rec)
+    big_back = json.loads(SECOND_RECORD.search(big).group(1))
+    check("#1877 second_record keeps every answer; a `no` among many is refused by name; a big comment stays under GitHub's limit, record whole",
+          [len(many_rec["asked"]), engine_refusal(many, many_rec, "h"), engine_refusal(many, one_no, "h").startswith(WIDENING_NOT_ASKED),
+           many[-1] in engine_refusal(many, one_no, "h"), many[0] in engine_refusal(many, one_no, "h"),
+           len(big) <= SECOND_COMMENT_MAX, big_back == big_rec, f"{long_ask[7][:300]}: unsure" in big.replace("`", "'"),
+           "149 more line(s)" in big, len(second_comment(many_rec)) < SECOND_COMMENT_MAX and "file-59.py: asked by the issue" in second_comment(many_rec)],
+          [60, "", True, True, False, True, True, True, True, True])
+    # #1877 review: every workflow's --json-schema that has `asked` (the
+    # second review's, in claude-review.yml and merge-verdict.yml) leaves it
+    # uncapped: a copy in any workflow that still caps it brings the bug back.
+    wf_dir = os.path.join(HERE, "..", ".github", "workflows")
+    asked_caps = {}
+    for wf in sorted(os.listdir(wf_dir)):
+        if wf.endswith((".yml", ".yaml")):
+            with open(os.path.join(wf_dir, wf), encoding="utf-8") as fh:
+                for m in re.finditer(r"--json-schema '(\{.*?\})'", fh.read()):
+                    props = json.loads(m.group(1)).get("properties", {})
+                    if "asked" in props:
+                        asked_caps.setdefault(wf, []).append(props["asked"].get("maxItems"))
+    check("#1877 review: every workflow schema with `asked` leaves it uncapped, merge-verdict.yml's too",
+          [asked_caps.get("claude-review.yml"), asked_caps.get("merge-verdict.yml"),
+           [wf for wf, caps in asked_caps.items() if any(c is not None for c in caps)]],
+          [[None, None], [None], []])
+    no_answer ={"sha": "h", "blocking": True, "proves": {"access": False}, "tests": {"access": []}, "summary": ""}
     check("#1624 C2 second_unanswered: today's no-answer record, or not a dict; never one that answered",
           [second_unanswered(no_answer), second_unanswered(None), second_unanswered(dict(no_answer, summary="a hole")),
            second_unanswered(dict(no_answer, blocking=False)), second_unanswered(dict(no_answer, tests={"access": ["t/a.py"]})),
@@ -15458,7 +15694,10 @@ def engine_cli(mode, repo, pol):
     engine-verdict: engine_verdict on PR at HEAD_SHA, FILES and WIDENING
       (files of lines; WIDENING missing: unknown), SEALED (`match` when
       receipts.py verify-prd said so), ANSWER (the second review's
-      structured answer of this job, a file; missing: none) -> state, why.
+      structured answer of this job, a file; missing: none), RECORD (#1759
+      C1: the head's record in force, or this job's own, a JSON file; it
+      wins over ANSWER), KEPT (#1759 C4: second-review.py kept's JSON
+      list) -> state, why.
     engine-carry: a merge group's (HEAD_BRANCH) verdict carried from its
       pull request's head, by dilux-gate (APP_ID, or org.yml's
       identities.gate.id; carried_verdict)."""
@@ -15512,9 +15751,25 @@ def engine_cli(mode, repo, pol):
         except ValueError:
             answer = None
         record = second_record(answer, head)
+    if os.environ.get("RECORD") and os.path.exists(os.environ["RECORD"]):
+        # #1759 C1: the head's record in force (scripts/second-review.py
+        # in-force), or this job's own, already built: the one published.
+        try:
+            got = json.loads(open(os.environ["RECORD"], encoding="utf-8").read() or "null")
+        except ValueError:
+            got = None
+        record = got if isinstance(got, dict) and got.get("sha") == head else record
+    kept = []
+    if os.environ.get("KEPT") and os.path.exists(os.environ["KEPT"]):
+        # #1759 C4: second-review.py kept's answer, read from main's git.
+        try:
+            kept = json.loads(open(os.environ["KEPT"], encoding="utf-8").read() or "[]")
+        except ValueError:
+            kept = []
+        kept = kept if isinstance(kept, list) else []
     widening = read_lines("WIDENING") if os.environ.get("WIDENING") and os.path.exists(os.environ["WIDENING"]) else None
     state, why = engine_verdict(pol, pull, head, default, read_lines("FILES"), widening, issue,
-                                os.environ.get("SEALED", "") == "match", required, checks, record)
+                                os.environ.get("SEALED", "") == "match", required, checks, record, kept=kept)
     out("state", state); out("why", why)
     return 0
 # #1440: the most open pull requests one list reads (gh follows every page
@@ -23240,7 +23495,8 @@ def main(argv):
             answer = json.loads(open(os.environ.get("ANSWER", ""), encoding="utf-8").read() or "null")
         except (OSError, ValueError):
             answer = None
-        record = second_record(answer, os.environ.get("HEAD", ""))
+        # #1759: PRD, the hash of the issue's PRD it read, in the record.
+        record = second_record(answer, os.environ.get("HEAD", ""), os.environ.get("PRD", "") or None)
         if record is None:
             # #1624: no answer is no review; nothing is recorded, the job fails.
             print("The second review's model gave no answer: nothing is recorded.", file=sys.stderr)
