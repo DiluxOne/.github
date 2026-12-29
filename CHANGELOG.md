@@ -2,11 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.66.5](https://github.com/DiluxOne/.github/releases/tag/v7.66.5) · 2026-12-29
+
+### Fixes
+
+- a pull request stopped by an engine defect waits for a person afte… ([#1857](https://github.com/DiluxOne/.github/pull/1857))
+
 ## [7.66.4](https://github.com/DiluxOne/.github/releases/tag/v7.66.4) · 2026-12-28
 
 ### Fixes
 
 - a dependabot-red round that merges Dependabot's branch cannot push ([#1853](https://github.com/DiluxOne/.github/pull/1853))
+
+### Maintenance
+
+- release v7.66.4 ([#1858](https://github.com/DiluxOne/.github/pull/1858))
 
 ## [7.66.3](https://github.com/DiluxOne/.github/releases/tag/v7.66.3) · 2026-12-28
 
