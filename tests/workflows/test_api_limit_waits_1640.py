@@ -166,3 +166,49 @@ def test_c2_the_hourly_sweep_runs_the_pass(ap):
     assert "sweep limit-stops" in wf
     assert wf.index("name: Run again a job the rate limit stopped") < wf.index("sweep limit-stops")
 
+
+
+def test_c3_a_product_check_s_failure_keeps_the_label(ap):
+    runs = green_again() + [run(10, name=PRODUCT, log="FAILED tests/test_a.py::test_b\n1 failed")]
+    what, why = decide(ap, runs=runs, required=(JOB, PRODUCT))
+    assert what == "keep", why
+    # Even once the product's check passed: it failed without the limit.
+    runs = green_again() + [run(10, name=PRODUCT, log="Expected 1, got 2"), run(11, "success", name=PRODUCT)]
+    assert decide(ap, runs=runs, required=(JOB, PRODUCT))[0] == "keep"
+    # And a stop whose red checks name a product's check.
+    assert decide(ap, issue=issue_of((JOB, PRODUCT)))[0] == "keep"
+
+
+def test_c3_a_person_s_needs_human_stays(ap):
+    what, why = decide(ap, pr=stopped(by_bot=False))
+    assert what == "keep" and "person" in why, why
+
+
+def test_c3_the_engine_s_own_stops_and_an_edited_board_stay(ap):
+    for kind in ("g6", "g7", "cap"):
+        assert decide(ap, pr=stopped(kind=kind))[0] == "keep"
+    assert decide(ap, intact=False)[0] == "keep"
+    # A log that could not be read cannot tell: kept.
+    runs = [dict(run(1), log=None), run(4, "success")]
+    assert decide(ap, runs=runs)[0] == "keep"
+
+
+@pytest.mark.parametrize("by_bot, runs", [
+    (False, green_again()),
+    (True, green_again() + [run(10, name=PRODUCT, log="Expected 1, got 2"), run(11, "success", name=PRODUCT)]),
+])
+def test_c3_the_sweep_leaves_the_label_on(ap, monkeypatch, by_bot, runs):
+    node = {"number": 5, "headRefOid": HEAD, "baseRefName": "main", "isCrossRepository": False, "author": {"login": "dilux-bot"},
+            "labels": {"nodes": [{"name": "autopilot"}, {"name": "needs-human"}]}}
+    boards = {(5, "pr"): ({"stop_kind": "agent", "stop_head": HEAD}, True), (7, "issue"): (issue_of()["board"], True)}
+    resumed = []
+    monkeypatch.setattr(ap, "open_pr_nodes", lambda o, n: [node])
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": boards[(n, item)])
+    monkeypatch.setattr(ap, "pr_json", lambda repo, n, fields: {"body": BODY, "comments": [], "closingIssuesReferences": [{"number": 7}]})
+    monkeypatch.setattr(ap, "read_head_checks", lambda repo, sha, base, read=None, notes=None: ([JOB], runs, []))
+    monkeypatch.setattr(ap, "stopped_by_bot", lambda repo, n: by_bot)
+    monkeypatch.setattr(ap, "accepted_now", lambda repo, n, pol, var: (True, "", {"labels": [{"name": "accepted"}]}))
+    monkeypatch.setattr(ap, "runs_busy", lambda repo, n, *a, **k: "")
+    monkeypatch.setattr(ap, "stop_resume", lambda *a: resumed.append(a))
+    assert ap.sweep_limit_stops("o/r", {}, "") == []
+    assert resumed == []
