@@ -82,3 +82,31 @@ def test_c2_a_chore_s_check_less_test_is_proved_by_test_first_green_and_merges()
 def test_c2_any_type_of_the_autopilot_s_pull_request_is_proved_the_same_way():
     for kind in ("ci", "refactor", "docs", "test", "perf", "build", "style"):
         assert decide({TEST_FIRST: "success", SCRIPTS: "success"}, pr_type=kind)[0] is True, kind
+
+
+def test_c3_a_red_test_first_refuses_naming_the_test_and_goes_back_as_a_fix_round():
+    for state, said in (("failure", "concluded failure"), (None, "did not run")):
+        checks = {SCRIPTS: "success", **({TEST_FIRST: state} if state else {})}
+        ok, why = decide(checks)
+        assert ok is False
+        assert why == f"C1: `{TEST}` did not pass in `{TEST_FIRST}` ({said} at {SHA}) (G6)", why
+        assert ap.fixable_refusal(why) == "test-red"
+        assert "test-red" in ap.G7_OWN_REFUSALS
+        assert ap.g7_refused({"refusal_fix_head": "h", "refusal_fix_kind": "test-red", "refusal_fix_why": why}, "h") is True
+        note = ap.refusal_note({"kind": "test-red", "why": why})
+        assert TEST in note and "at the head" in note and "log" in note
+
+
+def test_c3_a_pending_test_first_still_waits_and_asks_nobody():
+    mm = load("merge-method")
+    ok, why = decide({SCRIPTS: "success", TEST_FIRST: "pending"})
+    assert ok is False
+    assert mm.pending_names(why) == [TEST_FIRST], why
+    assert ap.fixable_refusal(why) == ""
+
+
+def test_c3_another_check_s_red_keeps_today_s_reason():
+    decl = {**DECL, "tests": [{"paths": ["tests/unit/test_*.py"], "way": "python", "check": SCRIPTS}]}
+    ok, why = decide({SCRIPTS: "failure", TEST_FIRST: "success"}, decl=decl)
+    assert ok is False and why == f"C1: `{SCRIPTS}` concluded failure at {SHA} (G6)"
+    assert ap.fixable_refusal(why) == ""

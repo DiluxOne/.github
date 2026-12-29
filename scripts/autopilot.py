@@ -1067,7 +1067,12 @@ def check_names(decl, path, pr_type, required):
 def check_problem(decl, path, pr_type, required, checks, at):
     """Why no required check proves the test at PATH at the head (#842,
     #1545), "" when every check it resolves to (check_names) concluded
-    `success` in CHECKS. The reason names the first that did not. Pure."""
+    `success` in CHECKS. The reason names the first that did not; when it
+    is "Test first" and it did not pass (failed, or did not run), the test
+    too (#1847: a round fixes it, fixable_refusal `test-red`); pending, it
+    still says only the check, which the merge waits for (merge-method.py
+    pending_names). The "names no `check:`" reason is a guard: since #1847
+    every entry has its check. Pure."""
     names = check_names(decl, path, pr_type, required)
     if names is None:
         entry = entry_of(decl, path)
@@ -1081,11 +1086,13 @@ def check_problem(decl, path, pr_type, required, checks, at):
     for name in names:
         if checks.get(name) == "success":
             continue
-        if name not in checks:
-            return f"`{name}` did not run{at}"
-        if checks.get(name) in (None, "pending"):
+        if name in checks and checks.get(name) in (None, "pending"):
             return f"`{name}` is pending{at}"
-        return f"`{name}` concluded {checks[name]}{at}"
+        said = f"concluded {checks[name]}" if name in checks else "did not run"
+        if name == TEST_FIRST_CHECK:
+            # #1847: the test it is the proof of, named, for the round.
+            return f"`{path}` did not pass in `{name}` ({said}{at})"
+        return f"`{name}` {said}{at}"
     return ""
 
 
@@ -4031,13 +4038,14 @@ def stop_over():
 
 
 # What G7 refuses by its own rules, which `Merge verdict` does not read.
-G7_OWN_REFUSALS = ("untested", "evidence")
+G7_OWN_REFUSALS = ("untested", "evidence", "test-red")
 
 
 def g7_refused(board, head):
     """Whether G7 refused the pull request at HEAD for what its own rules
-    ask (a test no required check runs, evidence): an agent's stop there is
-    G7's. A finding of the review is not. Pure."""
+    ask (a test no required check runs, evidence, #1847 a test red in "Test
+    first"): an agent's stop there is G7's. A finding of the review is not.
+    Pure."""
     return (refusal_of(board, head) or {}).get("kind") in G7_OWN_REFUSALS
 
 
@@ -11050,6 +11058,9 @@ def describe_fix_apply(repo, pr, head, body, board, issue, issue_labels, cap=Non
 EVIDENCE_MISSING = "evidence missing: "
 REFUSAL_CRITERIA = re.compile(r"^the review does not find .+ met \(G6\)$")
 REFUSAL_UNTESTED = re.compile(r"(?:no required check runs `[^`]+`|`[^`]+` is not a required check)")
+# #1847: a criterion's test that "Test first", its proof, did not pass
+# (check_problem): a round fixes the code or the test.
+REFUSAL_TEST_RED = re.compile(r"`[^`]+` did not pass in `" + re.escape(TEST_FIRST_CHECK) + r"` \(")
 
 
 def fixable_refusal(why):
@@ -11057,6 +11068,8 @@ def fixable_refusal(why):
     decide's reason: `criteria` (the review does not find a criterion
     met), `description` (the description does not match the code),
     `untested` (a criterion's test no required check runs, criteria_unmet),
+    `test-red` (#1847: a criterion's test did not pass in "Test first", its
+    proof, check_problem),
     `evidence` (#1391: a product's reason lacks its evidence, decide),
     `widening` (#1421: the engine's change widens what its issue does not
     ask for, each named), or "" for anything else, which stays a person's. Pure."""
@@ -11074,6 +11087,8 @@ def fixable_refusal(why):
         return "criteria"
     if why.endswith("(G6)") and REFUSAL_UNTESTED.search(why):
         return "untested"
+    if why.endswith("(G6)") and REFUSAL_TEST_RED.search(why):
+        return "test-red"
     return ""
 
 
@@ -12033,6 +12048,12 @@ def refusal_note(refusal):
                 "for it, so a test the Spec does not name must plainly prove the reason in its own code. When `" + TEST_FIRST_CHECK + "` did not pass, a criterion's test also passes without the change (or "
                 "did not run): make each one fail at the base and pass at the head, on what the criterion asks. When no test can show it, "
                 "stop and say which behaviour would.")
+    if kind == "test-red":
+        return (f"G7, the merge decision, refused to merge it: {why}. Each test named there did not pass at the head in "
+                f"`{TEST_FIRST_CHECK}`, the check that is its proof, since its `test-first:` entry names no `check:` (#1847). "
+                "Its log and job summary at that head say why (its outcome, and the last error lines when it could not run). "
+                "Fix the code or the test so it passes at the head, as the PRD and the Spec say it; run it with the check "
+                "command before you push.")
     if kind == "criteria":
         return (f"G7, the merge decision, refused to merge it: {why}. The review's record at its head judged each acceptance criterion, and "
                 f"its summary in `{IO_DIR}/review.md` says what it did not find. Make each of those criteria met by the code and its test, "
