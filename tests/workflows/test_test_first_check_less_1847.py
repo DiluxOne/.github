@@ -187,3 +187,29 @@ def test_c1_the_autopilot_s_own_run_of_the_check_plans_as_the_autopilot_s(tmp_pa
     verdict, text = ap.run_test_first(base, head, "chore: b", "8", 600, central=str(central),
                                       env={**os.environ, "RUNNER_ENVIRONMENT": "github-hosted"})
     assert (verdict, text) == ("pass", "AUTOPILOT=1")
+
+
+@pytest.mark.parametrize("autopilot", [True, False])
+def test_c6_a_fix_s_test_still_fails_at_the_base_and_passes_at_the_head(fresh, autopilot):
+    base = fresh.commit({".github/review-policy.yml": POLICY, "src/__init__.py": "", "src/calc.py": BUGGY}, "chore: base")
+    head = fresh.commit({"src/calc.py": FIXED, "tests/unit/test_calc.py": TEST}, "fix: add adds")
+    ok, message, plan, results = check(fresh, "fix: add adds", base, head, autopilot=autopilot)
+    assert plan["result"] == "run" and plan["type"] == "fix"
+    assert "run at the base and at the head" in plan["message"]
+    assert results == [{"test": "tests/unit/test_calc.py", "base": "reproduced", "head": "passed"}]
+    assert ok and message == "Test first: `tests/unit/test_calc.py` fails at the base and passes at the head."
+
+
+@pytest.mark.parametrize("autopilot", [True, False])
+def test_c6_a_fix_s_test_that_passes_at_the_base_still_fails_the_check(fresh, autopilot):
+    base = fresh.commit({".github/review-policy.yml": POLICY, "src/__init__.py": "", "src/calc.py": FIXED}, "chore: base")
+    head = fresh.commit({"tests/unit/test_calc.py": TEST, "src/other.py": "x = 1\n"}, "fix: add adds")
+    ok, message, plan, results = check(fresh, "fix: add adds", base, head, autopilot=autopilot)
+    assert plan["type"] == "fix"
+    assert results == [{"test": "tests/unit/test_calc.py", "base": "passed", "head": "passed"}]
+    assert not ok and message.startswith("The test does not show the bug")
+
+
+def test_c6_a_fix_s_check_less_test_is_not_judged_at_the_head_alone():
+    ok, message = TF.verdict("fix", [{"test": "t.py", "base": "skipped", "head": "passed"}])
+    assert not ok
