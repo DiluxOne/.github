@@ -162,11 +162,17 @@ def test_c2_the_sweep_takes_the_label_off_and_the_pull_request_goes_on(ap, monke
     assert resumed[0][2]["limit_lift_head"] == HEAD, "lifted once per head"
 
 
-def test_c2_the_hourly_sweep_runs_the_pass(ap):
-    wf = (ROOT / ".github" / "workflows" / "autopilot-sweep.yml").read_text(encoding="utf-8")
-    assert "sweep limit-stops" in wf
-    after = wf.index("name: Run again a job the rate limit stopped")
-    assert "autopilot.py sweep limit-stops" in wf[after:], "the pass runs after the rate limit's re-runs"
+def test_c2_the_hourly_sweep_runs_the_pass(ap, tmp_path):
+    sys.path.insert(0, str(ROOT / "tests" / "workflows"))
+    from steps import run as run_step, steps_of
+    names = [(job, s.get("name")) for job, s in steps_of("autopilot-sweep.yml")]
+    rerun = next(i for i, (_, n) in enumerate(names) if n == "Run again a job the rate limit stopped")
+    lift = next(i for i, (_, n) in enumerate(names) if n == "Lift a stop made only for the API rate limit")
+    assert names[lift][0] == names[rerun][0] and lift > rerun, "the pass runs after the rate limit's re-runs"
+    s = steps_of("autopilot-sweep.yml")[lift][1]
+    ran = run_step(s, tmp_path, stubs={"gh": "echo '{}'", "python3": "exit 0"}, env={"REPO": "o/r"})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert [".dx-central/scripts/autopilot.py", "sweep", "limit-stops"] in ran.of("python3")
 
 
 
