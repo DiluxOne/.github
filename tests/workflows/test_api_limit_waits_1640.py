@@ -105,3 +105,64 @@ def test_c1_the_board_names_it_and_clears_it(ap):
                          limit_board=True)
     assert [k for a, k in wrote if a[1] == 5] == [{"api_limit_checks": None, "api_limit_head": None, "api_limit_reset": None,
                                                     "api_limit_spent": None}]
+
+
+# C2, C3 ---------------------------------------------------------------------
+
+PRODUCT = "test / unit"
+BODY = "<!-- dx-checklist -->\n- [x] **C1** -\n<!-- /dx-checklist -->\n"
+
+
+def stopped(**pr):
+    return dict({"labels": ["autopilot", "needs-human"], "head": HEAD, "by_bot": True, "kind": "agent", "body": BODY}, **pr)
+
+
+def issue_of(names=(JOB,), **more):
+    board = {"red_checks": [{"check": c} for c in names], "red_checks_head": HEAD}
+    return dict({"accepted": True, "labels": ["accepted"], "busy": False, "board": board}, **more)
+
+
+def green_again(name=JOB):
+    return [run(1, name=name), run(2, name=name), run(3, name=name), run(4, "success", name=name)]
+
+
+def decide(ap, pr=None, board=None, issue=None, runs=None, required=(JOB,), intact=True):
+    assert hasattr(ap, "limit_stop_step"), "no pass reads a stop made for the API limit"
+    return ap.limit_stop_step(pr or stopped(), {} if board is None else board, intact, issue or issue_of(),
+                              green_again() if runs is None else runs, list(required))
+
+
+def test_c2_a_stop_only_for_limited_checks_that_passed_is_lifted(ap):
+    what, why = decide(ap)
+    assert what == "lift", why
+
+
+def test_c2_not_while_the_check_is_still_red(ap):
+    what, _ = decide(ap, runs=[run(1), run(2), run(3)])
+    assert what != "lift"
+
+
+def test_c2_the_sweep_takes_the_label_off_and_the_pull_request_goes_on(ap, monkeypatch):
+    assert hasattr(ap, "sweep_limit_stops"), "the sweep has no pass for a stop made for the API limit"
+    node = {"number": 5, "headRefOid": HEAD, "baseRefName": "main", "isCrossRepository": False, "author": {"login": "dilux-bot"},
+            "labels": {"nodes": [{"name": "autopilot"}, {"name": "needs-human"}]}}
+    boards = {(5, "pr"): ({"stop_kind": "agent", "stop_head": HEAD}, True), (7, "issue"): (issue_of()["board"], True)}
+    resumed = []
+    monkeypatch.setattr(ap, "open_pr_nodes", lambda o, n: [node])
+    monkeypatch.setattr(ap, "board_state", lambda repo, n, item="issue": boards[(n, item)])
+    monkeypatch.setattr(ap, "pr_json", lambda repo, n, fields: {"body": BODY, "comments": [], "closingIssuesReferences": [{"number": 7}]})
+    monkeypatch.setattr(ap, "read_head_checks", lambda repo, sha, base, read=None, notes=None: ([JOB], green_again(), []))
+    monkeypatch.setattr(ap, "stopped_by_bot", lambda repo, n: True)
+    monkeypatch.setattr(ap, "accepted_now", lambda repo, n, pol, var: (True, "", {"labels": [{"name": "accepted"}]}))
+    monkeypatch.setattr(ap, "runs_busy", lambda repo, n, *a, **k: "")
+    monkeypatch.setattr(ap, "stop_resume", lambda repo, pr, issue, board, changes: resumed.append((pr, issue, changes)))
+    assert ap.sweep_limit_stops("o/r", {}, "") == []
+    assert resumed and resumed[0][:2] == (5, 7)
+    assert all(v is None for v in resumed[0][2].values()) and "stop_kind" in resumed[0][2]
+
+
+def test_c2_the_hourly_sweep_runs_the_pass(ap):
+    wf = (ROOT / ".github" / "workflows" / "autopilot-sweep.yml").read_text(encoding="utf-8")
+    assert "sweep limit-stops" in wf
+    assert wf.index("name: Run again a job the rate limit stopped") < wf.index("sweep limit-stops")
+

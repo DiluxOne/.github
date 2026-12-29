@@ -4381,6 +4381,157 @@ def _engine_stop(repo, node, latest_ref, pol, var):
         set_board(repo, n, "pr", **changes)
 
 
+# #1640: how many logs of failed attempts the pass reads for one stop; a
+# stop with more is kept (never judged on part of them).
+LIMIT_STOP_LOGS = 12
+
+
+def limit_stop_step(pr, board, intact, issue, runs, required, policy_cap=5):
+    """(what, why) for a pull request of the autopilot's own stopped with
+    `needs-human` (#1640): `lift` when the stop was only for checks of the
+    engine GitHub's API limit cut, and they succeeded at the same head;
+    `keep` with why for anything else (a product's failure, a person's
+    label, a log not read); "" with why when it is left to the next sweep
+    (its issue not accepted, claimed or busy). PR: labels, head, by_bot (the
+    bot added `needs-human` last), kind (stop_kind_of, the board's or the
+    comments'), body; BOARD, INTACT, its board; ISSUE: accepted, labels,
+    busy, board (the issue's, its `red_checks` at `red_checks_head`); RUNS,
+    the head's check runs with every attempt, a failed one's `log` (None
+    unread); REQUIRED, the base branch's required checks (None unread).
+    Pure but for org.yml."""
+    pr = pr if isinstance(pr, dict) else {}
+    board = board if isinstance(board, dict) else {}
+    issue = issue if isinstance(issue, dict) else {}
+    labels = [str(l) for l in pr.get("labels") or []]
+    head = str(pr.get("head") or "")
+    if "needs-human" not in labels or CLAIMED in labels or "security" in labels:
+        return "keep", "it is not a stop of the autopilot's own, or it is claimed or a security one"
+    if not intact:
+        return "keep", "its board was edited by hand"
+    if not pr.get("by_bot"):
+        return "keep", "a person added needs-human: it is theirs"
+    kind = board.get("stop_kind") or pr.get("kind") or "other"
+    if kind in ENGINE_STOPS:
+        return "keep", f"its stop ({kind}) is the engine's rule's, which `sweep engine-stops` decides"
+    if any(board.get(k) for k in STOP_ELSEWHERE) or any(head and board.get(k) == head for k in STOP_ELSEWHERE_AT):
+        return "keep", "its stop has a pass of its own"
+    if board.get("stop_head") and board.get("stop_head") != head:
+        return "keep", "it stopped at another head"
+    if runs is None or required is None:
+        return "keep", "the head's checks could not be read"
+    verdict, gate_app = verdict_identity()
+    by = collections.OrderedDict()
+    for r in runs:
+        if not isinstance(r, dict) or not r.get("name"):
+            return "keep", "a check run at the head could not be read"
+        if verdict and (str(r["name"]), str(r.get("app") or "")) == (verdict, gate_app):
+            continue
+        by.setdefault(str(r["name"]), []).append(r)
+    limited = []
+    for name, tries in by.items():
+        tries = sorted(tries, key=lambda t: int(t.get("id") or 0))
+        last = tries[-1]
+        if str(last.get("status") or "") != "completed":
+            return "keep", f"`{name}` still runs at the head"
+        if str(last.get("conclusion") or "") not in GREEN_CONCLUSIONS:
+            return "keep", f"`{name}` is red at the head"
+        failed = [t for t in tries if str(t.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS]
+        if not failed:
+            continue
+        if fix_job(name) or str(last.get("app") or "") != ACTIONS_APP:
+            return "keep", f"`{name}` failed at the head, and is a gate or not GitHub Actions' own"
+        for t in failed:
+            if t.get("log") is None:
+                return "keep", f"a log of `{name}` could not be read: it cannot tell"
+            if not api_limited(t.get("log")):
+                return "keep", f"`{name}` failed at the head on something other than GitHub's API rate limit"
+        limited.append(name)
+    absent = [n for n in required if n not in by and not (verdict and n == verdict)]
+    if absent:
+        return "keep", f"`{absent[0]}` is required and absent at the head"
+    if not limited:
+        return "keep", "no check failed on GitHub's API rate limit at the head"
+    red = [str(c.get("check")) for c in red_checks_of_board(issue.get("board"), head)]
+    if not red:
+        return "keep", "its issue's board names no red check at this head: the stop was for something else"
+    other = [c for c in red if c not in limited]
+    if other:
+        return "keep", f"its red checks name `{other[0]}`, which did not fail on GitHub's API rate limit"
+    ok, why = may_continue([l for l in labels if l != "needs-human"], pr.get("body") or "", run_numbers(board)[1], runs_cap(policy_cap, board))
+    if not ok:
+        return "keep", why
+    if not issue.get("accepted") or CLAIMED in (issue.get("labels") or []) or issue.get("busy"):
+        return "", "its issue is not accepted, is claimed or has a run in progress: left to the next sweep"
+    names = ", ".join(f"`{n}`" for n in red)
+    return "lift", f"stopped only for {names}, which failed on GitHub's API rate limit and succeeded at the same head: it goes on"
+
+
+def sweep_limit_stops(repo, pol, var):
+    """`sweep limit-stops` (#1640): each open pull request of the autopilot's
+    own in REPO (not a fork's, not claimed) with `needs-human` whose stop
+    limit_stop_step lifts: its stop record and the label off, and the
+    continue on its issue (stop_resume, all put back when a step fails).
+    One line per pull request. POL and VAR as accepted_now reads them.
+    Returns the pull requests it could not handle: the next sweep tries
+    them again."""
+    owner, _, name = repo.partition("/")
+    failed = []
+    for node in open_pr_nodes(owner, name):
+        if not (isinstance(node, dict) and autopilots_own(node) and node.get("isCrossRepository") is False):
+            continue
+        labels = _labels(node)
+        if "needs-human" not in labels or CLAIMED in labels:
+            continue
+        try:
+            _limit_stop(repo, node, labels, pol, var)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"::warning::#{node.get('number')}: whether its stop was only GitHub's API rate limit could not be read "
+                  f"({str(err)[:200]}); the next sweep tries again.")
+            failed.append(node.get("number"))
+    return failed
+
+
+def _limit_stop(repo, node, labels, pol, var):
+    """sweep_limit_stops for one pull request, what is cheap read first.
+    Raises when GitHub cannot be read or written."""
+    n, head = node["number"], str(node.get("headRefOid") or "")
+    st, intact = board_state(repo, n, "pr")
+    pr = {"labels": labels, "head": head, "by_bot": True, "kind": "agent", "body": BODY_ANY}
+    lean = {"accepted": True, "labels": [], "busy": False, "board": {"red_checks": [{"check": "?"}], "red_checks_head": head}}
+    cheap = limit_stop_step(pr, st, intact, lean, [], [])
+    if not cheap[1].startswith("no check failed"):
+        print(f"#{n}: keep: {cheap[1]}")
+        return
+    info = pr_json(repo, n, "body,closingIssuesReferences,comments")
+    issues = [i["number"] for i in info.get("closingIssuesReferences") or [] if i.get("number")]
+    if len(issues) != 1:
+        print(f"#{n}: keep: it closes no one issue")
+        return
+    pr.update(body=info.get("body") or "", kind=st.get("stop_kind") or stop_kind_of(info.get("comments"), st, head))
+    required, runs, _ = read_head_checks(repo, head, node.get("baseRefName") or "main")
+    want = [r for r in runs or [] if isinstance(r, dict) and r.get("app") == ACTIONS_APP and "log" not in r
+            and str(r.get("conclusion") or "") in FAILED_CONCLUSIONS + CANCELLED_CONCLUSIONS]
+    if len(want) > LIMIT_STOP_LOGS:
+        print(f"#{n}: keep: {len(want)} failed attempts at its head, more than the {LIMIT_STOP_LOGS} logs it reads")
+        return
+    for r in want:
+        try:
+            r["log"] = scrub(gh("api", f"repos/{repo}/actions/jobs/{r['id']}/logs") or "")[-LOG_TAIL:]
+        except RuntimeError:
+            r["log"] = None
+    issue = {"board": board_state(repo, issues[0])[0], "accepted": True, "labels": [], "busy": False}
+    policy_cap = int(pol.get("autopilot-runs", 5))
+    what, why = limit_stop_step(pr, st, intact, issue, runs, required, policy_cap)
+    if what == "lift":
+        pr["by_bot"] = stopped_by_bot(repo, n)
+        accepted, _, got = accepted_now(repo, issues[0], pol, var)
+        issue.update(accepted=accepted, labels=_labels(got), busy=bool(accepted and runs_busy(repo, issues[0])))
+        what, why = limit_stop_step(pr, st, intact, issue, runs, required, policy_cap)
+    print(f"#{n}: {what or 'nothing'}: {why}")
+    if what == "lift":
+        stop_resume(repo, n, issues[0], st, stop_over())
+
+
 # #1860: the stops in conflict with main that get a round of their own: the
 # agent's and a run that ended without a result. At most CONFLICT_ROUNDS of
 # them over a pull request's life (`conflict_rounds` on its board), one per
@@ -21192,6 +21343,17 @@ def main(argv):
         # (sweep_engine_stops). Exit 1 when one could not be handled.
         try:
             failed = sweep_engine_stops(repo, os.environ.get("LATEST_REF", "").strip(), autonomy.policy_in_force(), os.environ.get("DX_AUTOPILOT", ""))
+        except (RuntimeError, ValueError) as err:
+            print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
+            return 1
+        return 1 if failed else 0
+    if argv[:2] == ["sweep", "limit-stops"]:
+        # #1640: the open pull requests of GITHUB_REPOSITORY stopped only
+        # for checks GitHub's API rate limit cut, which then succeeded at
+        # the same head (sweep_limit_stops). Exit 1 when one could not be
+        # handled.
+        try:
+            failed = sweep_limit_stops(repo, autonomy.policy_in_force(), os.environ.get("DX_AUTOPILOT", ""))
         except (RuntimeError, ValueError) as err:
             print(f"::warning::The open pull requests could not be read ({str(err)[:200]}); the next sweep tries again.")
             return 1

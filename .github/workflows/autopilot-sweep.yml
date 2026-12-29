@@ -1328,6 +1328,34 @@ jobs:
           GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep pr-rate-limited \
             || { echo "::error::$REPO: a job the rate limit stopped could not run again; see above."; exit 1; }
 
+      # #1640: an autopilot pull request stopped with `needs-human` (by the
+      # bot, no stop of the review, G7 or the runs cap, its board intact)
+      # only for checks whose every failed attempt at the head shows GitHub's
+      # API rate limit and no failed test, which then succeeded at that same
+      # head, with no other check red, cancelled or absent and its issue's
+      # red checks naming only them: its stop record and `needs-human` come
+      # off and `autopilot:continue` goes on its accepted issue (issues:
+      # write), when no run of it is busy (scripts/autopilot.py sweep
+      # limit-stops). A product's failure or a person's label stays.
+      - name: Lift a stop made only for the API rate limit
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1640 have no such pass.
+          grep -q '^def sweep_limit_stops' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref lift no stop made for the rate limit."; exit 0; }
+          # Its own policy, for whether its issue is accepted: none is an
+          # empty one; one that cannot be read lifts nothing this hour.
+          if ! gh api "repos/$REPO/contents/.github/autonomy.yml" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/limit-autonomy.yml" 2> "$RUNNER_TEMP/limit-autonomy.err"; then
+            grep -q "HTTP 404" "$RUNNER_TEMP/limit-autonomy.err" || { echo "::error::$REPO: its .github/autonomy.yml could not be read; the next sweep tries again."; exit 1; }
+            : > "$RUNNER_TEMP/limit-autonomy.yml"
+          fi
+          GITHUB_REPOSITORY="$REPO" REPO_AUTONOMY="$RUNNER_TEMP/limit-autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep limit-stops \
+            || { echo "::error::$REPO: a stop made for the rate limit could not be decided; see above."; exit 1; }
+
       # #1369: a split whose parts are in several repositories of a family
       # is ordered and ended (scripts/split.py end) with a token scoped to
       # them: a parent here whose rows name another repository, and an
