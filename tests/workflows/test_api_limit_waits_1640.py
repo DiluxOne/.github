@@ -234,6 +234,8 @@ def test_c4_with_its_tries_spent_it_waits_on_the_limit_never_a_round(ap):
     runs = [run(1), run(2), run(3)]
     steps = steps_at(ap, [JOB], runs, epoch(ENDED) + 7200)
     assert [s["step"] for s in steps] == ["limit"], steps
+    # Spent before the reset too: it says so at once, never "runs again then".
+    assert [s["step"] for s in steps_at(ap, [JOB], runs, epoch(ENDED) + 60)] == ["limit"]
     assert steps[0]["check"] == JOB and ap.red_checks_of(steps) == []
     wrote = []
     ap.head_checks_apply("o/r", 5, 7, HEAD, steps, call=lambda *a: "", board=lambda *a, **k: wrote.append((a, k)), state={})

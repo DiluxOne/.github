@@ -11038,7 +11038,7 @@ def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=Fal
         if runner and api_limited(last.get("log")):
             # #1640: GitHub's API limit: it waits for the reset, and runs again then.
             reset = api_limit_reset(last.get("log"), last.get("completed_at"))
-            if reset is not None and now < reset:
+            if reset is not None and now < reset and counted < CANCELLED_TRIES:
                 when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset))
                 steps.append(dict(base, step="limit-wait", reset=int(reset),
                                   why=f"`{name}` failed on GitHub's API rate limit (attempt {counted} of {CANCELLED_TRIES}): "
