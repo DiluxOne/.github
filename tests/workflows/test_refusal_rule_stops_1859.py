@@ -150,3 +150,33 @@ def test_c1_an_agent_stop_with_no_refusal_records_no_rule(tmp_path, monkeypatch)
     w.ap.record_stop("o/r", 8, "agent", HEAD)
     st = w.board()
     assert st.get("stop_kind") == "agent" and not st.get("stop_rule") and not st.get("stop_refusal"), st
+
+
+# C2 -------------------------------------------------------------------------
+
+def same_rule(ref):
+    """A release that changed nothing of the rule: the same files at every
+    commit."""
+    return {"scripts/no-widening.py": NO_WIDENING, "scripts/autopilot.py": AUTOPILOT}
+
+
+@pytest.mark.parametrize("recorded", [True, False])
+def test_c2_a_release_that_keeps_the_rule_asks_nothing(tmp_path, monkeypatch, recorded):
+    w = Rule(tmp_path, monkeypatch, None, files=same_rule)
+    digest = w.ap.refusal_rule_digest(NO_WIDENING, AUTOPILOT)
+    w.ap.set_board("o/r", 8, "pr", **stopped(**({"stop_rule": digest} if recorded else {})))
+    assert w.sweep() == 0
+    assert ("scripts/no-widening.py", B) in w.reads, "the latest release's rule was read"
+    assert "needs-human" in w.labels and "autopilot:continue" not in w.issue_labels
+    assert not w.writes(), w.writes()
+    assert w.board().get("stop_kind") == "agent" and not w.board().get("stop_rule_swept")
+
+
+def test_c2_another_function_of_the_engine_is_not_the_rule(tmp_path, monkeypatch):
+    changed = AUTOPILOT.replace("def asks_accepted(waits):", "def asks_accepted(waits):\n    waits = waits", 1)
+    assert changed != AUTOPILOT
+    w = Rule(tmp_path, monkeypatch, stopped(),
+             files=lambda ref: {"scripts/no-widening.py": NO_WIDENING, "scripts/autopilot.py": AUTOPILOT if ref == B else changed})
+    assert w.sweep() == 0
+    assert ("scripts/autopilot.py", A) in w.reads and ("scripts/autopilot.py", B) in w.reads, w.reads
+    assert "needs-human" in w.labels and not w.writes(), w.writes()
