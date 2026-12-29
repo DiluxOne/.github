@@ -208,3 +208,27 @@ def test_c3_once_per_digest_and_head(tmp_path, monkeypatch):
     w.ap.set_board("o/r", 8, "pr", stop_rule_swept=f"{w.digest(B)}@{C}")
     assert w.sweep() == 0
     assert resumed(w)
+
+
+# C4 -------------------------------------------------------------------------
+
+def test_c4_an_agent_stop_with_no_refusal_still_waits_for_a_person(tmp_path, monkeypatch, capsys):
+    board = stopped()
+    del board["workflows_refused"]
+    w = Rule(tmp_path, monkeypatch, board)
+    assert not w.ap.refusal_stopped({"labels": w.labels, "head": HEAD}, w.board(), True)
+    assert w.sweep() == 0
+    assert "needs-human" in w.labels and "autopilot:continue" not in w.issue_labels
+    assert not w.writes() and not w.reads, (w.writes(), w.reads)
+    assert "its stop (agent) is no rule of the engine's" in capsys.readouterr().out
+
+
+def test_c4_only_the_agents_own_stop_and_one_with_no_pass_of_its_own(tmp_path, monkeypatch):
+    w = Rule(tmp_path, monkeypatch, None)
+    pr = {"labels": ["autopilot", "needs-human"], "head": HEAD}
+    is_it = w.ap.refusal_stopped
+    assert is_it(pr, stopped(), True)
+    assert not is_it(pr, stopped(), False), "a board edited by hand"
+    assert not is_it(dict(pr, labels=["autopilot"]), stopped(), True), "not stopped"
+    assert not is_it(pr, stopped(stop_kind="test"), True), "the change's own failing check"
+    assert not is_it(pr, stopped(rate_limited=True), True), "a pass of its own"
