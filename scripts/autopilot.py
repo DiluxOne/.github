@@ -8908,11 +8908,14 @@ SECOND_MARK = "<!-- dx-second-review -->"
 SECOND_RECORD = re.compile(r"<!-- dx-second-review-record (\{.*?\}) -->")
 
 
-def second_record(answer, head):
+def second_record(answer, head, prd=None):
     """The second review's record (#1391), from its structured ANSWER, for
     HEAD: {sha, blocking, proves, tests, summary}. None when the model gave
     no answer (#1624): the answer missing, not an object, or its `blocking`
-    not a boolean; nothing is recorded for it, and the job fails. Pure."""
+    not a boolean; nothing is recorded for it, and the job fails. PRD
+    (#1759): the PRD hash of the issue it read (receipts.prd_hash), kept
+    in the record as `prd` when given, so a later head can tell the issue
+    did not change. Pure."""
     if not isinstance(answer, dict) or not isinstance(answer.get("blocking"), bool):
         return None
     proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
@@ -8933,7 +8936,8 @@ def second_record(answer, head):
             # #1877: every answer, however many asks: one cut off reads as
             # not asked, and holds a change the issue asked for.
             "asked": asked,
-            "summary": one_line(str(answer.get("summary") or ""), 1500)}
+            "summary": one_line(str(answer.get("summary") or ""), 1500),
+            **({"prd": str(prd)[:64]} if prd else {})}
 
 
 def second_unanswered(record):
@@ -9125,7 +9129,7 @@ def ask_key(text):
     return " ".join(ASK_QUOTES.sub("'", str(text or "").strip()[:300]).split()).casefold()
 
 
-def engine_refusal(asks, record, head=""):
+def engine_refusal(asks, record, head="", kept=None):
     """What the second review's RECORD at HEAD leaves unanswered of the
     engine's ASKS (#1421, autonomy.engine_asks), "" when nothing: no
     record of this head is "second review missing: …" (it runs at the
@@ -9134,7 +9138,10 @@ def engine_refusal(asks, record, head=""):
     widening the record does not answer `yes` (the sealed issue asks for
     it), and a widening of its own reading (`widens`) it does not answer
     `yes`, is "widening not asked: …", each by name (C4). Only the
-    record's structured keys are read (C11). Pure."""
+    record's structured keys are read (C11). KEPT (#1759 C4,
+    scripts/second-review.py kept: [{ask, head}]): asks an earlier record
+    answered `yes` while their code and the sealed issue did not change,
+    taken as `yes`; a record that blocks still refuses first (C5). Pure."""
     asks = [str(a) for a in asks or []]
     if not asks:
         return ""
@@ -9166,6 +9173,9 @@ def engine_refusal(asks, record, head=""):
     answers = {}
     for k, v in asked.items():
         answers.setdefault(ask_key(k), set()).add(v)
+    for item in kept or []:
+        if isinstance(item, dict) and isinstance(item.get("ask"), str) and ask_key(item["ask"]) in answers:
+            answers[ask_key(item["ask"])] = {"yes"}
     unasked = [a for a in named if answers.get(ask_key(a)) != {"yes"}]
     if unasked:
         return WIDENING_NOT_ASKED + "; ".join(one_line(a, 200) for a in unasked[:8])
@@ -9264,7 +9274,7 @@ def required_unmet(required, checks, head, own=ENGINE_MERGE_CHECK):
     return out
 
 
-def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record):
+def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record, kept=None):
     """#1421 C6: the verdict from `main` on pull request PR (REST) at HEAD,
     the run's head SHA, with main's POLICY: ("skip", why) when the pull
     request is not open on DEFAULT at that head (nothing to say);
@@ -9278,7 +9288,10 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
     (engine_refusal, C2-C4); ("review", why) when only the second review
     of main's job is missing; ("success", why) when it holds. FILES and
     WIDENING (None or "unknown": a widening, C12) are read from git by
-    main's scripts. Only structured keys are read, never text (C11). Pure."""
+    main's scripts. Only structured keys are read, never text (C11). KEPT
+    (#1759 C4): the asks an earlier second review answered `yes` whose
+    code and sealed issue did not change (engine_refusal), each named in
+    the why with the head that answered it. Pure."""
     pr = pr if isinstance(pr, dict) else {}
     if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != default or not head \
             or (pr.get("head") or {}).get("sha") != head:
@@ -9305,10 +9318,17 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
         return "failure", "a required check did not pass at the head: " + "; ".join(unmet)[:400]
     if not isinstance(record, dict) or not record.get("sha"):
         return "review", f"the second review of main's job reads {head[:7]} for {shown}"
-    refused = engine_refusal(asks, record, head)
+    kept = [k for k in kept or [] if isinstance(k, dict) and isinstance(k.get("ask"), str) and isinstance(k.get("head"), str)]
+    refused = engine_refusal(asks, record, head, kept)
     if refused:
         return "failure", refused
-    return "success", f"merges by main's rule: a second review that does not block and finds the issue asks for {shown}"
+    why = f"merges by main's rule: a second review that does not block and finds the issue asks for {shown}"
+    used = [k for k in kept if ask_key(k["ask"]) in {ask_key(a) for a in (record.get("asked") or {})}
+            and (record.get("asked") or {}).get(k["ask"], "") != "yes"]
+    if used:
+        why += ("; kept from an earlier head, whose code and sealed issue did not change since: "
+                + "; ".join(f"{one_line(k['ask'], 150)} (asked by the issue at {k['head'][:7]})" for k in used[:8]))
+    return "success", why
 
 
 def engine_own_pull(pull):
@@ -15662,7 +15682,10 @@ def engine_cli(mode, repo, pol):
     engine-verdict: engine_verdict on PR at HEAD_SHA, FILES and WIDENING
       (files of lines; WIDENING missing: unknown), SEALED (`match` when
       receipts.py verify-prd said so), ANSWER (the second review's
-      structured answer of this job, a file; missing: none) -> state, why.
+      structured answer of this job, a file; missing: none), RECORD (#1759
+      C1: the head's record in force, or this job's own, a JSON file; it
+      wins over ANSWER), KEPT (#1759 C4: second-review.py kept's JSON
+      list) -> state, why.
     engine-carry: a merge group's (HEAD_BRANCH) verdict carried from its
       pull request's head, by dilux-gate (APP_ID, or org.yml's
       identities.gate.id; carried_verdict)."""
@@ -15716,9 +15739,25 @@ def engine_cli(mode, repo, pol):
         except ValueError:
             answer = None
         record = second_record(answer, head)
+    if os.environ.get("RECORD") and os.path.exists(os.environ["RECORD"]):
+        # #1759 C1: the head's record in force (scripts/second-review.py
+        # in-force), or this job's own, already built: the one published.
+        try:
+            got = json.loads(open(os.environ["RECORD"], encoding="utf-8").read() or "null")
+        except ValueError:
+            got = None
+        record = got if isinstance(got, dict) and got.get("sha") == head else record
+    kept = []
+    if os.environ.get("KEPT") and os.path.exists(os.environ["KEPT"]):
+        # #1759 C4: second-review.py kept's answer, read from main's git.
+        try:
+            kept = json.loads(open(os.environ["KEPT"], encoding="utf-8").read() or "[]")
+        except ValueError:
+            kept = []
+        kept = kept if isinstance(kept, list) else []
     widening = read_lines("WIDENING") if os.environ.get("WIDENING") and os.path.exists(os.environ["WIDENING"]) else None
     state, why = engine_verdict(pol, pull, head, default, read_lines("FILES"), widening, issue,
-                                os.environ.get("SEALED", "") == "match", required, checks, record)
+                                os.environ.get("SEALED", "") == "match", required, checks, record, kept=kept)
     out("state", state); out("why", why)
     return 0
 # #1440: the most open pull requests one list reads (gh follows every page
@@ -23444,7 +23483,8 @@ def main(argv):
             answer = json.loads(open(os.environ.get("ANSWER", ""), encoding="utf-8").read() or "null")
         except (OSError, ValueError):
             answer = None
-        record = second_record(answer, os.environ.get("HEAD", ""))
+        # #1759: PRD, the hash of the issue's PRD it read, in the record.
+        record = second_record(answer, os.environ.get("HEAD", ""), os.environ.get("PRD", "") or None)
         if record is None:
             # #1624: no answer is no review; nothing is recorded, the job fails.
             print("The second review's model gave no answer: nothing is recorded.", file=sys.stderr)

@@ -219,7 +219,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    "accept asked" asks the issue once, a person's `accepted` then decides
    the verdict again at that head with no push, and a pass at a head the
    engine's own rule had stopped takes `needs-human` off and decides the
-   merge again), it adds no
+   merge again; one head has one second review in force, #1759: the
+   verdict decides with the record already there, dilux-bot's or
+   dilux-gate's alone, runs one only when there is none and publishes
+   it whole, and keeps an earlier head's `yes` for an ask whose file and
+   sealed issue did not change, while a new block still refuses), it adds no
    public surface of its kind (`surface.yml`) unless its issue is a Feature
    (escalation, #193; what cannot be told, in a repository `repos.yml` does
    not list or with several kinds, counts as surface; an unclassified
