@@ -98,11 +98,12 @@
 # issue or a pull request, reads of that object (of every one, when the
 # write does not name it) keep the step's token until the job ends
 # (DX_RATE_STATE/written). A read the job's token is refused (401, 403
-# "Resource not accessible by integration", a rate limit) runs again at
-# once with the step's token, with one log line; a 401 or a rate limit turns
-# the job's token off for the job, a 403 for that kind of resource
-# (DX_RATE_STATE/job-token-off). A 404 is gh's own, and a 5xx is tried again
-# as above, with the same token. `--spent` says how many calls used it.
+# "Resource not accessible by integration", a rate limit, or a private
+# repository's 404 or "Could not resolve to …", #1862) runs again at once
+# with the step's token, with one log line; a 401 or a rate limit turns the
+# job's token off for the job, a 403 or a 404 for that kind of resource
+# (DX_RATE_STATE/job-token-off). With the step's token a 404 is gh's own,
+# and a 5xx is tried again as above, with the same token. `--spent` says how many calls used it.
 set -uo pipefail
 
 MARK="dx-gh-wait"
@@ -293,24 +294,32 @@ own_read() {
 
 # Why the job's token was refused a read (#1631), or nothing: "401" (bad
 # credentials), "rate limit" (a primary or secondary answer of limit_of) or
-# "403 not accessible" (its grants do not reach the resource). A 404 or a
-# 5xx is no refusal: gh's own answer, or tried again as today.
+# "403 not accessible" (its grants do not reach the resource) or "404 not
+# found" (a private repository's answer to a token that cannot see it,
+# #1862: `HTTP 404`, "Could not resolve to …", GitHub's JSON "Not Found").
+# A 5xx is no refusal: tried again as today. It is asked only of a read the
+# job's token made; with the step's token a 404 stays gh's own answer.
 job_refused() {
   local err=$1 out=$2
   if grep -qE 'HTTP 401\b|Bad credentials' "$err" 2>/dev/null \
     || grep -qiE '"message": *"Bad credentials' "$out" 2>/dev/null; then echo 401; return 0; fi
   case $(limit_of "$err" "$out") in primary|secondary) echo "rate limit"; return 0 ;; esac
   if grep -q 'Resource not accessible by integration' "$err" 2>/dev/null \
-    || grep -qiE '"message": *"Resource not accessible by integration' "$out" 2>/dev/null; then echo "403 not accessible"; fi
+    || grep -qiE '"message": *"Resource not accessible by integration' "$out" 2>/dev/null; then echo "403 not accessible"; return 0; fi
+  # #1862: a private repository answers a token that cannot see a resource
+  # with a 404, or GraphQL's "Could not resolve to …", never a 403.
+  if grep -qE 'HTTP 404\b|Could not resolve to an issue or pull request|Could not resolve to a Repository' "$err" 2>/dev/null \
+    || grep -qiE '"message": *"Not Found"' "$out" 2>/dev/null; then echo "404 not found"; fi
 }
 
 # The job's token off (#1631): for the rest of the job after a 401 or a
-# rate limit (`*`), for that kind of resource only after a 403, so a job
-# granted `checks: read` but no `pull-requests: read` still reads its checks.
+# rate limit (`*`), for that kind of resource only after a 403 or a 404, so
+# a job granted `checks: read` but no `pull-requests: read` still reads its
+# checks.
 job_token_off() {
   local why=$1 kind=${2#*|}
   kind=${kind%%|*}
-  case $why in 403*) ;; *) kind='*' ;; esac
+  case $why in 403*|404*) ;; *) kind='*' ;; esac
   printf '%s\n' "$kind" >> "$DX_RATE_STATE/job-token-off" 2>/dev/null || true
 }
 
@@ -582,8 +591,9 @@ run() {
       invoke "$gh" "$@" || rc=$?
     fi
     # #1631 C3: the job's token refused (401, 403 "not accessible", a rate
-    # limit): the same read again at once with the step's token, and the
-    # job's token off for the job (or for that kind, on a 403).
+    # limit, a 404 #1862): the same read again at once with the step's
+    # token, and the job's token off for the job (or for that kind, on a
+    # 403 or a 404).
     if [ "$use" -eq 1 ] && [ "$rc" -ne 0 ]; then
       local why
       why=$(job_refused "$tmp/err" "$tmp/out")
@@ -803,6 +813,38 @@ FAKE
     GITHUB_REPOSITORY=o/r GH_REPO='' DX_SERVER_RETRY_WRITES=1 own_read /dev/null "$(GH_REPO='' target_of ${c#*|})" ${c#*|} || rc=1
     check "$rc" "$want" "own_read: ${c#*|}"
   done
+  # #1862: a private repository's 404 to the job's token is a refusal.
+  : > "$t/o"
+  printf 'GraphQL: Could not resolve to an issue or pull request with the number of 3. (repository.issue)\n' > "$t/e"
+  check "$(job_refused "$t/e" "$t/o")" "404 not found" "job_refused: GraphQL's Could not resolve"
+  printf 'gh: Not Found (HTTP 404)\n' > "$t/e"
+  check "$(job_refused "$t/e" "$t/o")" "404 not found" "job_refused: gh's HTTP 404"
+  : > "$t/e"; printf '{"message": "Not Found", "status": "404"}\n' > "$t/o"
+  check "$(job_refused "$t/e" "$t/o")" "404 not found" "job_refused: GitHub's JSON Not Found"
+  printf 'title: Not Found\nbody: Could not resolve to an issue or pull request\n' > "$t/o"
+  check "$(job_refused "$t/e" "$t/o")" "" "job_refused: an issue's text on stdout is not GitHub's answer"
+  mkdir -p "$t/j404" "$t/j404/state" && printf 'jobtok' > "$t/j404/token"
+  cat > "$t/j404/gh" <<'FAKE'
+#!/usr/bin/env bash
+if [ "$1 $2" = "api rate_limit" ]; then echo '{"resources": {}}'; exit 0; fi
+echo "${GH_TOKEN:-}" >> "$T/j404/tokens"
+if [ "${GH_TOKEN:-}" = jobtok ] || [ "${MISSING:-}" = 1 ]; then
+  echo 'GraphQL: Could not resolve to an issue or pull request with the number of 3. (repository.issue)' >&2; exit 1
+fi
+echo found
+FAKE
+  chmod 755 "$t/j404/gh"
+  local j404=(env PATH="$t/j404:$PATH" T="$t" GH_TOKEN=steptok GITHUB_REPOSITORY=o/r GH_REPO='' DX_RATE_STATE="$t/j404/state" DX_JOB_TOKEN_FILE="$t/j404/token")
+  rc=0; out=$("${j404[@]}" bash "$SELF" issue view 3 --repo o/r 2>"$t/j404/err") || rc=$?
+  check "$rc $out $(tr '\n' ' ' < "$t/j404/tokens")" "0 found jobtok steptok " "a job's-token read Could not resolve: read again with the step's token"
+  check "$(grep -c '(404 not found): read again with the step' "$t/j404/err")" 1 "its one log line"
+  check "$(cat "$t/j404/state/job-token-off")" issues "the job's token off for issues only"
+  rm -f "$t/j404/tokens"
+  rc=0; "${j404[@]}" bash "$SELF" pr view 3 --repo o/r >/dev/null 2>&1 || rc=$?
+  check "$rc $(tr '\n' ' ' < "$t/j404/tokens")" "0 jobtok steptok " "pull requests still try the job's token"
+  rm -f "$t/j404/tokens" "$t/j404/state/job-token-off"
+  rc=0; out=$("${j404[@]}" DX_JOB_TOKEN_FILE='' MISSING=1 bash "$SELF" issue view 3 --repo o/r 2>&1) || rc=$?
+  case $out in *"Could not resolve"*) check "$rc $(tr '\n' ' ' < "$t/j404/tokens")" "1 steptok " "the step's own 404: gh's answer, one call" ;; *) check "$out" "gh's Could not resolve" "the step's own 404" ;; esac
   # #1630 C6: the debug lines split off, gh's own kept as they are.
   printf '[git remote -v]\n* Request at x\n> Authorization: token SECRET\n< HTTP/2.0 429 Too Many\n< X-Ratelimit-Resource: graphql\n< X-Ratelimit-Limit: 5000\n< X-Ratelimit-Remaining: 0\n< X-Ratelimit-Reset: 17$\n\n{"x": "SECRET"}\n* Request took 1ms\nown\n\nlast' > "$t/raw"
   split_debug "$t/raw" "$t/err" "$t/limits"
