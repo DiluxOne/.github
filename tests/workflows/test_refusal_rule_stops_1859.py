@@ -21,6 +21,13 @@ OLD_NO_WIDENING = NO_WIDENING + "\n# the rule as it was\n"
 REFUSED = {"sha256": "e" * 64, "at": "2026-12-26T10:00:00Z", "exit": 1, "lines": [".github/workflows/x.yml: permissions: contents: write"]}
 
 
+def api(mod, name):
+    """MOD's function NAME, asserted to be there: before #1859 it is not."""
+    got = getattr(mod, name, None)
+    assert callable(got), f"autopilot.py has no {name} (#1859)"
+    return got
+
+
 def files_at(ref):
     """The rule's files of DiluxOne/.github at REF: B is this checkout, A
     and C an older no-widening.py."""
@@ -49,7 +56,7 @@ class Rule(World):
 
     def digest(self, ref):
         got = files_at(ref)
-        return self.ap.refusal_rule_digest(got["scripts/no-widening.py"], got["scripts/autopilot.py"])
+        return api(self.ap, "refusal_rule_digest")(got["scripts/no-widening.py"], got["scripts/autopilot.py"])
 
 
 def stopped(**more):
@@ -111,7 +118,7 @@ def test_c1_a_label_a_person_added_stays(tmp_path, monkeypatch):
 
 def test_c1_the_digest_is_the_rule_and_nothing_else():
     w = sys.modules.get("autopilot_1859") or _load()
-    d = w.refusal_rule_digest
+    d = api(w, "refusal_rule_digest")
     src = "import os\n\n\ndef workflows_a(x):\n    return x\n\n\ndef other():\n    return 1\n"
     base = d("rule", src)
     assert len(base) == 64
@@ -163,7 +170,7 @@ def same_rule(ref):
 @pytest.mark.parametrize("recorded", [True, False])
 def test_c2_a_release_that_keeps_the_rule_asks_nothing(tmp_path, monkeypatch, recorded):
     w = Rule(tmp_path, monkeypatch, None, files=same_rule)
-    digest = w.ap.refusal_rule_digest(NO_WIDENING, AUTOPILOT)
+    digest = api(w.ap, "refusal_rule_digest")(NO_WIDENING, AUTOPILOT)
     w.ap.set_board("o/r", 8, "pr", **stopped(**({"stop_rule": digest} if recorded else {})))
     assert w.sweep() == 0
     assert ("scripts/no-widening.py", B) in w.reads, "the latest release's rule was read"
@@ -216,7 +223,7 @@ def test_c4_an_agent_stop_with_no_refusal_still_waits_for_a_person(tmp_path, mon
     board = stopped()
     del board["workflows_refused"]
     w = Rule(tmp_path, monkeypatch, board)
-    assert not w.ap.refusal_stopped({"labels": w.labels, "head": HEAD}, w.board(), True)
+    assert not api(w.ap, "refusal_stopped")({"labels": w.labels, "head": HEAD}, w.board(), True)
     assert w.sweep() == 0
     assert "needs-human" in w.labels and "autopilot:continue" not in w.issue_labels
     assert not w.writes() and not w.reads, (w.writes(), w.reads)
@@ -226,7 +233,7 @@ def test_c4_an_agent_stop_with_no_refusal_still_waits_for_a_person(tmp_path, mon
 def test_c4_only_the_agents_own_stop_and_one_with_no_pass_of_its_own(tmp_path, monkeypatch):
     w = Rule(tmp_path, monkeypatch, None)
     pr = {"labels": ["autopilot", "needs-human"], "head": HEAD}
-    is_it = w.ap.refusal_stopped
+    is_it = api(w.ap, "refusal_stopped")
     assert is_it(pr, stopped(), True)
     assert not is_it(pr, stopped(), False), "a board edited by hand"
     assert not is_it(dict(pr, labels=["autopilot"]), stopped(), True), "not stopped"
@@ -251,11 +258,11 @@ def test_c5_the_step_says_why_it_waits(tmp_path, monkeypatch):
     w = Rule(tmp_path, monkeypatch, None)
     pr = {"labels": ["autopilot", "needs-human"], "head": HEAD, "body": "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n", "by_bot": True}
     issue = {"accepted": True, "labels": ["accepted"], "busy": False}
-    what, why, changes = w.ap.refusal_stop_step(pr, stopped(rounds=3), issue, "x", "y", 5, 3)
+    what, why, changes = api(w.ap, "refusal_stop_step")(pr, stopped(rounds=3), issue, "x", "y", 5, 3)
     assert (what, changes) == ("", {}) and "rounds are spent" in why
-    what, why, changes = w.ap.refusal_stop_step(pr, stopped(runs=runs(5)), issue, "x", "y", 5, 3)
+    what, why, changes = api(w.ap, "refusal_stop_step")(pr, stopped(runs=runs(5)), issue, "x", "y", 5, 3)
     assert (what, changes) == ("", {}) and "the cap is 5" in why
-    assert w.ap.refusal_stop_step(pr, stopped(rounds=2), issue, "x", "y", 5, 3)[0] == "resume"
+    assert api(w.ap, "refusal_stop_step")(pr, stopped(rounds=2), issue, "x", "y", 5, 3)[0] == "resume"
 
 
 # C6 -------------------------------------------------------------------------
@@ -275,5 +282,5 @@ def test_c6_the_step_leaves_it_for_the_next_sweep(tmp_path, monkeypatch):
     w = Rule(tmp_path, monkeypatch, None)
     pr = {"labels": ["autopilot", "needs-human"], "head": HEAD, "body": "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n", "by_bot": True}
     for issue in ({"accepted": False}, {"accepted": True, "labels": ["claimed"]}, {"accepted": True, "busy": True}, {}):
-        what, why, changes = w.ap.refusal_stop_step(pr, stopped(), issue, "x", "y", 5, 3)
+        what, why, changes = api(w.ap, "refusal_stop_step")(pr, stopped(), issue, "x", "y", 5, 3)
         assert (what, changes) == ("", {}) and "not accepted" in why, issue
