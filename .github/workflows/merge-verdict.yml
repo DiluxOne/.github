@@ -337,8 +337,14 @@ jobs:
           set -euo pipefail
           t="$RUNNER_TEMP/second"; mkdir -p "$t"
           if [ "$FOUND" != true ]; then
+            # #1759 C2: this job's own record, with the PRD it read, goes
+            # out whole in the verdict dilux-gate publishes on the head.
             printf '%s' "${OUT:-null}" > "$t/answer.json"
-            ANSWER="$t/answer.json" HEAD="$HEAD_SHA" python3 scripts/second-review.py record > "$t/record.json" || : > "$t/record.json"
+            PRD=$(ISSUE_BODY="$RUNNER_TEMP/issue.md" python3 scripts/second-review.py prd || true)
+            ANSWER="$t/answer.json" HEAD="$HEAD_SHA" PRD="$PRD" python3 scripts/second-review.py record > "$t/record.json" || : > "$t/record.json"
+            if [ -s "$t/record.json" ]; then
+              RECORD="$t/record.json" python3 scripts/second-review.py publish > "$t/publish.md"
+            fi
           fi
           RECORD="$RUNNER_TEMP/second/record.json" FILES="$RUNNER_TEMP/files" WIDENING="$RUNNER_TEMP/widening" \
             python3 scripts/autopilot.py engine-verdict >> "$GITHUB_OUTPUT"
@@ -351,6 +357,7 @@ jobs:
           STATE: ${{ steps.carry.outputs.state || steps.final.outputs.state || steps.first.outputs.state }}
           WHY: ${{ steps.carry.outputs.why || steps.final.outputs.why || steps.first.outputs.why }}
           ENGINE_RUN: ${{ github.event.workflow.name == 'Pull request engine' }}
+          SECOND: ${{ runner.temp }}/second/publish.md # #1759: the record it decided with, whole
         run: |
           set -euo pipefail
           python3 scripts/merge-verdict.py engine "$RUNNER_TEMP/verdict.json" > "$RUNNER_TEMP/verdict-engine.json"
