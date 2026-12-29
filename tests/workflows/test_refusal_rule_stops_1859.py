@@ -6,6 +6,7 @@ runs here with gh stood in and the boards on disk (RECEIPTS_FIXTURE), as in
 #1546's test; the contents API serves the rule's files at each commit: the
 files of this checkout at the latest release (B), an older no-widening.py at
 the stop's commit (A)."""
+import re
 import sys
 from pathlib import Path
 
@@ -43,10 +44,10 @@ class Rule(World):
 
         def gh(*args, input_text=None):
             a = [str(x) for x in args]
-            line = " ".join(a)
-            if "/contents/scripts/" in line:
+            got = re.search(r"/contents/(scripts/[^?\s]+)\?ref=(\S*)", " ".join(a))
+            if got:
                 self.calls.append(a)
-                path, _, ref = line.split("/contents/", 1)[1].partition("?ref=")
+                path, ref = got.groups()
                 self.reads.append((path, ref))
                 if ref in unreadable:
                     raise RuntimeError("HTTP 502")
