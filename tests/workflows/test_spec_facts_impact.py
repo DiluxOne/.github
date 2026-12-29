@@ -5,6 +5,7 @@ a Spec that leaves a caller or a test of that map unnamed, until the Spec
 names it in `Spec: files` or `Spec: tests`, or says why it does not change
 with a `- <path>: unchanged, <why>` line in `Spec: impact`."""
 import importlib.util
+import inspect
 import json
 import os
 import subprocess
@@ -47,6 +48,16 @@ Normal
 """
 
 
+def needs(mod, name, *params):
+    """The function NAME of MOD, asserted to exist and to take PARAMS, so the
+    code as it was fails here on an assertion, not on a TypeError."""
+    fn = getattr(mod, name, None)
+    assert callable(fn), f"{name} exists"
+    missing = [p for p in params if p not in inspect.signature(fn).parameters]
+    assert not missing, f"{name} takes {', '.join(missing)}"
+    return fn
+
+
 def git(cwd, *args):
     env = dict(os.environ, GIT_CONFIG_GLOBAL="/dev/null", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
                GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
@@ -83,7 +94,8 @@ def callers_of(parts):
 
 def test_c5_the_whole_map_of_the_prd_finds_its_callers_and_tests(tmp_path):
     repo = scratch(tmp_path)
-    parts = impact.prd_map(str(repo), PRD, "wordpress-plugin", "r")
+    needs(impact, "render", "whole")
+    parts = needs(impact, "prd_map")(str(repo), PRD, "wordpress-plugin", "r")
     assert parts["files"] == ["includes/rest.php"]
     assert "tests/Unit/RestTest.php" in parts["tests"]
     assert {"plugin.php", "lib/boot.php"} <= callers_of(parts)
@@ -94,6 +106,7 @@ def test_c5_the_whole_map_of_the_prd_finds_its_callers_and_tests(tmp_path):
 
 def test_c5_build_takes_paths_and_symbols_and_whole_lifts_the_caps(tmp_path):
     repo = scratch(tmp_path)
+    needs(impact, "build", "paths", "symbols", "whole")
     many = [f"sym_{i:03d}_name" for i in range(impact.NAMES + 5)] + ["dx_rest_boot"]
     cut = impact.build(str(repo), kind="", repo="r", paths=["includes/rest.php"], symbols=many)
     whole = impact.build(str(repo), kind="", repo="r", paths=["includes/rest.php"], symbols=many, whole=True)
@@ -102,6 +115,7 @@ def test_c5_build_takes_paths_and_symbols_and_whole_lifts_the_caps(tmp_path):
 
 
 def test_c5_render_whole_is_not_cut_at_the_limit(tmp_path):
+    needs(impact, "render", "whole")
     parts = {"files": [f"src/f{i:04d}.py" for i in range(400)], "surface": [], "tests": {f"t/test_{i}.py": [] for i in range(40)},
              "callers": [], "kind": "", "declared": True}
     whole = impact.render(parts, whole=True)
@@ -111,6 +125,7 @@ def test_c5_render_whole_is_not_cut_at_the_limit(tmp_path):
 
 
 def test_c5_per_name_keeps_its_first_ten_and_counts_the_rest(tmp_path):
+    needs(impact, "build", "paths", "symbols", "whole")
     repo = scratch(tmp_path, callers=impact.PER_NAME + 3)
     parts = impact.build(str(repo), kind="", repo="r", paths=[], symbols=["dx_rest_boot"], whole=True)
     entry = [e for e in parts["callers"] if "dx_rest_boot" in e[0]][0]
@@ -140,7 +155,7 @@ def spec_text(files="- `includes/rest.php`", tests="- C1 → tests/Unit/OtherTes
 
 
 def test_c5_a_spec_that_leaves_a_mapped_caller_or_test_out_is_refused():
-    errors = schema.impact_errors(spec_text(), MAP)
+    errors = needs(schema, "impact_errors")(spec_text(), MAP)
     assert len(errors) == 3, errors
     joined = "\n".join(errors)
     assert "tests/Unit/RestTest.php" in joined and "a test of `includes/rest.php`" in joined
@@ -148,6 +163,7 @@ def test_c5_a_spec_that_leaves_a_mapped_caller_or_test_out_is_refused():
 
 
 def test_c5_naming_it_in_files_tests_or_an_unchanged_line_lets_it_through():
+    needs(schema, "impact_errors")
     named = spec_text("- `includes/rest.php`\n- plugin.php\n- `lib/boot.php::dx_rest_boot`",
                       "- C1 → tests/Unit/RestTest.php")
     assert schema.impact_errors(named, MAP) == []
@@ -158,6 +174,7 @@ def test_c5_naming_it_in_files_tests_or_an_unchanged_line_lets_it_through():
 
 
 def test_c5_an_unchanged_line_without_its_why_does_not_count():
+    needs(schema, "impact_errors")
     bare = spec_text("- `includes/rest.php`\n- plugin.php", "- C1 → tests/Unit/RestTest.php", "- lib/boot.php: unchanged,")
     errors = schema.impact_errors(bare, MAP)
     assert len(errors) == 1 and "lib/boot.php" in errors[0]
@@ -171,6 +188,7 @@ def test_c5_check_is_unchanged():
 # --- autopilot.py: the Spec's prompt and the `spec` helper ------------------------
 
 def test_c5_the_spec_prompt_carries_the_map_and_what_g3_asks():
+    needs(ap, "prompt_spec", "impact")
     prompt = ap.prompt_spec("o/r", 7, PRD, issue_type="Bug", impact="Files it touches:\n- `includes/rest.php`")
     assert "- `includes/rest.php`" in prompt
     assert "unchanged, <why>" in prompt and "Spec: impact" in prompt
