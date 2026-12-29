@@ -426,15 +426,20 @@ def person(repo, pr, head, why):
 # a person's merge.
 CHECK_WAIT = "waits for a required check: "
 PENDING_PART = re.compile(r"(?:.*?: )?`([^`]+)` is pending(?: at \S+)?(?:: each criterion's test must fail at the base and pass at the head)?")
+# #1873: a required check GitHub had not created yet (a job with `needs`)
+# is read by G7 as "did not run"; the sweep counts it with the pending ones.
+NOT_RUN_PART = re.compile(r"(?:.*?: )?`([^`]+)` did not run(?: at \S+)?(?:: each criterion's test must fail at the base and pass at the head)?")
 
 
-def pending_names(why):
+def pending_names(why, not_run=False):
     """The check names of a G7 reason (#1623) made only of "`<name>` is
     pending at …" parts (G6's ` (G6)` suffix and the `evidence missing: `
     prefix stripped; "<id>: `<name>` is pending …" and "…: `<name>` is
     pending …" too), in order and once each; None when any part says
     anything else (failed, skipped, did not run, not a required check, a
-    second review missing…) or there is none. Pure."""
+    second review missing…) or there is none. With NOT_RUN (#1873, the
+    sweep's check_wait_due), a "`<name>` did not run …" part counts too:
+    a check GitHub had not created yet. Pure."""
     text = str(why or "").strip()
     if text.endswith(" (G6)"):
         text = text[:-len(" (G6)")]
@@ -442,7 +447,7 @@ def pending_names(why):
         text = text[len("evidence missing: "):]
     names = []
     for part in text.split("; "):
-        m = PENDING_PART.fullmatch(part.strip())
+        m = PENDING_PART.fullmatch(part.strip()) or (NOT_RUN_PART.fullmatch(part.strip()) if not_run else None)
         if not m:
             return None
         names.append(m.group(1))
@@ -537,6 +542,12 @@ def self_test():
     # #1623: only pending checks are a wait, named; anything else is not.
     check("#1623 pending parts give their checks", pending_names("C1: `a` is pending at h; C2: `b` is pending at h (G6)"), ["a", "b"])
     check("#1623 a failed part is no wait", pending_names("C1: `a` is pending at h; C2: `b` concluded failure at h (G6)"), None)
+    check("#1873 a did-not-run part is no wait by default", pending_names("C1: `a` is pending at h; C2: `b` did not run at h (G6)"), None)
+    check("#1873 with not_run, a did-not-run part counts", pending_names("C1: `a` is pending at h; C2: `b` did not run at h (G6)", not_run=True), ["a", "b"])
+    check("#1873 with not_run, Test first's did-not-run reason counts",
+          pending_names("evidence missing: `test-first / Test first` did not run at h: each criterion's test must fail at the base and pass at the head", not_run=True),
+          ["test-first / Test first"])
+    check("#1873 with not_run, a failed part is still no wait", pending_names("C1: `a` did not run at h; C2: `b` concluded failure at h (G6)", not_run=True), None)
     said.clear()
     check("#1623 wait names the checks, clears a person's merge, asks nobody",
           (wait("o/r", 8, "abc", f"{CHECK_WAIT}`a`, `b` at abc"), said[0][:4], said[0][-2]),
