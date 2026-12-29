@@ -46,7 +46,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 LANE = "bugfix-reproduced"
-# #1648 C2: only the signature changes (Opus 5.6); the lane does not.
+# #1648 C2 asks for this line: "a comment, issue, pull request or commit the
+# engine writes with Opus ... names Claude Opus 5.6"; the issue below is one.
 AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 
 

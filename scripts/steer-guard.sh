@@ -30,8 +30,8 @@
 # deciders.py is (.dx-central by default).
 set -euo pipefail
 
-# #1648 C2: the comments below sign as Claude Opus 5.6; only that line
-# changed, no label, check or permission.
+# #1648 C2 asks for the AI line of the three comments below: "a comment ...
+# the engine writes with Opus ... names Claude Opus 5.6".
 
 # Fail closed (#1205): a label whose adder could not be verified, even
 # after the reset, comes off, so the sweep never acts on it; the comment
