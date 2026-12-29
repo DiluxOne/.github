@@ -92,3 +92,27 @@ def test_c2_no_opus_5_5_left_outside_recorded_history():
             continue
         left += [f"{rel}: {ln.strip()}" for ln in text.splitlines() if "Claude Opus 5.5" in ln and ln.strip() != KEPT]
     assert left == []
+
+
+OLD_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+NEW_LINE = f"🤖 AI-generated · {SIGNED}"
+
+
+def test_c3_a_retry_comment_signed_as_either_is_read_without_its_line():
+    ap = autopilot()
+    for signed in (OLD_LINE, NEW_LINE):
+        body = f"{ap.RETRY}\nIt ran out of turns.\n\n{signed}"
+        note = ap.retry_note([{"author": {"login": ap.BOT_LOGINS[0]}, "createdAt": "2026-12-19T01:00:00Z", "body": body}])
+        assert note == "It ran out of turns.\n", signed
+        # Someone else's look-alike is still never read, whatever line it carries.
+        assert ap.retry_note([{"author": {"login": "mallory"}, "createdAt": "2026-12-19T01:00:00Z", "body": body}]) == ""
+
+
+def test_c3_set_tested_keeps_either_line_at_the_end_of_a_body():
+    ap = autopilot()
+    for signed in (OLD_LINE, NEW_LINE):
+        body = f"## 📝 What changes\n\nx\n\n## 🧪 How I tested it\n\n{ap.TESTED}\n_later_\n\n{signed}\n"
+        out = ap.set_tested(body, "Ran the tests.")
+        assert out.rstrip().endswith(signed), signed
+        assert "Ran the tests." in out and "_later_" not in out
+        assert out.count("🤖 AI-generated") == 1

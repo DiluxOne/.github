@@ -5041,6 +5041,10 @@ RETRY_CHARS = 12000
 UNFINISHED = "<!-- dx-autopilot-unfinished -->"
 TESTED = "<!-- dx-tested -->"
 AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
+# #1648 C3: the line it signed with before, still read as its own where the
+# exact line is matched (set_tested, retry_note).
+AI_LINE_5_5 = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
+AI_LINES = (AI_LINE, AI_LINE_5_5)
 # How a commit names the model that wrote it (#491): never as a co-author.
 ASSISTED = "Assisted-by: Claude Opus 5.6 (Anthropic)"
 TYPES = {"bug": "fix", "feature": "feat", "docs": "docs"}
@@ -5349,7 +5353,8 @@ def set_tested(pr_body, text):
         return pr_body
     head, rest = pr_body.split(TESTED, 1)
     tail = rest.split("\n## ", 1)
-    after = ("\n## " + tail[1]) if len(tail) > 1 else ("\n\n" + AI_LINE if AI_LINE in rest else "")
+    signed = next((line for line in AI_LINES if line in rest), "")
+    after = ("\n## " + tail[1]) if len(tail) > 1 else ("\n\n" + signed if signed else "")
     return f"{head}{TESTED}\n{text.strip()}\n{after}"
 
 
@@ -8233,7 +8238,10 @@ def retry_note(comments):
     last = max(own, key=_at, default=None)
     if not last or not last["body"].startswith(RETRY):
         return ""
-    return last["body"][len(RETRY):].replace(AI_LINE, "").strip() + "\n"
+    note = last["body"][len(RETRY):]
+    for line in AI_LINES:
+        note = note.replace(line, "")
+    return note.strip() + "\n"
 
 
 def silent_log_line(job_line, verify_tail, check_line):
@@ -13870,6 +13878,9 @@ A class on html.
     check("C3: an earlier run's stop does not count for this one", stopped_since([dict(bot_stop, createdAt="2026-10-11T09:00:00Z")], t0), False)
     check("C5: the transcript loses tokens and keys", scrub("t=ghs_" + "a" * 36 + " k=sk-ant-" + "b" * 30 + " ok"), "t=[redacted] k=[redacted] ok")
     check("tested: the section is filled, the rest kept", ("Ran make test." in set_tested(body, "Ran make test."), "## 🎯" in set_tested(body, "x"), AI_LINE in set_tested(body, "x")), (True, True, True))
+    old_signed = f"## 🧪 How I tested it\n\n{TESTED}\n_later_\n\n{AI_LINE_5_5}\n"
+    check("#1648 C3: a body signed as Opus 5.5 keeps its line at the end",
+          set_tested(old_signed, "Ran it.").rstrip().endswith(AI_LINE_5_5), True)
     # #126: the run's tokens and its end, read from the workflow itself.
     check("C4 (#126): the last resort's comment asks a person, and links the run", (last_resort_comment("u").startswith(SILENT), "needs-human" in last_resort_comment("u"), "(u)" in last_resort_comment("u")), (True, True, True))
     import tempfile
