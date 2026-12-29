@@ -90,3 +90,8 @@ def test_the_workflows_read_records_only_through_the_script():
     cr = yaml.safe_load((ROOT / ".github/workflows/claude-review.yml").read_text(encoding="utf-8"))
     brief = next(s for s in cr["jobs"]["second-review"]["steps"] if s.get("id") == "second-brief")["run"]
     assert "second-review.py earlier" in brief and 'EARLIER="$RUNNER_TEMP/second-earlier.txt"' in brief
+
+
+def test_the_scripts_own_self_test_passes():
+    done = subprocess.run([sys.executable, str(SCRIPT), "--test"], capture_output=True, text=True, cwd=ROOT)
+    assert done.returncode == 0, done.stdout + done.stderr

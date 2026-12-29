@@ -56,6 +56,17 @@ name: Merge verdict
 #
 # #1738: a verdict that rule failed for a refusal a fix round fixes asks,
 # in the job `asks` after it (below), never in the key's job.
+#
+# #1759: one second review in force per head. Before its own, the job
+# reads the head's records through main's scripts/second-review.py:
+# dilux-bot's dx-second-review comments and dilux-gate's own `Merge
+# verdict` records, any other's counting as none. With an answered one, no
+# second review runs and G7 decides with it; with none, its own runs (its
+# brief with the earlier answers and the issue's answers from those who
+# decide, as data), and its record is the one G7 decides with. The record
+# G7 decides with goes out whole in the verdict (SECOND). An ask an earlier
+# head answered `yes`, whose file has no diff since and whose sealed issue
+# did not change, is kept (second-review.py kept), never over a block.
 
 on:
   workflow_run:
