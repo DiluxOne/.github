@@ -74,7 +74,7 @@ inputs:
   model:
     description: The model the job is about to use, so that a limit of that model alone is seen too
     required: false
-    default: claude-opus-5-5
+    default: claude-opus-5-6
   skip:
     description: Secrets refused for their limit earlier in this job, "NAME[@RESET] ...", passed over without a call
     required: false

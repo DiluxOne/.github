@@ -261,7 +261,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       - name: Claude writes the test and the fix
         id: agent
@@ -274,7 +274,7 @@ jobs:
           github_token: ${{ github.token }}
           prompt: ${{ steps.task.outputs.prompt }}
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 120
             --max-budget-usd ${{ needs.plan.outputs.budget || '10' }}
             --allowedTools "Bash,Read,Edit,Write,Glob,Grep"

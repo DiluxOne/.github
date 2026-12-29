@@ -260,7 +260,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       # The replay reads each case's pinned issue title and body from its
       # cases.json and never calls gh for the issue (b2a2e8c). The job's own

@@ -98,7 +98,7 @@ review:
 # the Spec without seeing the first review's answer, and says whether the
 # reasons' tests prove them (claude-review.yml, job second-review). Only the
 # organisation sets it: a repository cannot pick its own second reviewer.
-second-review: { model: claude-opus-5-5, effort: high }
+second-review: { model: claude-opus-5-6, effort: high }
 
 # The most one review run may spend, in USD. A repository can lower or raise it.
 budget-usd: 3

@@ -924,7 +924,7 @@ jobs:
           token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
           token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
-          model: claude-opus-5-5
+          model: claude-opus-5-6
 
       - name: Diagnose
         id: diag
@@ -956,7 +956,7 @@ jobs:
             characters), and `detail`: what is wrong, where (file and line), what it must do instead,
             and the line of the output that shows it. Change nothing.
           claude_args: |
-            --model claude-opus-5-5
+            --model claude-opus-5-6
             --max-turns 30
             --max-budget-usd 1
             --allowedTools "Read,Glob,Grep"
