@@ -241,7 +241,8 @@ def blocker(board, state="FAILURE"):
 
 def test_c4_with_its_tries_spent_it_waits_on_the_limit_never_a_round(ap):
     runs = [run(1), run(2), run(3)]
-    steps = steps_at(ap, [JOB], runs, epoch(ENDED) + 7200)
+    # Past the reset, within one more window of the limit: still the limit's.
+    steps = steps_at(ap, [JOB], runs, epoch(ENDED) + 3600 + ap.API_LIMIT_SPENT_WAIT - 60)
     assert [s["step"] for s in steps] == ["limit"], steps
     # Spent before the reset too: it says so at once, never "runs again then".
     assert [s["step"] for s in steps_at(ap, [JOB], runs, epoch(ENDED) + 60)] == ["limit"]
@@ -264,3 +265,62 @@ def test_c4_the_board_says_it_waits_on_the_limit_and_names_the_job():
     # Another head's, or a head whose checks are green again: not this wait.
     assert JOB not in blocker(dict(spent, api_limit_head="b" * 40))[1][0]
     assert JOB not in blocker(spent, state="SUCCESS")[1][0]
+
+
+# The review of #1869 -----------------------------------------------------------
+
+def test_a_spent_limit_ends_in_the_counted_fix_after_one_more_window(ap):
+    """A spent `limit` is no wait with no end: one more window past its
+    reset, it is the counted fix it was before #1640, whose usual stop names
+    a person, and the sweep's board-only call takes its keys off."""
+    runs = [run(1), run(2), run(3)]
+    steps = steps_at(ap, [JOB], runs, epoch(ENDED) + 3600 + ap.API_LIMIT_SPENT_WAIT)
+    assert [s["step"] for s in steps] == ["fix"], steps
+    assert [s["check"] for s in ap.red_checks_of(steps)] == [JOB]
+    wrote = []
+    state = {"api_limit_head": HEAD, "api_limit_checks": [JOB], "api_limit_spent": True}
+    ap.head_checks_apply("o/r", 5, 7, HEAD, [s for s in steps if s["step"] != "fix"], call=lambda *a: "",
+                         board=lambda *a, **k: wrote.append((a, k)), state=state, limit_board=True)
+    assert {"api_limit_checks": None, "api_limit_head": None, "api_limit_reset": None, "api_limit_spent": None} in \
+        [k for a, k in wrote if a[1] == 5]
+
+
+def test_a_limited_job_beside_a_red_product_check_keeps_the_product_s_round(ap):
+    runs = [run(1), run(10, name=PRODUCT, log="FAILED tests/test_a.py::test_b - AssertionError\n1 failed"),
+            run(11, name=PRODUCT, log="FAILED tests/test_a.py::test_b - AssertionError\n1 failed")]
+    steps = steps_at(ap, [JOB, PRODUCT], runs, epoch(ENDED) + 60)
+    assert sorted(s["step"] for s in steps) == ["fix", "limit-wait"], steps
+    assert [s["check"] for s in ap.red_checks_of(steps)] == [PRODUCT]
+
+
+def _rollup(*names):
+    return {"state": "FAILURE", "contexts": {"nodes": [{"__typename": "CheckRun", "name": n, "conclusion": "FAILURE"} for n in names]}}
+
+
+def test_the_limit_line_never_hides_another_red_check():
+    w = _load("waiting_1869", ROOT / "scripts" / "waiting.py")
+    # The product's own round ran at this head (`own_fix_head`, #1318), and the rounds are spent.
+    spent = {"api_limit_checks": [JOB], "api_limit_head": HEAD, "api_limit_reset": int(epoch(ENDED) + 3600), "api_limit_spent": True,
+             "own_fix_head": HEAD}
+    w.board_of = lambda item, read_all=None: (spent, True)
+
+    def of(*names):
+        pr = {"number": 9, "isDraft": False, "author": {"login": "dilux-bot"}, "labels": {"nodes": [{"name": "autopilot"}]},
+              "closingIssuesReferences": {"nodes": []}, "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": _rollup(*names)}}]}}
+        return w.blocker_of(pr, rounds=0, deciders=[])
+    # Alone (the engine's verdict red with it counts for nothing): the limit's.
+    verdict = w._verdict_check()[0]
+    what, who = of(JOB, *([verdict] if verdict else []))
+    assert JOB in what and who == w.RATE_LIMIT_WHO, what
+    # A product's check red beside it, the rounds spent: the red-check rule, a person.
+    what, who = of(JOB, PRODUCT)
+    assert what == w.ROUNDS_SPENT and who == w.MAINTAINER, (what, who)
+    assert w.people({"author": {"login": "x"}}, who, ["maintainer"]) == ["maintainer"]
+
+
+def test_the_sweep_s_cheap_read_is_named_not_matched_by_its_wording(ap):
+    """_limit_stop reads the rest only when the lean read ends at
+    LIMIT_NONE_FAILED, a constant, never a prefix of its wording."""
+    lean = {"accepted": True, "labels": [], "busy": False, "board": {"red_checks": [{"check": "?"}], "red_checks_head": HEAD}}
+    assert ap.limit_stop_step(stopped(), {}, True, lean, [], []) == ("keep", ap.LIMIT_NONE_FAILED)
+    assert 'startswith("no check failed")' not in inspect.getsource(ap._limit_stop)

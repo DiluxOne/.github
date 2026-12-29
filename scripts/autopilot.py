@@ -4455,7 +4455,7 @@ def limit_stop_step(pr, board, intact, issue, runs, required, policy_cap=5):
     if absent:
         return "keep", f"`{absent[0]}` is required and absent at the head"
     if not limited:
-        return "keep", "no check failed on GitHub's API rate limit at the head"
+        return "keep", LIMIT_NONE_FAILED
     if issue.get("intact") is False:
         return "keep", "its issue's board was edited by hand"
     red = [str(c.get("check")) for c in red_checks_of_board(issue.get("board"), head)]
@@ -4471,6 +4471,9 @@ def limit_stop_step(pr, board, intact, issue, runs, required, policy_cap=5):
         return "", "its issue is not accepted, is claimed or has a run in progress: left to the next sweep"
     names = ", ".join(f"`{n}`" for n in red)
     return "lift", f"stopped only for {names}, which failed on GitHub's API rate limit and succeeded at the same head: it goes on"
+
+
+LIMIT_NONE_FAILED = "no check failed on GitHub's API rate limit at the head"
 
 
 def sweep_limit_stops(repo, pol, var):
@@ -4506,7 +4509,9 @@ def _limit_stop(repo, node, labels, pol, var):
     pr = {"labels": labels, "head": head, "by_bot": True, "kind": "agent", "body": BODY_ANY}
     lean = {"accepted": True, "labels": [], "busy": False, "board": {"red_checks": [{"check": "?"}], "red_checks_head": head}}
     cheap = limit_stop_step(pr, st, intact, lean, [], [])
-    if not cheap[1].startswith("no check failed"):
+    # The lean read stops at LIMIT_NONE_FAILED when nothing else keeps it
+    # (no check runs were given): only then is the rest worth reading.
+    if cheap != ("keep", LIMIT_NONE_FAILED):
         print(f"#{n}: keep: {cheap[1]}")
         return
     info = pr_json(repo, n, "body,closingIssuesReferences,comments")
@@ -10863,6 +10868,10 @@ def test_failed(log):
 # more. Counted from GitHub's check runs of that name at that head (every
 # attempt, `filter=all`), never from a state of the sweep's own.
 CANCELLED_TRIES, FAILED_TRIES = 3, 2
+# #1640: how long past its reset a check GitHub's API limit cut at every
+# try still waits on the limit (one more window of the primary limit), before
+# it is the counted fix its failure was before, which ends in the usual stop.
+API_LIMIT_SPENT_WAIT = 3600
 GREEN_CONCLUSIONS = ("success", "neutral", "skipped")
 CANCELLED_CONCLUSIONS = ("cancelled", "timed_out")
 FAILED_CONCLUSIONS = ("failure", "startup_failure")
@@ -10975,7 +10984,8 @@ def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=Fal
     test (api_limited) is a `limit-wait` (with `reset`, api_limit_reset)
     until the limit reset at NOW (epoch seconds; None, the clock's): no
     re-run and never a fix round; then a `rerun` below CANCELLED_TRIES;
-    with them spent, a `limit` (with `reset`), never a `fix`.
+    with them spent, a `limit` (with `reset`), never a `fix`, until
+    API_LIMIT_SPENT_WAIT past the reset; after it, the counted `fix`.
     Pure but for org.yml and the clock."""
     now = time.time() if now is None else now
     if required is None or runs is None or busy is None:
@@ -11044,10 +11054,14 @@ def head_check_steps(required, runs, busy, notes=None, board=None, pool_busy=Fal
                                   why=f"`{name}` failed on GitHub's API rate limit (attempt {counted} of {CANCELLED_TRIES}): "
                                       f"it runs again once the limit resets, at {when}, and no fix round starts"))
                 continue
-            if counted >= CANCELLED_TRIES:
-                steps.append(dict(base, step="limit", reset=int(reset or now),
+            if counted >= CANCELLED_TRIES and reset is not None and now < reset + API_LIMIT_SPENT_WAIT:
+                # Its tries spent: it waits one more window of the limit at
+                # most, then is the counted fix below, as before #1640: the
+                # usual stop, which names a person, never a wait with no end.
+                until = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(reset + API_LIMIT_SPENT_WAIT))
+                steps.append(dict(base, step="limit", reset=int(reset),
                                   why=f"`{name}` failed on GitHub's API rate limit at each of its {len(tries)} attempts at this head: "
-                                      "it waits on the limit, and no fix round starts"))
+                                      f"it waits on the limit until {until}, and no fix round starts before then"))
                 continue
         if cut or runner:
             if counted < CANCELLED_TRIES:
