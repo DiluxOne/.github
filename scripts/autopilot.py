@@ -2750,17 +2750,17 @@ def infra_rerun_step(board, run):
     """What the hourly sweep does for an issue whose run the infrastructure
     failed (#1062 C4, `infra_rerun` on its board, the maintainer's answer B
     1): `rerun` its failed jobs once that run (`run`, the API's) completed
-    failed (or cancelled: a runner GitHub shut down, #1894, whose jobs
-    GitHub's rerun-failed-jobs runs again too), `clear` the key once it
-    completed otherwise, "" while it runs, cannot be read, or no key is
-    there. Returns (what, why). Pure."""
+    failed (or cancelled when the end found its runner shut down,
+    `infra_shutdown` on the board, #1894: a person's cancel stays cleared),
+    `clear` the key once it completed otherwise, "" while it runs, cannot
+    be read, or no key is there. Returns (what, why). Pure."""
     if not isinstance(board, dict) or not board.get("infra_rerun"):
         return "", "no run waits for a re-run"
     if not isinstance(run, dict):
         return "", "the run could not be read: the next sweep tries again"
     if run.get("status") != "completed":
         return "", "the run has not completed yet"
-    if run.get("conclusion") in ("failure", "cancelled"):
+    if run.get("conclusion") == "failure" or (run.get("conclusion") == "cancelled" and board.get("infra_shutdown")):
         return "rerun", "the infrastructure failed a job of the run, which has completed: its failed jobs run again"
     return "clear", f"the run completed ({run.get('conclusion') or 'no conclusion'}): nothing to re-run"
 
@@ -15186,8 +15186,9 @@ Clamp the value in Sum::add.
     check("#1062 C4 infra_rerun_step: once the run completed",
           [infra_rerun_step({"infra_rerun": 1}, r)[0] for r in (None, {"status": "queued"}, {"status": "completed", "conclusion": "failure"},
                                                                  {"status": "completed", "conclusion": "success"})], ["", "", "rerun", "clear"])
-    check("#1894 infra_rerun_step: a cancelled run (a runner GitHub shut down) runs again too",
-          infra_rerun_step({"infra_rerun": 1}, {"status": "completed", "conclusion": "cancelled"})[0], "rerun")
+    check("#1894 infra_rerun_step: a cancelled run runs again only when its runner was shut down",
+          (infra_rerun_step({"infra_rerun": 1, "infra_shutdown": True}, {"status": "completed", "conclusion": "cancelled"})[0],
+           infra_rerun_step({"infra_rerun": 1}, {"status": "completed", "conclusion": "cancelled"})[0]), ("rerun", "clear"))
     check("#1894 runner_shut_down: the work job and its agent's step cancelled, or the step with no outcome",
           (runner_shut_down("cancelled", "cancelled"), runner_shut_down("cancelled", ""), runner_shut_down("failure", ""),
            runner_shut_down("cancelled", "failure"), runner_shut_down("success", "success")), (True, True, False, False, False))
@@ -18711,7 +18712,9 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         said = (f"A job of this run failed for the infrastructure (attempt {attempt}): {quoted_line(line)}. "
                 f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked (#1062).")
         if number and run_id.isdigit():
-            set_board(repo, number, infra_rerun=int(run_id))
+            # #1894: a runner GitHub shut down leaves the run `cancelled`;
+            # `infra_shutdown` tells the sweep to re-run it all the same.
+            set_board(repo, number, infra_rerun=int(run_id), infra_shutdown=True if cause == "shutdown" else None)
     elif number and infra_retry_left(repo, number):
         # #1439 C3: past the run's own re-runs, retried by time while
         # INFRA_RETRIES are left: `infra_retry` on the issue's board, the
@@ -18719,7 +18722,7 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         spent = infra_retries_of(board_state(repo, number)[0])
         why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt})." if cause == "network"
                else f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs.")
-        set_board(repo, number, infra_rerun=None,
+        set_board(repo, number, infra_rerun=None, infra_shutdown=None,
                   infra_retry={"run": run_id, "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                                "why": infra_class(line) or cause or "infrastructure"})
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body", infra_retry_comment(why, line, run_url, spent))
@@ -18742,7 +18745,7 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")
         if number:
             try:
-                set_board(repo, number, infra_rerun=None)
+                set_board(repo, number, infra_rerun=None, infra_shutdown=None)
             except RuntimeError as err:
                 print(f"::warning::{err}")
     print(said)
@@ -21574,7 +21577,7 @@ def main(argv):
                    stop_body(why, f"::error::{why}", "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", url))
                 gh("issue", "edit", str(number), "--repo", repo, "--add-label", "needs-human")
         if what in ("rerun", "clear"):
-            set_board(repo, number, infra_rerun=None)
+            set_board(repo, number, infra_rerun=None, infra_shutdown=None)
         return 0
     if argv[:2] == ["sweep", "infra-retry"]:
         # #1439 C3: issue NUMBER's work the infrastructure failed past its
@@ -23007,14 +23010,16 @@ def main(argv):
         if network:
             return infra_end(repo, number, target, network, attempt, network_line, run_url, cause="network")
         infra_line = "" if stopped or asked else infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, lost_jobs(os.environ))
+        shutdown = ""
         # #1894: a runner GitHub shut down ends the work job and its
         # agent's step `cancelled`: its log's shutdown line, and only that,
         # makes it the infrastructure's failure too.
         if not infra_line and not stopped and not asked and runner_shut_down(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
             infra_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["work"], shutdown_failure, conclusions=("cancelled",))
+            shutdown = "shutdown" if infra_line else ""
         infra = infra_plan(attempt, infra_line)
         if infra:
-            return infra_end(repo, number, target, infra, attempt, infra_line, run_url)
+            return infra_end(repo, number, target, infra, attempt, infra_line, run_url, cause=shutdown)
         engine = held_back and prepr_verdict == ENGINE
         tail_file = os.environ.get("PREPR_TAIL", "")
         tail = open(tail_file, encoding="utf-8", errors="replace").read() if held_back and tail_file and os.path.exists(tail_file) else ""

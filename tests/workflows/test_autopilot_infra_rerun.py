@@ -75,6 +75,9 @@ def test_the_sweep_reruns_a_completed_run_only():
     assert ap.infra_rerun_step({"infra_rerun": 55}, {"status": "completed", "conclusion": "failure"})[0] == "rerun"
     assert ap.infra_rerun_step({"infra_rerun": 55}, {"status": "completed", "conclusion": "success"})[0] == "clear"
     assert ap.infra_rerun_step({"infra_rerun": 55}, {"status": "completed", "conclusion": "cancelled"})[0] == "clear"
+    # #1894: a run whose runner GitHub shut down ends cancelled; the end
+    # marks it `infra_shutdown`, and only then does the sweep re-run it.
+    assert ap.infra_rerun_step({"infra_rerun": 55, "infra_shutdown": True}, {"status": "completed", "conclusion": "cancelled"})[0] == "rerun"
     assert ap.infra_rerun_step({"infra_rerun": 55}, None)[0] == ""
     # While a re-run waits, the sweep does not start the issue anew.
     assert "infra_rerun" in ap.SWEEP_HELD_KEYS
@@ -84,7 +87,7 @@ class World:
     """Issue #7 of o/r and its autopilot draft #8, in a continue run whose
     work job lost its runner at ATTEMPT: gh stood in, logging the calls."""
 
-    def __init__(self, tmp_path, monkeypatch, attempt, log=SHUTDOWN):
+    def __init__(self, tmp_path, monkeypatch, attempt, log=SHUTDOWN, conclusion="failure"):
         self.fx = tmp_path / "fx"
         self.fx.mkdir()
         self.calls = []
@@ -110,7 +113,7 @@ class World:
             if a[:2] == ["pr", "view"]:
                 return json.dumps({"body": BODY, "isDraft": True, "headRefOid": "a" * 40})
             if a[:1] == ["api"] and a[1] == f"repos/o/r/actions/runs/55/attempts/{attempt}/jobs":
-                return json.dumps({"jobs": [{"id": 900, "name": "Autopilot / Autopilot (continue) · the work", "conclusion": "failure"},
+                return json.dumps({"jobs": [{"id": 900, "name": "Autopilot / Autopilot (continue) · the work", "conclusion": conclusion},
                                             {"id": 901, "name": "Autopilot / Autopilot · the Spec", "conclusion": "skipped"}]})
             if a[:2] == ["api", "repos/o/r/actions/jobs/900/logs"]:
                 return log
@@ -167,6 +170,20 @@ def test_a_lost_runner_that_is_not_the_infrastructure_continues_as_before(tmp_pa
     w.end()
     assert w.verdict() == "continue"
     assert w.labelled("autopilot:continue") and not w.labelled("needs-human")
+
+
+def test_a_runner_shut_down_marks_the_board_for_the_sweep(tmp_path, monkeypatch):
+    # #1894: the work job and its agent's step cancelled, the log shows the
+    # runner's shutdown: `infra_rerun` and `infra_shutdown`, so the sweep
+    # re-runs the cancelled run; a person's cancel would leave no mark.
+    w = World(tmp_path, monkeypatch, 1, conclusion="cancelled")
+    monkeypatch.setenv("WORK_RESULT", "cancelled")
+    monkeypatch.setenv("AGENT_OUTCOME", "cancelled")
+    assert w.end() == 0
+    assert w.verdict() == "rerun"
+    st, intact = w.ap.board_state("o/r", 7)
+    assert intact and st.get("infra_rerun") == 55 and st.get("infra_shutdown") is True
+    assert w.ap.infra_rerun_step(st, {"status": "completed", "conclusion": "cancelled"})[0] == "rerun"
 
 
 def test_the_sweep_reruns_the_failed_jobs_and_clears_the_key(tmp_path, monkeypatch):
