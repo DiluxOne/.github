@@ -8754,11 +8754,14 @@ SECOND_MARK = "<!-- dx-second-review -->"
 SECOND_RECORD = re.compile(r"<!-- dx-second-review-record (\{.*?\}) -->")
 
 
-def second_record(answer, head):
+def second_record(answer, head, prd=None):
     """The second review's record (#1391), from its structured ANSWER, for
     HEAD: {sha, blocking, proves, tests, summary}. None when the model gave
     no answer (#1624): the answer missing, not an object, or its `blocking`
-    not a boolean; nothing is recorded for it, and the job fails. Pure."""
+    not a boolean; nothing is recorded for it, and the job fails. PRD
+    (#1759): the PRD hash of the issue it read (receipts.prd_hash), kept
+    in the record as `prd` when given, so a later head can tell the issue
+    did not change. Pure."""
     if not isinstance(answer, dict) or not isinstance(answer.get("blocking"), bool):
         return None
     proves = answer.get("proves") if isinstance(answer.get("proves"), dict) else {}
@@ -8779,7 +8782,8 @@ def second_record(answer, head):
             # #1877: every answer, however many asks: one cut off reads as
             # not asked, and holds a change the issue asked for.
             "asked": asked,
-            "summary": one_line(str(answer.get("summary") or ""), 1500)}
+            "summary": one_line(str(answer.get("summary") or ""), 1500),
+            **({"prd": str(prd)[:64]} if prd else {})}
 
 
 def second_unanswered(record):
@@ -15492,7 +15496,9 @@ def engine_cli(mode, repo, pol):
     engine-verdict: engine_verdict on PR at HEAD_SHA, FILES and WIDENING
       (files of lines; WIDENING missing: unknown), SEALED (`match` when
       receipts.py verify-prd said so), ANSWER (the second review's
-      structured answer of this job, a file; missing: none) -> state, why.
+      structured answer of this job, a file; missing: none), RECORD (#1759
+      C1: the head's record in force, or this job's own, a JSON file; it
+      wins over ANSWER) -> state, why.
     engine-carry: a merge group's (HEAD_BRANCH) verdict carried from its
       pull request's head, by dilux-gate (APP_ID, or org.yml's
       identities.gate.id; carried_verdict)."""
@@ -15546,6 +15552,14 @@ def engine_cli(mode, repo, pol):
         except ValueError:
             answer = None
         record = second_record(answer, head)
+    if os.environ.get("RECORD") and os.path.exists(os.environ["RECORD"]):
+        # #1759 C1: the head's record in force (scripts/second-review.py
+        # in-force), or this job's own, already built: the one published.
+        try:
+            got = json.loads(open(os.environ["RECORD"], encoding="utf-8").read() or "null")
+        except ValueError:
+            got = None
+        record = got if isinstance(got, dict) and got.get("sha") == head else record
     widening = read_lines("WIDENING") if os.environ.get("WIDENING") and os.path.exists(os.environ["WIDENING"]) else None
     state, why = engine_verdict(pol, pull, head, default, read_lines("FILES"), widening, issue,
                                 os.environ.get("SEALED", "") == "match", required, checks, record)
