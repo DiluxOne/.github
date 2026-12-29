@@ -160,7 +160,11 @@ def test_c1_the_cli_reads_autopilot_and_writes_the_head_only_summary(fresh, tmp_
            "NUMBER": "7", "GITHUB_STEP_SUMMARY": str(summary), "AUTOPILOT": "1"}
     planned = subprocess.run(["python3", str(ROOT / "scripts" / "test-first.py"), "plan"], env=env, capture_output=True, text=True)
     assert planned.returncode == 0, planned.stdout + planned.stderr
-    out = dict(line.split("=", 1) for line in planned.stdout.splitlines() if "=" in line and line.split("=", 1)[0] in ("tests", "type", "result"))
+    out = {}
+    for line in planned.stdout.splitlines():
+        key, sep, value = line.partition("=")
+        if sep and key in ("tests", "type", "result"):
+            out[key] = value
     assert out["result"] == "run" and out["type"] == "head"
     ran = subprocess.run(["python3", str(ROOT / "scripts" / "test-first.py"), "run"], env={**env, "TESTS": out["tests"], "TYPE": "head"},
                          capture_output=True, text=True)
