@@ -145,3 +145,22 @@ def test_c4_the_decision_reads_the_policy_at_the_base_commit():
     assert 'contents/.github/review-policy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/test-first-policy.yml"' in flow
     assert 'TEST_FIRST_POLICY="$RUNNER_TEMP/test-first-policy.yml"' in flow
     assert "BASE: ${{ (inputs.base-sha || github.event.pull_request.base.sha) }}" in flow
+
+
+def test_c5_an_entry_that_names_a_check_is_proved_by_that_check_alone_on_a_chore():
+    checked = SPEC.replace(TEST, "tests/workflows/test_gate.py")
+    files = {"scripts/x.py", "tests/workflows/test_gate.py"}
+    assert ap.check_names(DECL, "tests/workflows/test_gate.py", "chore", REQUIRED) == [SCRIPTS]
+    # "Test first" green proves nothing of it.
+    ok, why = decide({TEST_FIRST: "success", SCRIPTS: "failure"}, body=checked, head=files)
+    assert ok is False and why == f"C1: `{SCRIPTS}` concluded failure at {SHA} (G6)"
+    assert ap.fixable_refusal(why) == ""
+    ok, why = decide({TEST_FIRST: "success"}, body=checked, head=files)
+    assert ok is False and why == f"C1: `{SCRIPTS}` did not run at {SHA} (G6)"
+    # Its own check green proves it, whatever "Test first" says.
+    ok, why = decide({TEST_FIRST: "failure", SCRIPTS: "success"}, body=checked, head=files)
+    assert ok is True, why
+
+
+def test_c5_a_kept_test_is_never_proved_by_test_first():
+    assert ap.kept_problem(DECL, TEST, "chore", REQUIRED, {TEST_FIRST: "success"}, f" at {SHA}").startswith(f"`{TEST_FIRST}` runs only")
