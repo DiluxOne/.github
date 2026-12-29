@@ -96,7 +96,9 @@ def test_c4_a_refactor_whose_test_a_required_check_ran_is_met():
     assert unmet(UNIT_TEST, {c: "success" for c in PHP}, required, "refactor") == []
     bare = {"tests": [{"paths": ["tests/**"], "way": "unit"}]}
     why = ap.criteria_unmet(spec(UNIT_TEST), {UNIT_TEST}, {UNIT_TEST}, {}, required, bare, "refactor", HEAD)
-    assert why and "names no `check:`" in why[0][1] and "`tests/**`" in why[0][1], why
+    # #1847: an entry with no `check:` is "Test first"'s, whatever the type;
+    # not required, it is named as such.
+    assert why == [("C1", "C1: `test-first / Test first` is not a required check")], why
 
 
 def test_c5_a_spec_under_tests_E2E_gets_the_browser_way_and_its_check():

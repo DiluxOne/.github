@@ -4,7 +4,14 @@ name: Test first
 # `feat` pull request carries a test that fails at its base and passes at
 # its head; the review checks the rule too. Every other type (`docs`,
 # `style`, `ci`, `chore`, `refactor`, ...) passes, running nothing, and says
-# why. scripts/test-first.py decides, and says what each case means.
+# why, but the autopilot's (#1847): its pull request of any type runs, at the
+# head only, the tests it adds or changes whose entry (read at the base)
+# names no `check:`, and they must pass there, since no other required check
+# runs them and gate G7 takes this check as their proof. It is the
+# autopilot's when it carries the label `autopilot`, its author is
+# vars.DX_BOT_LOGIN and its head is this repository (org-pull-request.yml's
+# test for the autopilot's jobs): never a person's or a fork's.
+# scripts/test-first.py decides, and says what each case means.
 #
 # Where a repository's tests are and how they run is data, never written
 # here: its `test-first:` declaration (its kind's pack, kinds/<kind>/pack.yml,
@@ -18,6 +25,7 @@ name: Test first
 #
 #   plan  reads the title (through env:), the files the pull request adds or
 #         changes and the declaration; runs nothing of the pull request's.
+#         AUTOPILOT (#1847) is set from GitHub's fields alone, through env:.
 #         It fails when a `fix` or `feat` pull request carries no test (a
 #         release scenario, a fixture or an expected output is never one),
 #         or the repository declares no `test-first:`, saying how to.
@@ -123,6 +131,9 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           CENTRAL: .dx-central
           DECLARATION_AT_BASE: ${{ inputs.declaration-at-base && '1' || '' }}
+          # #1847: the autopilot's own pull request (never a person's or a
+          # fork's), whose check-less tests run at the head whatever its type.
+          AUTOPILOT: ${{ (contains(github.event.pull_request.labels.*.name, 'autopilot') && github.event.pull_request.user.login == vars.DX_BOT_LOGIN && github.event.pull_request.head.repo.full_name == github.repository) && '1' || '' }}
         run: |
           set -euo pipefail
           BASE=$(git rev-parse HEAD^1) HEAD=$(git rev-parse HEAD)
