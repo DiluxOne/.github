@@ -166,8 +166,10 @@ def test_c2_the_hourly_sweep_runs_the_pass(ap, tmp_path):
     sys.path.insert(0, str(ROOT / "tests" / "workflows"))
     from steps import run as run_step, steps_of
     names = [(job, s.get("name")) for job, s in steps_of("autopilot-sweep.yml")]
-    rerun = next(i for i, (_, n) in enumerate(names) if n == "Run again a job the rate limit stopped")
-    lift = next(i for i, (_, n) in enumerate(names) if n == "Lift a stop made only for the API rate limit")
+    rerun = next((i for i, (_, n) in enumerate(names) if n == "Run again a job the rate limit stopped"), None)
+    lift = next((i for i, (_, n) in enumerate(names) if n == "Lift a stop made only for the API rate limit"), None)
+    assert rerun is not None, "the sweep has no step that runs again a job the rate limit stopped"
+    assert lift is not None, "the sweep has no step that lifts a stop made only for the API rate limit"
     assert names[lift][0] == names[rerun][0] and lift > rerun, "the pass runs after the rate limit's re-runs"
     s = steps_of("autopilot-sweep.yml")[lift][1]
     ran = run_step(s, tmp_path, stubs={"gh": "echo '{}'", "python3": "exit 0"}, env={"REPO": "o/r"})
