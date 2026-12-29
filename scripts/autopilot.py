@@ -8776,7 +8776,9 @@ def second_record(answer, head):
             "proves": {k: proves.get(k) is True for k in ("access", "no-way-back")},
             "tests": {k: [str(p)[:200] for p in (tests.get(k) or []) if isinstance(p, str)][:5] for k in ("access", "no-way-back")},
             "widens": [one_line(w, 300) for w in widens if isinstance(w, str) and w.strip()][:20],
-            "asked": dict(list(asked.items())[:40]),
+            # #1877: every answer, however many asks: one cut off reads as
+            # not asked, and holds a change the issue asked for.
+            "asked": asked,
             "summary": one_line(str(answer.get("summary") or ""), 1500)}
 
 
@@ -8818,14 +8820,29 @@ def second_comment(record, run_url=""):
     # #1421: what the change widens and whether the issue asks for it.
     asked = record.get("asked") or {}
     widens = record.get("widens") or []
-    lines = "".join(f"- {one_line(a, 300)}: {'asked by the issue' if v == 'yes' else 'not asked' if v == 'no' else 'unsure'}\n"
-                    for a, v in asked.items())
-    lines += "".join(f"- It widens, as it reads it: {one_line(w, 300)}\n" for w in widens)
-    lines = f"\n{lines}" if lines else ""
-    text = (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
-            f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n{lines}\n"
-            f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
+    def said_of(v):
+        return 'asked by the issue' if v == 'yes' else 'not asked' if v == 'no' else 'unsure'
+
+    def build(shown, note=""):
+        lines = "".join(f"- {one_line(a, 300)}: {said_of(v)}\n" for a, v in shown) + note
+        lines += "".join(f"- It widens, as it reads it: {one_line(w, 300)}\n" for w in widens)
+        lines = f"\n{lines}" if lines else ""
+        return (f"{SECOND_MARK}\n### Second review · {said}\n\nA second review, by another model that did not see the first review's "
+                f"answer, read the diff, the sealed PRD and the Spec at {record.get('sha', '')[:7]}{run}. It finds the tests prove: {proved}.\n{lines}\n"
+                f"{record.get('summary') or ''}\n<!-- dx-second-review-record {json.dumps(record, separators=(',', ':'))} -->\n\n{AI_LINE}")
+    text = build(list(asked.items()))
+    if len(text) > SECOND_COMMENT_MAX:
+        # #1877: many asks; the visible list keeps what is not `yes` and
+        # counts the rest; the record stays whole (too big, its post fails
+        # and G7 reads the second review missing: closed).
+        yes = sum(1 for v in asked.values() if v == "yes")
+        text = build([(a, v) for a, v in asked.items() if v != "yes"],
+                     f"- {yes} more line(s), each asked by the issue (the whole list is in the record).\n" if yes else "")
     return text
+
+
+# #1877: GitHub refuses a comment body above 65 536 characters.
+SECOND_COMMENT_MAX = 65536
 
 
 SECOND_MISSING = "second review missing: "
@@ -15357,7 +15374,36 @@ Clamp the value in Sum::add.
            (second_record({"blocking": True, "summary": "a hole"}, "h") or {}).get("blocking"),
            (second_record({"blocking": False}, "h") or {}).get("blocking")],
           [None, None, None, True, False])
-    no_answer = {"sha": "h", "blocking": True, "proves": {"access": False}, "tests": {"access": []}, "summary": ""}
+    many = [f"Controls: scripts/file-{i}.py" for i in range(60)]
+    many_rec = second_record({"blocking": False, "asked": [{"ask": a, "answer": "yes"} for a in many]}, "h")
+    one_no = second_record({"blocking": False, "asked": [{"ask": a, "answer": "no" if a == many[-1] else "yes"} for a in many]}, "h")
+    long_ask = [f"Controls: scripts/{i}-{'x' * 270}.py" for i in range(150)]
+    big_rec = second_record({"blocking": False, "asked": [{"ask": a, "answer": "unsure" if i == 7 else "yes"} for i, a in enumerate(long_ask)]}, "h")
+    big = second_comment(big_rec)
+    big_back = json.loads(SECOND_RECORD.search(big).group(1))
+    check("#1877 second_record keeps every answer; a `no` among many is refused by name; a big comment stays under GitHub's limit, record whole",
+          [len(many_rec["asked"]), engine_refusal(many, many_rec, "h"), engine_refusal(many, one_no, "h").startswith(WIDENING_NOT_ASKED),
+           many[-1] in engine_refusal(many, one_no, "h"), many[0] in engine_refusal(many, one_no, "h"),
+           len(big) <= SECOND_COMMENT_MAX, big_back == big_rec, f"{long_ask[7][:300]}: unsure" in big.replace("`", "'"),
+           "149 more line(s)" in big, len(second_comment(many_rec)) < SECOND_COMMENT_MAX and "file-59.py: asked by the issue" in second_comment(many_rec)],
+          [60, "", True, True, False, True, True, True, True, True])
+    # #1877 review: every workflow's --json-schema that has `asked` (the
+    # second review's, in claude-review.yml and merge-verdict.yml) leaves it
+    # uncapped: a copy in any workflow that still caps it brings the bug back.
+    wf_dir = os.path.join(HERE, "..", ".github", "workflows")
+    asked_caps = {}
+    for wf in sorted(os.listdir(wf_dir)):
+        if wf.endswith((".yml", ".yaml")):
+            with open(os.path.join(wf_dir, wf), encoding="utf-8") as fh:
+                for m in re.finditer(r"--json-schema '(\{.*?\})'", fh.read()):
+                    props = json.loads(m.group(1)).get("properties", {})
+                    if "asked" in props:
+                        asked_caps.setdefault(wf, []).append(props["asked"].get("maxItems"))
+    check("#1877 review: every workflow schema with `asked` leaves it uncapped, merge-verdict.yml's too",
+          [asked_caps.get("claude-review.yml"), asked_caps.get("merge-verdict.yml"),
+           [wf for wf, caps in asked_caps.items() if any(c is not None for c in caps)]],
+          [[None, None], [None], []])
+    no_answer ={"sha": "h", "blocking": True, "proves": {"access": False}, "tests": {"access": []}, "summary": ""}
     check("#1624 C2 second_unanswered: today's no-answer record, or not a dict; never one that answered",
           [second_unanswered(no_answer), second_unanswered(None), second_unanswered(dict(no_answer, summary="a hole")),
            second_unanswered(dict(no_answer, blocking=False)), second_unanswered(dict(no_answer, tests={"access": ["t/a.py"]})),
