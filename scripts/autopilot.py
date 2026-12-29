@@ -5040,6 +5040,7 @@ RETRY_CHARS = 12000
 # continues once, and this comment says so and marks that it did.
 UNFINISHED = "<!-- dx-autopilot-unfinished -->"
 TESTED = "<!-- dx-tested -->"
+# #1648 C2: the engine signs as the model it runs with, Claude Opus 5.6.
 AI_LINE = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
 # #1648 C3: the line it signed with before, still read as its own where the
 # exact line is matched (set_tested, retry_note).

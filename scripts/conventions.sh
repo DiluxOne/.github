@@ -314,7 +314,7 @@ if [ "${1:-}" = "--head-facts" ]; then
 fi
 
 if [ "${1:-}" = "--test" ]; then
-  good=$'## 📝 What changes\n\nA thing.\n\n## 💡 Why\n\nA reason.\n\n🤖 AI-assisted · Claude Opus 5.6 (Anthropic)'
+  good=$'## 📝 What changes\n\nA thing.\n\n## 💡 Why\n\nA reason.\n\n🤖 AI-assisted · Claude Opus 5.5 (Anthropic)'
   long="fix(sync): $(printf 'x%.0s' $(seq 1 95))"
   fail=0
   test_case "passes: everything right"            0 fix/a-thing "fix(sync): a thing" "fix(sync): a thing" "$good" || fail=1
@@ -382,7 +382,7 @@ if [ "${1:-}" = "--test" ]; then
   attribution_case "C1: warn, a model as co-author passes with a warning" 0 "$claude" warn \
     "::warning::" "Co-Authored-By: Claude <noreply@anthropic.com>" "Assisted-by: Claude (Anthropic)" || fail=1
   attribution_case "C1: unset is warn" 0 "$claude" "" "::warning::" || fail=1
-  person=$'fix(sync): a thing\n\nAssisted-by: Claude Opus 5.6 (Anthropic)\nCo-authored-by: Ana Perez <12+ana@users.noreply.github.com>'
+  person=$'fix(sync): a thing\n\nAssisted-by: Claude Opus 5.5 (Anthropic)\nCo-authored-by: Ana Perez <12+ana@users.noreply.github.com>'
   attribution_case "C2: required, a person and Assisted-by pass" 0 "$person" required "Conventions OK." || fail=1
   attribution_case "C2: warn, a person and Assisted-by pass" 0 "$person" warn "Conventions OK." || fail=1
   dir=$(mktemp -d)

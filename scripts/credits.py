@@ -52,7 +52,7 @@ import org  # noqa: E402  the organisation's App, from org.yml (#568)
 
 # The makers whose models sign as co-authors, and how to tell them: an
 # address of theirs, or a name that is the model's and nothing else
-# ("Claude", "Claude Opus 5.6", "GitHub Copilot"), never a person who shares
+# ("Claude", "Claude Opus 5.5", "GitHub Copilot"), never a person who shares
 # the first name ("Claude Dupont <claude@example.org>").
 MAKERS = {
     "Anthropic": {"names": ("claude",), "domains": ("anthropic.com",)},
@@ -326,18 +326,18 @@ def self_test():
           models("fix: x\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n"),
           [("Co-Authored-By: Claude <noreply@anthropic.com>", "Assisted-by: Claude (Anthropic)")])
     check("C1: a model by its address alone", [m[1] for m in models("Co-authored-by: Bot <x@openai.com>")], ["Assisted-by: Bot (OpenAI)"])
-    check("C1: a model with its version", [m[1] for m in models("co-authored-by: Claude Opus 5.6 <a@b.c>")], ["Assisted-by: Claude Opus 5.6 (Anthropic)"])
+    check("C1: a model with its version", [m[1] for m in models("co-authored-by: Claude Opus 5.5 <a@b.c>")], ["Assisted-by: Claude Opus 5.5 (Anthropic)"])
     check("C1: Copilot's noreply account", [m[1] for m in models("Co-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>")], ["Assisted-by: Copilot (GitHub)"])
     check("C1: the known makers' names", [bool(models(f"Co-authored-by: {n} <x@y.z>")) for n in ("Gemini", "ChatGPT", "Codex", "Cursor Agent", "GitHub Copilot", "GPT-5")], [True] * 6)
     check("C1: CRLF endings", len(models("Co-authored-by: Claude <noreply@anthropic.com>\r\n")), 1)
     # C2: a person is a co-author, and Assisted-by is the line to use.
     check("C2: a person and Assisted-by pass",
-          models("feat: x\n\nAssisted-by: Claude Opus 5.6 (Anthropic)\nCo-authored-by: Ana Pérez <12+ana@users.noreply.github.com>\n"), [])
+          models("feat: x\n\nAssisted-by: Claude Opus 5.5 (Anthropic)\nCo-authored-by: Ana Pérez <12+ana@users.noreply.github.com>\n"), [])
     check("C2: a person who shares a model's first name", models("Co-authored-by: Claude Dupont <claude@example.org>"), [])
     check("C2: a person's noreply address", models("Co-authored-by: Gem <9+gemini-fan@users.noreply.github.com>"), [])
     check("C2: the words, not a trailer", models("We asked Claude <noreply@anthropic.com> about it."), [])
     # The Credits block (C3).
-    desc = "## 📝 What changes\n\nx\n\n## 🧪 How I tested it\n\ny\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
+    desc = "## 📝 What changes\n\nx\n\n## 🧪 How I tested it\n\ny\n\n🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
     check("C3: a description with no block has none", (has_block(desc), read_block(desc)), (False, []))
     one = set_block(desc, [{"login": "ana", "kind": "co-author", "note": "https://github.com/o/r/issues/1"}])
     check("C3: set_block adds the section before How I tested it",
@@ -418,7 +418,7 @@ def self_test():
             "Co-authored-by: dilux-bot[bot] <333187390+dilux-bot[bot]@users.noreply.github.com>\n"
             "Co-authored-by: The Boss <1+boss@users.noreply.github.com>\n"
             "Co-authored-by: M <9+MERGER@users.noreply.github.com>\n"
-            "Co-Authored-By: Claude <noreply@anthropic.com>\nCo-authored-by: Claude Opus 5.6 <noreply@anthropic.com>\n"
+            "Co-Authored-By: Claude <noreply@anthropic.com>\nCo-authored-by: Claude Opus 5.5 <noreply@anthropic.com>\n"
             "Co-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>\nCo-authored-by: GPT-5 <x@openai.com>\n"
             "Co-authored-by: Renovate Bot <bot@renovateapp.com>\nCo-authored-by: x <12+renovate[bot]@users.noreply.github.com>"]
     check("C6: the maintainer who accepted, the one who merges, dilux-bot, Dependabot, any bot and a model are never credited",
@@ -428,7 +428,7 @@ def self_test():
     check("C6: the bot test", [is_bot(x) for x in ("dilux-bot[bot]", "Dependabot", "any[bot]", "dilux-bot", "ana")], [True, True, True, True, False])
     # C8's reference (#491): what DiluxOne/dilux-agentic-workflow's
     # check_commits.py must say, in its own sub-issue, as this script does.
-    ddw = "feat(x): y\n\nAI-assisted: Claude Opus 5.6\nAssisted-by: Claude Opus 5.6 (Anthropic)\nCo-authored-by: Ana <12+ana@users.noreply.github.com>\n"
+    ddw = "feat(x): y\n\nAI-assisted: Claude Opus 5.5\nAssisted-by: Claude Opus 5.5 (Anthropic)\nCo-authored-by: Ana <12+ana@users.noreply.github.com>\n"
     check("C8 (reference): Assisted-by beside AI-assisted and a person's Co-authored-by pass", models(ddw), [])
     check("C8 (reference): AI-full beside Assisted-by passes", models("feat: y\n\nAI-full: Codex\nAssisted-by: Codex (OpenAI)\n"), [])
     check("C8 (reference): a Co-authored-by that names a model fails",

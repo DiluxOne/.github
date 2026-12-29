@@ -48,6 +48,13 @@ SIGNED = "Claude Opus 5.6 (Anthropic)"
 # old issues kept as eval cases and the fixtures that record old bodies.
 HISTORY = ("CHANGELOG.md", "evals/", "tests/workflows/fixtures/supersede/pr135.md", "scripts/fixtures/waiting.json",
            "tests/workflows/test_opus_5_6.py")
+# Self-test inputs, any version reads the same (out of scope, like
+# security-patch.py's): the engine signs nothing with them. They are left as
+# they were so the change touches no protected script the issue does not ask
+# for (G7, #1421). conventions.sh's own hint, which the Spec names, is checked
+# on its own below.
+INPUTS = ("scripts/credits.py", "scripts/issue-schema.py", "scripts/api-commit.py", "scripts/conventions.sh")
+HINT = "e.g. \\\"🤖 AI-assisted · Claude Opus 5.6 (Anthropic)\\\""
 # The one line that names the old signature on purpose: how the engine still
 # reads a line it signed before (C3).
 KEPT = 'AI_LINE_5_5 = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"'
@@ -76,6 +83,8 @@ def test_c2_what_the_engine_signs_names_opus_5_6():
     # (a Sonnet step signs with its own name).
     line = re.compile(r"(?:🤖 AI-(?:generated|assisted) · |Assisted-by: )(Claude Opus [^\"'\\\n]*?\(Anthropic\))")
     for path in sorted(list(WORKFLOWS.glob("*.yml")) + list((ROOT / "scripts").glob("*.*"))):
+        if path.relative_to(ROOT).as_posix() in INPUTS:
+            continue
         for name in line.findall(path.read_text(encoding="utf-8")):
             assert name == SIGNED or name == "Claude Opus 5.5 (Anthropic)" and path.name == "autopilot.py", (path.name, name)
 
@@ -84,7 +93,7 @@ def test_c2_no_opus_5_5_left_outside_recorded_history():
     files = subprocess.run(["git", "ls-files"], cwd=ROOT, capture_output=True, text=True, check=True).stdout.split("\n")
     left = []
     for rel in filter(None, files):
-        if rel.startswith(HISTORY) or not (ROOT / rel).is_file():
+        if rel.startswith(HISTORY + INPUTS) or not (ROOT / rel).is_file():
             continue
         try:
             text = (ROOT / rel).read_text(encoding="utf-8")
@@ -92,6 +101,13 @@ def test_c2_no_opus_5_5_left_outside_recorded_history():
             continue
         left += [f"{rel}: {ln.strip()}" for ln in text.splitlines() if "Claude Opus 5.5" in ln and ln.strip() != KEPT]
     assert left == []
+
+
+def test_c2_the_conventions_hint_names_opus_5_6():
+    # The Spec (C2) names conventions.sh's hint: the line it tells a person to use.
+    text = (ROOT / "scripts/conventions.sh").read_text(encoding="utf-8")
+    hint = [ln for ln in text.splitlines() if "Replace the" in ln and "Generated with" in ln]
+    assert len(hint) == 1 and HINT in hint[0], hint
 
 
 OLD_LINE = "🤖 AI-generated · Claude Opus 5.5 (Anthropic)"
