@@ -232,3 +232,27 @@ def test_c4_only_the_agents_own_stop_and_one_with_no_pass_of_its_own(tmp_path, m
     assert not is_it(dict(pr, labels=["autopilot"]), stopped(), True), "not stopped"
     assert not is_it(pr, stopped(stop_kind="test"), True), "the change's own failing check"
     assert not is_it(pr, stopped(rate_limited=True), True), "a pass of its own"
+
+
+# C5 -------------------------------------------------------------------------
+
+@pytest.mark.parametrize("spent", [{"rounds": 3}, {"runs": runs(5)}])
+def test_c5_spent_rounds_ask_no_round_under_another_rule(tmp_path, monkeypatch, spent):
+    w = Rule(tmp_path, monkeypatch, stopped(**spent), red=["unit"])
+    assert w.sweep() == 0
+    assert ("scripts/no-widening.py", B) in w.reads, "the rule is another one"
+    assert "needs-human" in w.labels and "autopilot:continue" not in w.issue_labels
+    assert not w.writes(), w.writes()
+    st = w.board()
+    assert st.get("stop_kind") == "agent" and not st.get("stop_rule_swept"), "it still waits for a person"
+
+
+def test_c5_the_step_says_why_it_waits(tmp_path, monkeypatch):
+    w = Rule(tmp_path, monkeypatch, None)
+    pr = {"labels": ["autopilot", "needs-human"], "head": HEAD, "body": "<!-- dx-checklist -->\n- [ ] **C1** x\n<!-- /dx-checklist -->\n", "by_bot": True}
+    issue = {"accepted": True, "labels": ["accepted"], "busy": False}
+    what, why, changes = w.ap.refusal_stop_step(pr, stopped(rounds=3), issue, "x", "y", 5, 3)
+    assert (what, changes) == ("", {}) and "rounds are spent" in why
+    what, why, changes = w.ap.refusal_stop_step(pr, stopped(runs=runs(5)), issue, "x", "y", 5, 3)
+    assert (what, changes) == ("", {}) and "the cap is 5" in why
+    assert w.ap.refusal_stop_step(pr, stopped(rounds=2), issue, "x", "y", 5, 3)[0] == "resume"
