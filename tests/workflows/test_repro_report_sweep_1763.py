@@ -22,6 +22,7 @@ def sweep(monkeypatch, merged=False):
     when its lane's fix PR merged."""
     for k, v in {"REPORT": str(REPORT), "FIX": str(PR), "LANE_ISSUE": str(LANE)}.items():
         monkeypatch.setenv(k, v) if merged else monkeypatch.delenv(k, raising=False)
+    assert hasattr(ap, "sweep_repro_reports"), "nothing goes on with a report once its lane's fix ends"
     return ap.main(["sweep", "repro-reports"])
 
 

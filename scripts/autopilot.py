@@ -1237,15 +1237,18 @@ def sweep_repro_reports(repo, only=0, fix="", lane_issue=""):
             of.setdefault(number, []).append(lane)
     if only and not of:
         raise RuntimeError(f"no lane issue of the report #{only} is among the last")
-    if not of:
-        return []
-    states = repro_read(repo, "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { "
-                        + " ".join(f"r{n}: issue(number: {n}) {{ number state labels(first: 100) {{ nodes {{ name }} }} }}" for n in of) + " } }")
-    mine = [n for n in of if (states.get(f"r{n}") or {}).get("state") == "OPEN" and (only or "accepted" in _labels(states[f"r{n}"]))]
+    if of and not only:
+        # Only an open one that carries `accepted` can be: one list, whatever
+        # became of the others.
+        live = {i.get("number") for i in all_pages(gh, f"repos/{repo}/issues?state=open&labels=accepted&per_page=100")}
+        of = {n: lanes for n, lanes in of.items() if n in live}
     files, failed = None, []
-    for number in mine:
+    for number in of:
         try:
             report = read_report(repo, number)
+            if report.get("state") != "OPEN":
+                print(f"#{number}: it is closed already.")
+                continue
             ok, why = report_accepted(of[number][0], report, report_may(repo, number))
             if not ok:
                 if only:

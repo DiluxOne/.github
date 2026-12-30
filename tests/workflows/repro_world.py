@@ -76,7 +76,7 @@ class World:
         self.calls.append(list(args))
         joined = " ".join(args)
         if args[:2] == ("api", "graphql"):
-            return json.dumps({"data": {"repository": {"issue": self.report, f"r{REPORT}": self.report, "issues": {"nodes": [self.lane]}}}})
+            return json.dumps({"data": {"repository": {"issue": self.report, "issues": {"nodes": [self.lane]}}}})
         if "/git/trees/" in joined:
             ref = re.search(r"/git/trees/([^?]+)", joined).group(1)
             return json.dumps({"truncated": False, "tree": [{"type": "blob", "path": p} for p in self.files[ref]]})
@@ -84,6 +84,8 @@ class World:
             return HEAD + "\n" if "--jq" in args else json.dumps({"head": {"sha": HEAD}})
         if "/issues?labels=lane:bugfix-reproduced" in joined:
             return json.dumps([{**{k: self.lane[k] for k in ("number", "title", "body")}, "user": {"login": "dilux-bot[bot]"}}])
+        if "/issues?state=open&labels=accepted" in joined:
+            return json.dumps([[{"number": n} for n in (7, REPORT) if self.report["state"] == "OPEN" and any(l["name"] == "accepted" for l in self.report["labels"]["nodes"])]])
         if "/comments" in joined:
             return json.dumps([self.comments])
         if args[:2] == ("issue", "comment"):

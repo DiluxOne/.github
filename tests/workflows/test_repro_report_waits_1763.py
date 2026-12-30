@@ -48,6 +48,7 @@ def test_c4_the_wait_is_a_line_of_the_reports_board():
 
 
 def sweep():
+    assert hasattr(ap, "sweep_repro_reports"), "nothing goes on with a report once its lane's fix ends"
     return ap.main(["sweep", "repro-reports"])
 
 
