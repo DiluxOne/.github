@@ -276,7 +276,7 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
         {"permission-contents": "read", "permission-issues": "write"}]}
     # #1786: the workflow patch's second review holds the model's tokens and
     # a token that only reads; the job that pushes holds none of the model's.
-    assert jobs["workflows-review"] == {"permissions": {}, "secrets": sorted(model + ["DILUX_BOT_PRIVATE_KEY"]), "apps": [
+    assert jobs.get("workflows-review") == {"permissions": {}, "secrets": sorted(model + ["DILUX_BOT_PRIVATE_KEY"]), "apps": [
         {"permission-contents": "read", "permission-issues": "read", "permission-pull-requests": "read"}]}
     assert set(jobs) == {"where", "prep", "spec", "draft", "split", "parts", "work", "verify", "apply", "workflows-review", "workflows",
                          "rate-limited"}

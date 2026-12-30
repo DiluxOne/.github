@@ -50,6 +50,13 @@ LINE = f"{FILE}: job build changes what it runs, and holds a secret or a write p
 YES = {"files": [{"path": FILE, "asks": "yes", "exposes": "no", "why": "C1 asks for the new target"}], "summary": "asked for"}
 
 
+def engine():
+    ap = widening.autopilot()
+    missing = [n for n in ("workflows_runs_named", "workflows_said", "workflows_second", "workflows_review_due") if not hasattr(ap, n)]
+    assert not missing, f"the engine asks no second review of a workflow patch before its push: no {missing}"
+    return ap
+
+
 def answer(**given):
     return {"files": [dict(YES["files"][0], **given)], "summary": "s"}
 
@@ -158,7 +165,7 @@ def test_c1_lines_the_issue_names_go_with_it(tmp_path, monkeypatch):
 
 
 def test_c1_the_file_is_named_by_path_or_name_in_the_prd_s_own_parts(tmp_path, monkeypatch):
-    ap = widening.autopilot()
+    ap = engine()
     named = lambda text: ap.workflows_runs_named([LINE], text)
     assert named(PRD) == [FILE]
     bare = PRD.replace("`nightly.yml`", "the job")
@@ -216,7 +223,7 @@ def test_c2_a_no_to_either_question_is_refused_with_its_reason(tmp_path, monkeyp
 
 
 def test_c2_one_file_refused_refuses_the_whole_patch():
-    ap = widening.autopilot()
+    ap = engine()
     two = [FILE, ".github/workflows/other.yml"]
     said = ap.workflows_said(json.dumps({"files": [YES["files"][0], {"path": two[1], "asks": "no", "exposes": "no", "why": "not asked"}],
                                          "summary": "s"}), "s", "h", two)
@@ -234,7 +241,7 @@ def due(r):
     """What the "may it run" job reads: whether the continue goes straight
     back to the review."""
     head = r.pr["headRefOid"]
-    return r.ap.workflows_review_due(board(r.fx, 8), head)
+    return engine().workflows_review_due(board(r.fx, 8), head)
 
 
 def test_c3_no_answer_pushes_nothing_and_asks_again_with_no_round(tmp_path, monkeypatch):
@@ -288,7 +295,7 @@ def test_c3_three_tries_then_the_board_names_the_engines_gap_and_asks_nobody(tmp
     for n in (1, 2, 3):
         r.labels["7"].clear()
         r._said("workflows-check", VERDICT="", WORKDIR=str(tmp_path / f"head{n}"))
-        assert board(r.fx, 8)["workflows_review_retry"]["tries"] == n
+        assert (board(r.fx, 8).get("workflows_review_retry") or {}).get("tries") == n
         assert ("autopilot:continue" in r.labels["7"]) is (n < 3)
     st = board(r.fx, 8)
     assert due(r) is False and st["workflows"]["sha256"] == r.sha
@@ -313,7 +320,7 @@ def test_c3_the_models_usage_limit_is_waited_for_and_spends_no_try(tmp_path, mon
 
 
 def test_c3_only_this_patch_at_this_head_goes_back_to_the_review():
-    ap = widening.autopilot()
+    ap = engine()
     entry, mark = {"sha256": "s", "patch_b64": "eA=="}, {"sha256": "s", "head": "h", "tries": 1}
     st = {"workflows": entry, "workflows_review_retry": mark}
     assert ap.workflows_review_due(st, "h") is True
@@ -406,7 +413,7 @@ def test_c3_the_retry_counts_no_round_and_keeps_every_guard(tmp_path):
 
 def test_c3_the_two_jobs_run_on_the_retry_alone():
     jobs = steps.workflow("autopilot.yml")["jobs"]
-    assert jobs["prep"]["outputs"]["review"] == "${{ steps.may.outputs.review }}"
+    assert jobs["prep"]["outputs"].get("review") == "${{ steps.may.outputs.review }}"
     ctx = {"needs.prep.outputs.review": "", "needs.apply.outputs.workflows": "", "needs.apply.outputs.pr": "", "needs.prep.outputs.pr": "8"}
     for name in ("workflows-review", "workflows"):
         runs = lambda **k: bool(steps.evaluate(jobs[name]["if"].strip()[3:-2], dict(ctx, **{f"needs.{a.replace('__', '.outputs.')}": v for a, v in k.items()})))
