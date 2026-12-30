@@ -18,13 +18,8 @@ literals:
   is a name assigned from such a call in the same function;
 - a fixed index into `.split/.rsplit/.partition/.rpartition("literal")`.
 
-A stub that drops the query of the URL it is asked for
-(`path.split("?")[0]`, PATH a parameter of its own function that nothing
-there assigns) cuts no file's text, so that one form is not reported
-(#1959); any other separator, index or receiver is.
-
-A file that still slices would be listed in KNOWN (empty since #873)
-with its number of slices, which can only shrink: a listed file with more slices than its
+A file that still slices is listed in KNOWN (emptied by #873; today one
+sealed test, #1959) with its number of slices, which can only shrink: a listed file with more slices than its
 count fails, naming each of its slices, and one with fewer fails too, so
 its count is lowered (or the file removed) in the change that fixes it.
 A path given that does not exist fails rather than scanning nothing.
@@ -41,10 +36,16 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FINDS = {"index", "find", "rindex", "rfind"}
 SPLITS = {"split", "partition", "rpartition", "rsplit"}
 
-# Files that slice text still, each with its number of slices. Empty since
-# #873 converted the last ones: add one back only as a reasoned exception,
-# with the reason beside it. Only shrinks.
-KNOWN = {}
+# Files that slice text still, each with its number of slices. #873
+# converted the last ones: add one back only as a reasoned exception, with
+# the reason beside it. Only shrinks.
+KNOWN = {
+    # The sealed reproduction of #1958. The PRD of #1959 (C1) asks for it
+    # "exactly as written", and G7 checks its SHA-256, so it cannot be
+    # reworded. Its one hit is its API stub dropping a URL's query
+    # (`path.split("?")[0]`); a second one in it still fails.
+    "tests/repro/test_issue_1958.py": 1,
+}
 
 
 def is_literal(node):
@@ -69,21 +70,6 @@ def fixed_index(node):
     return isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.USub) and fixed_index(node.operand)
 
 
-def own_params(func, nodes):
-    """The names of FUNC's parameters that none of NODES (its body) binds."""
-    a = func.args
-    params = {p.arg for p in a.posonlyargs + a.args + a.kwonlyargs}
-    return params - {n.id for n in nodes if isinstance(n, ast.Name) and not isinstance(n.ctx, ast.Load)}
-
-
-def drops_query(node, params):
-    """True for `<parameter>.split("?")[0]`: a URL's path, no file's text."""
-    call = node.value
-    return (isinstance(node.slice, ast.Constant) and node.slice.value == 0 and call.func.attr == "split"
-            and isinstance(call.args[0], ast.Constant) and call.args[0].value == "?"
-            and isinstance(call.func.value, ast.Name) and call.func.value.id in params)
-
-
 def hits_in(func):
     """[(line, name)] of the literal slices in FUNC's own body (nested
     functions are reported under their own name)."""
@@ -106,7 +92,6 @@ def hits_in(func):
                         if isinstance(sub, ast.Name) and sub.id not in names:
                             names.add(sub.id)
                             changed = True
-    params = own_params(func, nodes)
     out = []
     for node in nodes:
         if not isinstance(node, ast.Subscript):
@@ -116,8 +101,7 @@ def hits_in(func):
             if any(b is not None and literal_call(b, names) for b in (cut.lower, cut.upper)):
                 out.append((node.lineno, func.name))
         elif (fixed_index(cut) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Attribute)
-              and node.value.func.attr in SPLITS and node.value.args and is_literal(node.value.args[0])
-              and not drops_query(node, params)):
+              and node.value.func.attr in SPLITS and node.value.args and is_literal(node.value.args[0])):
             out.append((node.lineno, func.name))
     return out
 
@@ -188,13 +172,6 @@ def self_test():
         ("def step(t):\n    return t[t.index('x'):]\n", [(2, "step")]),
         ("def test_a():\n    i = ''.index('x')\n    def inner(t):\n        return t[i:]\n    return inner\n", []),
         ("def test_a():\n    return 'x' in ''\n", []),
-        # A URL's query dropped by the stub it is given to (#1959), and what is not that.
-        ("def api(self, path):\n    return path.split('?')[0].rstrip('/')\n", []),
-        ("def api(path):\n    return path.split('?')[1]\n", [(2, "api")]),
-        ("def api(path):\n    return path.split('jobs:')[0]\n", [(2, "api")]),
-        ("def api(path):\n    path = open(path).read()\n    return path.split('?')[0]\n", [(3, "api")]),
-        ("def test_a():\n    t = open('w').read()\n    return t.split('?')[0]\n", [(3, "test_a")]),
-        ("def test_a(p):\n    return p.read_text().split('?')[0]\n", [(2, "test_a")]),
     ]
     bad = 0
     for source, want in cases:

@@ -61,30 +61,6 @@ def test_c2_a_test_that_reads_the_workflow_through_yaml_passes(tmp_path):
     assert got.returncode == 0, got.stdout + got.stderr
 
 
-DROPPING_THE_QUERY = '''class Reader:
-    def api(self, path, repo=None):
-        return {"one": path.split("?")[0].rstrip("/").endswith("/runs/1")}
-'''
-
-
-def test_a_stub_that_drops_its_url_s_query_cuts_no_file_s_text(tmp_path):
-    """#1959: the sealed reproduction of #1958 stubs the API this way."""
-    (tmp_path / "test_stub.py").write_text(DROPPING_THE_QUERY)
-    got = run(tmp_path)
-    assert got.returncode == 0, got.stdout + got.stderr
-
-
-def test_a_file_s_text_cut_at_a_question_mark_still_fails(tmp_path):
-    (tmp_path / "test_text.py").write_text(SPLITTING.replace('"jobs:")[1]', '"?")[0]'))
-    (tmp_path / "test_rebound.py").write_text(
-        'def cut(path):\n    path = open(path).read()\n    return path.split("?")[0]\n')
-    (tmp_path / "test_other.py").write_text('def cut(text):\n    return text.split("jobs:")[0]\n')
-    got = run(tmp_path)
-    assert got.returncode == 1, got.stdout + got.stderr
-    for name in ("test_text.py:3 (test_the_jobs)", "test_rebound.py:3 (cut)", "test_other.py:2 (cut)"):
-        assert name in got.stdout, got.stdout
-
-
 def test_c2_the_scripts_job_runs_it_over_the_tests_and_its_self_test():
     job = yaml.safe_load((ROOT / ".github" / "workflows" / "pull-request.yml").read_text())["jobs"]["scripts-1"]
     runs = [step.get("run") for step in job["steps"]]
