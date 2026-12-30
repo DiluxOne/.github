@@ -56,13 +56,16 @@ name: Test first
 #         Each job uploads its results file (`test-first-<shard>`).
 #   left  reads every job's results (this run's artifacts only) and spreads
 #         the tests none of them reached (a job out of time, cancelled or
-#         lost leaves them) into shards again; not when the run itself
-#         was cancelled (`!cancelled()`), so a cancel starts no tests again.
+#         lost leaves them), and those that could not run (`limit` at the
+#         base or at the head, #1949: a set-up that failed once), into shards
+#         again; not when the run itself was cancelled (`!cancelled()`), so a
+#         cancel starts no tests again.
 #   again runs those, as `run` does, once, never in a loop; not in a
 #         cancelled run either.
 #   gather   one verdict from the results of every job of both passes
 #         (test-first.py gather): a test still unreached fails it, named,
-#         as not run.
+#         as not run. The second result of a test that could not run is the
+#         one read (#1949); if it could not run again, it fails as such.
 #
 #   verdict  the one "Test first" check (#842), after them all, on every
 #         pull request: green when the plan passed and the gathered verdict
@@ -247,7 +250,8 @@ jobs:
           retention-days: 3
 
   # #1349: the tests no job of `run` reached (its time ran out, or it was
-  # cancelled or lost and left no results), as shards for `again`.
+  # cancelled or lost and left no results), and those that could not run
+  # (`limit`, #1949), as shards for `again`.
   left:
     name: Test first (the tests not reached)
     needs:
@@ -290,8 +294,9 @@ jobs:
     name: Test first (the tests not reached, again) ${{ matrix.shard.id }}
     needs: [plan, left]
     if: ${{ !cancelled() && needs.plan.outputs.result == 'run' && needs.left.result == 'success' && needs.left.outputs.count != '0' }}
-    # #1349: what no job of `run` reached, spread again, as `run` does; once,
-    # never in a loop: what this does not reach stays unreached, and fails.
+    # #1349: what no job of `run` reached, and what could not run there
+    # (#1949), spread again, as `run` does; once, never in a loop: what this
+    # does not reach stays unreached, or could not run, and fails.
     strategy:
       fail-fast: false
       matrix:
@@ -395,6 +400,7 @@ jobs:
 
   # #1349: one verdict from the results of every job, this run's own
   # artifacts only; a test missing from them all is unreached, and fails.
+  # One that could not run in `run` is read from its second run (#1949).
   gather:
     name: Test first (every job's results)
     needs:
