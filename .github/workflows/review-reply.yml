@@ -1063,6 +1063,7 @@ jobs:
       # that blocked at the current head, re-runs that head's review job, so
       # its verdict reads the settlement (claude-review.yml reuses no verdict
       # older than one). A token minted after the model ran, used only here.
+      # A run still going is waited for first, within the job's time (#1987).
       - name: Token for the review's re-run
         if: steps.post.outputs.settled == 'true'
         id: rerunner
@@ -1091,27 +1092,71 @@ jobs:
           if [ -z "$NUMBER" ] || ! NUMBER="$NUMBER" PR="$PR" python3 .dx-central/scripts/deciders.py may answer "$LOGIN"; then
             echo "$LOGIN does not decide here: the review is not run again."; exit 0
           fi
-          HEAD=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
-          # The review's last record, from the bot's own summary only.
-          # shellcheck disable=SC2016 # jq variable, not a shell one.
-          record=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-            | jq -r --arg bot "$BOT" '.[] | select(.user.login == $bot and (.body | startswith("<!-- dx-review -->"))) | .body' \
-            | grep -oP '<!-- dx-review-record \K.*(?= -->)' | tail -1 || true)
-          if [ "$(jq -r --arg h "$HEAD" 'if .sha == $h and .blocking == true then "yes" else "no" end' <<<"${record:-null}" 2>/dev/null || echo no)" != yes ]; then
-            echo "The review did not block at ${HEAD:0:7}: nothing to run again."; exit 0
-          fi
-          # The newest run whose review checked the head, by its check run;
-          # a copy of the pull request engine's (#1610, this repository's)
-          # names its run in `external_id`.
-          # shellcheck disable=SC2016 # jq, not shell.
-          run=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs" --paginate \
-            --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | select(.status == "completed") | if ((.output.summary // "") | startswith("Mirrored from the pull request engine")) then .external_id else ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id) end' \
-            | sort -n | tail -1)
-          [ -n "$run" ] || { echo "No finished review of ${HEAD:0:7} to run again."; exit 0; }
-          # The API, not `gh run rerun`: an organisation's required workflow
-          # has no file here for gh to find.
-          if gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/rerun-failed-jobs" >/dev/null; then
-            echo "The review of ${HEAD:0:7} runs again (run $run): $LOGIN settled a finding."
-          else
-            echo "::warning::The review's run $run could not be run again."
-          fi
+          # The head, and whether the review's last record, from the bot's own
+          # summary only, blocks at it. A read that fails fails the step.
+          look() {
+            HEAD=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+            local comments record
+            comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate)
+            # shellcheck disable=SC2016 # jq variable, not a shell one.
+            record=$(jq -r --arg bot "$BOT" '.[] | select(.user.login == $bot and (.body | startswith("<!-- dx-review -->"))) | .body' <<<"$comments" \
+              | grep -oP '<!-- dx-review-record \K.*(?= -->)' | tail -1 || true)
+            blocks=$(jq -r --arg h "$HEAD" 'if .sha == $h and .blocking == true then "yes" else "no" end' <<<"${record:-null}" 2>/dev/null || echo no)
+          }
+          look
+          [ "$blocks" = yes ] || { echo "The review did not block at ${HEAD:0:7}: nothing to run again."; exit 0; }
+          head=$HEAD
+          # GitHub refuses to re-run a run that is still going, and someone may
+          # answer as soon as the review's comment is there, with jobs of its
+          # run to go (#1987): the run is waited for, a look every 15 s, until
+          # the job's time less 3 minutes (DX_RATE_DEADLINE, the waiting gh's),
+          # or 5 minutes with no such deadline.
+          until=${DX_RATE_DEADLINE:-}
+          [[ $until =~ ^[0-9]+$ ]] || until=$(( $(date +%s) + 300 ))
+          again() {
+            if [ $(( $(date +%s) + 15 )) -ge "$until" ]; then
+              echo "::warning::The review's run${run:+ $run} was still going (${state:-unread}) at the end of this job's time: the review of ${head:0:7} was not run again, though $LOGIN settled a finding."
+              exit 0
+            fi
+            sleep 15
+          }
+          run=""
+          while :; do
+            # The newest run whose review checks the head, by its check run,
+            # with the check's status after it when it has not completed; a
+            # copy of the pull request engine's (#1610, this repository's)
+            # names its run in `external_id`. A read that fails is looked at
+            # again, as a run still going.
+            # shellcheck disable=SC2016 # jq, not shell.
+            if ! found=$(gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs" --paginate \
+              --jq '.check_runs[] | select(.name == "Claude review" or (.name | endswith(" / Claude review"))) | (if ((.output.summary // "") | startswith("Mirrored from the pull request engine")) then .external_id else ((.details_url // "") | capture("/runs/(?<id>[0-9]+)") | .id) end) as $id | if .status == "completed" then $id else "\($id) \(.status)" end' \
+              | sort -n | tail -1); then
+              state=unread; again; continue
+            fi
+            run=${found%% *}
+            [[ $run =~ ^[0-9]+$ ]] || { echo "No review of ${HEAD:0:7} to run again."; exit 0; }
+            state=completed
+            [ "$found" = "$run" ] || state=${found#* }
+            if [ "$state" = completed ]; then
+              state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" --jq .status) || state=unread
+            fi
+            if [ "$state" != completed ]; then again; continue; fi
+            # What held before the wait may not hold after it.
+            look
+            [ "$HEAD" = "$head" ] || { echo "The head moved from ${head:0:7} to ${HEAD:0:7}: nothing to run again."; exit 0; }
+            [ "$blocks" = yes ] || { echo "The review no longer blocks at ${HEAD:0:7}: nothing to run again."; exit 0; }
+            # The API, not `gh run rerun`: an organisation's required workflow
+            # has no file here for gh to find.
+            if refused=$(gh api -X POST "repos/$GITHUB_REPOSITORY/actions/runs/$run/rerun-failed-jobs" 2>&1 >/dev/null); then
+              echo "The review of ${HEAD:0:7} runs again (run $run): $LOGIN settled a finding."
+              exit 0
+            fi
+            case ${refused,,} in
+              *"already running"*) state="already running"; again ;;
+              *)
+                # GitHub's reason, on one line, cut short.
+                refused=$(printf '%s' "$refused" | tr -s '[:space:]' ' ' | sed 's/::/: :/g' | cut -c1-200)
+                echo "::warning::The review's run $run could not be run again: $refused"
+                exit 0 ;;
+            esac
+          done

@@ -462,10 +462,14 @@ Mention `@dilux-bot` in a review thread or in the conversation and Claude
 answers there; it resolves its own thread when the point is settled. An
 answer in the conversation can settle any of the review's findings, one
 raised inline included: the reply records it, resolves that finding's thread
-and, when the review blocked, runs it again on the same head (#871). The
-decision of someone `who-decides` allows to keep a finding as it is, or to
-settle it outside the code, settles it whether or not the bot agrees; the bot
-may say in its reply why it disagrees (#912).
+and, when the review blocked, runs it again on the same head (#871). When
+that review's run is still going, the reply's job waits for it to end, as
+GitHub re-runs no run that is going (#1987): a quick answer is not lost. The
+wait ends 3 minutes before the job's 15 are over; past it, or when GitHub
+refuses the re-run, the job's log says in a warning that the review was not
+run again. The decision of someone `who-decides` allows to keep a finding as
+it is, or to settle it outside the code, settles it whether or not the bot
+agrees; the bot may say in its reply why it disagrees (#912).
 
 The description's Credits block names who proposed what the change uses
 (CONTRIBUTING.md, "Who signs what"); the merge writes them as the commit's

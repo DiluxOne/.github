@@ -442,3 +442,157 @@ def test_the_decided_title_is_made_inert_in_the_comment(tmp_path):
     line = next(l for l in text.splitlines() if "decides here" in l)
     assert "@org" not in line and "](https://" not in line and "<img" not in line and "**bold**" not in line, line
     assert "@alice" in line
+
+
+# #1987: the scenario's decider answers as soon as the review's record is
+# there, while the review's run still has jobs to go. GitHub refuses to
+# re-run a run that is going ("already running"), so the step waits for it:
+# a decision is never dropped for being quick. gh, sleep, date and
+# deciders.py are stood in: `sleep` moves the clock that `date +%s` reads.
+RUN_1987, HEAD_1987 = "555", "h" * 40
+ALREADY = "gh: The workflow run containing this job is already running (HTTP 403)"
+CHECK_1987 = {"name": "review / Claude review", "status": "completed", "external_id": "x", "output": {"summary": None},
+              "details_url": f"https://github.com/o/r/actions/runs/{RUN_1987}/job/3"}
+
+
+def rerun_1987(tmp_path, statuses=("completed",), checks=("completed",), refusals=(), heads=(HEAD_1987,),
+               blocking=(True,), check=None, deadline="10000", may=0):
+    """review-reply.yml's re-run step. Each sequence is what GitHub answers
+    at the first read, the second one, and so on, its last value for good:
+    the run's STATUSES, the review check's own in CHECKS, the pull request's
+    HEADS, whether its record is BLOCKING; REFUSALS are the errors of the
+    first re-runs asked for, accepted after them. The clock starts at 1000."""
+    def answers(name, values):
+        for i, v in enumerate(values, 1):
+            (tmp_path / f"{name}.{i}").write_text(v)
+        (tmp_path / f"{name}.last").write_text(values[-1] if values else "")
+    record = "<!-- dx-review -->\nBlocked.\n<!-- dx-review-record {} -->"
+    answers("status", [json.dumps({"id": int(RUN_1987), "status": s}) for s in statuses])
+    answers("checks", [json.dumps({"check_runs": [{**CHECK_1987, **(check or {}), "status": c}]}) for c in checks])
+    answers("head", [json.dumps({"headRefOid": h}) for h in heads])
+    answers("comments", [json.dumps([{"user": {"login": BOT}, "body": record.format(json.dumps({"sha": HEAD_1987, "blocking": b}))}]) for b in blocking])
+    answers("refusal", [*refusals, ""])
+    (tmp_path / "clock").write_text("1000")
+    gh = f"""cd {tmp_path}
+answer() {{ local n; n=$(( $(cat "$1.n" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$1.n"; cat "$1.$n" 2>/dev/null || cat "$1.last"; }}
+filter=.; args=("$@")
+for i in "${{!args[@]}}"; do [ "${{args[$i]}}" != --jq ] || filter=${{args[$((i + 1))]}}; done
+case "$*" in
+  *rerun-failed-jobs*) why=$(answer refusal); [ -z "$why" ] || {{ printf '%s\\n' "$why" >&2; exit 1; }} ;;
+  "pr view 8 "*headRefOid*) answer head | jq -r "$filter" ;;
+  "api repos/o/r/issues/8/comments "*) answer comments | jq -r "$filter" ;;
+  "api repos/o/r/commits/{HEAD_1987}/check-runs "*) answer checks | jq -r "$filter" ;;
+  "api repos/o/r/actions/runs/{RUN_1987} "*) answer status | jq -r "$filter" ;;
+  *) echo "unexpected gh $*" >&2; exit 1 ;;
+esac"""
+    scripts = tmp_path / "work" / ".dx-central" / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "deciders.py").write_text(f"import sys\nsys.exit({may})\n")
+    clock = tmp_path / "clock"
+    return run(step("review-reply.yml", "Re-run the review on a settled finding"), tmp_path,
+               env={"NUMBER": "912", "PR": "8", "LOGIN": "alice", "BOT": BOT, "GH_TOKEN": "t", "DX_RATE_DEADLINE": deadline},
+               stubs={"gh": gh, "date": f"cat {clock}", "sleep": f'echo $(( $(cat {clock}) + $1 )) > {clock}'}, central=False)
+
+
+def what_1987(ran):
+    """The step's re-runs asked for and its sleeps, in order."""
+    asked = [["api", "-X", "POST", f"repos/o/r/actions/runs/{RUN_1987}/rerun-failed-jobs"]]
+    return ["sleep" if c[0] == "sleep" else "rerun" for c in ran.calls
+            if c[0] == "sleep" or c[1:] in asked]
+
+
+def test_a_run_still_going_is_waited_for_and_then_runs_again(tmp_path):
+    ran = rerun_1987(tmp_path, statuses=("in_progress", "in_progress", "completed"))
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["sleep", "sleep", "rerun"], ran.stdout
+    assert "runs again (run 555)" in ran.stdout and "::warning::" not in ran.stdout
+
+
+def test_a_review_check_not_finished_yet_is_waited_for(tmp_path):
+    ran = rerun_1987(tmp_path, checks=("in_progress", "completed"))
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["sleep", "rerun"], ran.stdout
+
+
+def test_a_run_github_says_is_already_running_is_asked_for_again(tmp_path):
+    ran = rerun_1987(tmp_path, refusals=(ALREADY,))
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["rerun", "sleep", "rerun"], ran.stdout
+    assert "runs again (run 555)" in ran.stdout and "::warning::" not in ran.stdout
+
+
+def test_a_run_already_finished_runs_again_with_no_wait(tmp_path):
+    ran = rerun_1987(tmp_path)
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["rerun"], ran.stdout
+
+
+def test_the_engines_mirrored_review_is_waited_for_by_its_own_run(tmp_path):
+    mirrored = {"external_id": RUN_1987, "details_url": "https://github.com/o/r/runs/9001",
+                "output": {"summary": "Mirrored from the pull request engine's run https://github.com/o/r/actions/runs/555 (#1610)."}}
+    ran = rerun_1987(tmp_path, statuses=("in_progress", "completed"), check=mirrored)
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["sleep", "rerun"], ran.stdout
+
+
+def test_a_head_that_moved_during_the_wait_runs_nothing_again(tmp_path):
+    ran = rerun_1987(tmp_path, statuses=("in_progress", "completed"), heads=(HEAD_1987, "b" * 40))
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["sleep"], ran.stdout
+    assert "nothing to run again" in ran.stdout
+
+
+def test_a_review_that_no_longer_blocks_after_the_wait_runs_nothing_again(tmp_path):
+    ran = rerun_1987(tmp_path, statuses=("in_progress", "completed"), blocking=(True, False))
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["sleep"], ran.stdout
+    assert "nothing to run again" in ran.stdout
+
+
+def test_a_review_that_does_not_block_is_not_waited_for(tmp_path):
+    ran = rerun_1987(tmp_path, statuses=("in_progress",), blocking=(False,))
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == [], ran.stdout
+
+
+def test_a_commenter_who_does_not_decide_makes_nothing_wait(tmp_path):
+    ran = rerun_1987(tmp_path, statuses=("in_progress",), may=1)
+    assert ran.code == 0, ran.stderr
+    assert not ran.of("gh") and what_1987(ran) == [], ran.calls
+
+
+def test_a_run_that_never_ends_is_left_at_the_jobs_deadline_with_a_warning(tmp_path):
+    ran = rerun_1987(tmp_path, statuses=("in_progress",), deadline="1100")
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["sleep"] * 6, "1000 + 6 x 15 s is the last look before 1100"
+    assert "::warning::" in ran.stdout and "still going" in ran.stdout and "not run again" in ran.stdout
+
+
+def test_with_no_deadline_the_wait_ends_after_five_minutes(tmp_path):
+    ran = rerun_1987(tmp_path, refusals=(ALREADY,) * 100, deadline="")
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran).count("sleep") == 19, "300 s of 15 s looks, the last before its end"
+    assert "::warning::" in ran.stdout and "not run again" in ran.stdout
+
+
+def test_another_refusal_is_asked_for_once_and_says_githubs_reason(tmp_path):
+    ran = rerun_1987(tmp_path, refusals=("gh: Unable to retry this workflow run because it was created over a month ago (HTTP 403)\n::error::x" + "y" * 500,) * 3)
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["rerun"], ran.stdout
+    warning = next(l for l in ran.stdout.splitlines() if l.startswith("::warning::"))
+    assert "created over a month ago (HTTP 403)" in warning and len(warning) < 400
+    assert not [l for l in ran.stdout.splitlines() if l.startswith("::error::")]
+
+
+def test_a_check_that_names_no_run_reaches_no_api_path(tmp_path):
+    forged = {"external_id": "1/../../x", "output": {"summary": "Mirrored from the pull request engine's run"}}
+    ran = rerun_1987(tmp_path, check=forged)
+    assert ran.code == 0, ran.stderr
+    assert not [c for c in ran.of("gh") if "actions/runs" in " ".join(c)], ran.calls
+    assert "to run again" in ran.stdout
+
+
+def test_a_status_that_cannot_be_read_once_loses_no_decision(tmp_path):
+    ran = rerun_1987(tmp_path, statuses=("not json", "completed"))
+    assert ran.code == 0, ran.stderr
+    assert what_1987(ran) == ["sleep", "rerun"], ran.stdout
