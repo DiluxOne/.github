@@ -189,7 +189,7 @@ def test_c1_a_refused_test_is_neither_run_nor_sealed_and_the_writer_gets_the_out
 
 
 def test_c1_the_tree_is_left_as_it_was_for_the_ways_setup(tmp_path):
-    env = {**os.environ, "LINT": "cat {0} && exit 1".format(TEST), "TEST": TEST, "DIR": str(tmp_path)}
+    env = {**os.environ, "LINT": f"bash -c 'cat {TEST} && exit 1'", "TEST": TEST, "DIR": str(tmp_path)}
     env.pop("GITHUB_OUTPUT", None)
     (tmp_path / "src").write_text("the test")
 
@@ -204,20 +204,29 @@ def test_c1_the_tree_is_left_as_it_was_for_the_ways_setup(tmp_path):
 
 
 def test_c1_the_command_sees_no_environment_and_a_lint_with_no_test_is_not_valid(tmp_path):
-    env = {**os.environ, "LINT": f"env; exit 1 # {TEST}", "TEST": TEST, "DIR": str(tmp_path), "A_TOKEN": "secret"}
+    env = {**os.environ, "LINT": f"python3 -c 'import os; print(*(k + chr(61) for k in os.environ), sep=chr(10)); exit(1)' {TEST}", "TEST": TEST, "DIR": str(tmp_path), "A_TOKEN": "secret"}
     env.pop("GITHUB_OUTPUT", None)
     (tmp_path / "src").write_text("")
     subprocess.run([sys.executable, str(WAYS), "way-lint", str(tmp_path / "src"), str(tmp_path / "out")], env=env, check=False, capture_output=True)
     kept = tmp_path / "out" / "output-tail.txt"
     assert kept.exists(), "the lint said nothing"
     names = set(outputs(kept.read_text()))
-    # What bash sets on its own is no environment of ours.
-    assert names - {"PWD", "SHLVL", "_", "OLDPWD"} == {"PATH", "CI", "HOME"}
+    # LC_CTYPE is Python's own, set when it starts with no locale.
+    assert names - {"LC_CTYPE"} == {"PATH", "CI", "HOME"}
     for i, wrong in enumerate(("bash tools/lint.sh", ["x {test}"], "")):
         work = tmp_path / str(i)
         repository(work, wrong)
         got = resolve(work)
         assert got["ready"] == "no" and "repro.ways.check.lint: a command with {test}" in got["why"], (wrong, got)
+
+
+def test_c1_no_shell_reads_the_command(tmp_path):
+    ways = repro_ways()
+    (tmp_path / "src").write_text("the test")
+    # A shell would make the file and refuse the test; these are plain words.
+    result = ways.way_lint(f"echo {TEST}; touch made; exit 1 $HOME", TEST, str(tmp_path / "src"), str(tmp_path))
+    assert result == ("accepted", "", f"{TEST}; touch made; exit 1 $HOME\n")
+    assert not (tmp_path / "made").exists()
 
 
 def test_c2_a_second_test_the_lint_accepts_is_run_and_sealed_as_ever(tmp_path):
@@ -313,9 +322,10 @@ def test_c5_this_repositorys_ways_refuse_a_test_that_cuts_text(tmp_path):
 
 
 def test_c6_a_lint_that_cannot_run_is_said_and_the_test_is_judged_as_ever(tmp_path):
-    # No such command, one that breaks (exit 2), one a signal ends.
-    for i, (lint, why) in enumerate((("no-such-linter {test}", "exit 127"), ("echo a crash; exit 2 # {test}", "exit 2: a crash"),
-                                     ("kill -9 $$ # {test}", "signal 9"))):
+    # No such command, one that breaks (exit 2), one a signal
+    # ends, one whose quote is left open.
+    for i, (lint, why) in enumerate((("no-such-linter {test}", "exit 127"), ("bash -c 'echo a crash; exit 2' {test}", "exit 2: a crash"),
+                                     ("bash -c 'kill -9 $$' {test}", "signal 9"), ("bash 'tools/lint.sh {test}", "No closing quotation"))):
         got = Attempt(tmp_path / str(i), REFUSED, lint=lint)
         said = [line for line in got.log.splitlines() if line.startswith("::warning::")]
         assert len(said) == 1 and said[0].startswith("::warning::lint command could not run: ") and why in said[0], got.log
@@ -340,7 +350,7 @@ def test_c6_a_lint_that_cannot_start_leaves_the_repositorys_own_file(tmp_path, m
     def refuse(*_):
         raise PermissionError("not permitted")
     monkeypatch.setattr(ways.shutil, "move", refuse)
-    assert ways.way_lint(f"true # {TEST}", TEST, str(tmp_path / "src"), str(tmp_path)) == ("unknown", "not permitted", "")
+    assert ways.way_lint(f"true {TEST}", TEST, str(tmp_path / "src"), str(tmp_path)) == ("unknown", "not permitted", "")
     assert (tmp_path / TEST).read_text() == "the repository's own"
 
 
@@ -348,7 +358,7 @@ def test_c6_a_lint_past_its_time_ends_with_all_it_started(tmp_path):
     ways = repro_ways()
     (tmp_path / "src").write_text("")
     late = tmp_path / "late"
-    result = ways.way_lint(f"(sleep 3; touch {late}) & sleep 30 # {TEST}", TEST, str(tmp_path / "src"), str(tmp_path), seconds=1)
+    result = ways.way_lint(f"bash -c '(sleep 3; touch {late}) & sleep 30' {TEST}", TEST, str(tmp_path / "src"), str(tmp_path), seconds=1)
     assert result == ("unknown", "it took longer than 1 seconds", "")
     time.sleep(3)
     assert not late.exists() and not (tmp_path / "tests").exists()

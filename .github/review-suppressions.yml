@@ -86,9 +86,3 @@ suppressions:
     file: scripts/sync-repos.py
     fingerprint: c59bec666a9f
     reason: "A self-test case: it runs sync-repos.py itself (sys.executable and this file's path) as a fixed argv list with no shell, on a temporary guard file, to check that the daily schedule is never skipped."
-  # #1974: a reproduction way's `lint`, the repository's own check of a
-  # written test.
-  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
-    file: scripts/repro-ways.py
-    fingerprint: 81d499aaffd7
-    reason: "lint_result runs the command a way declares as `lint`, through bash on purpose, as repro-run.sh runs the way's `setup` and `run`: it is resolved from the default branch's settings before the writer starts, never from the report or the test, whose path is the way's own with the issue's number. It runs in the job that holds no secret, with no environment but PATH, CI and an empty HOME, for at most 120 seconds (tests/workflows/test_repro_way_lint.py holds it)."

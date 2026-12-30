@@ -54,7 +54,9 @@ A way is one entry of `repro.ways`:
             without one; a tool that says "refused" with another code is
             wrapped. It runs from the repository's root on a plain checkout
             (with Composer's tools when there is a composer.json), before
-            `setup`, with no environment but PATH, CI and an empty HOME. The
+            `setup`, with no environment but PATH, CI and an empty HOME, and
+            with no shell: its words are split as a shell splits them, and
+            `&&`, `|` or `$X` are plain text (a script holds those). The
             test is untrusted: the command only reads it, never executes it.
             It is no part of `spec`, so a sealed test never meets it again
   runs-step true when the way's test must run a step (#841): a test that
@@ -152,6 +154,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import signal
 import subprocess
@@ -537,11 +540,16 @@ LINT_BYTES = 4000
 def lint_result(command, root, home, seconds):
     """(result, why, output) of the lint COMMAND run from ROOT: `accepted`
     (exit 0), `refused` (exit 1) or `unknown`, one that could not run, with
-    why in one line. Its whole process group ends with it."""
-    env = {"PATH": os.environ.get("PATH") or os.defpath, "CI": "1", "HOME": home}
+    why in one line. It is an argument list, never a shell's text, and `env`
+    starts it with the three variables it gets, as repro-run.sh starts a
+    test. Its whole process group ends with it."""
+    try:
+        words = shlex.split(command)
+    except ValueError as err:  # a quote left open
+        return "unknown", one_line(f"{err}: {command}"), ""
     with tempfile.TemporaryFile() as out:
-        proc = subprocess.Popen(["bash", "-c", command], cwd=root, env=env, stdin=subprocess.DEVNULL,
-                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        proc = subprocess.Popen(["env", "-i", f"PATH={os.environ.get('PATH') or os.defpath}", "CI=1", f"HOME={home}", *words],
+                                cwd=root, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             code = proc.wait(timeout=seconds)
         except subprocess.TimeoutExpired:
@@ -1411,15 +1419,18 @@ def self_test():
             with open(src, "w", encoding="utf-8") as fh:
                 fh.write("the test")
             check("#1974 way_lint: exit 1 refuses with the command's output, exit 0 accepts, and the test is out of the tree after",
-                  ([way_lint(c, "t/r/7.py", src, tree) for c in ("cat t/r/7.py; exit 1", "cat t/r/7.py")], os.path.exists(os.path.join(tree, "t"))),
+                  ([way_lint(c, "t/r/7.py", src, tree) for c in ("bash -c 'cat t/r/7.py; exit 1'", "cat t/r/7.py")], os.path.exists(os.path.join(tree, "t"))),
                   ([("refused", "", "the test"), ("accepted", "", "the test")], False))
             check("#1974 way_lint: another exit, a signal, a time that ran out or no test at all is a lint that could not run, with why in one line",
-                  [way_lint(c, "t/7.py", f, tree, 1)[:2] for c, f in (("printf 'a\\nb\\t c\\n\\n'; exit 2", src), ("kill -9 $$", src), ("sleep 9", src), ("true", src + ".none"))]
+                  [way_lint(c, "t/7.py", f, tree, 1)[:2] for c, f in (("bash -c \"printf 'a\\nb\\t c\\n\\n'; exit 2\"", src), ("bash -c 'kill -9 $$'", src), ("sleep 9", src), ("true", src + ".none"))]
                   + [way_lint("true", "../7.py", src, tree)[0]],
                   [("unknown", "exit 2: b c"), ("unknown", "signal 9 ended it"), ("unknown", "it took longer than 1 seconds"),
                    ("unknown", f"[Errno 2] No such file or directory: '{src}.none'"), "unknown"])
             check("#1974 way_lint: no more than LINT_BYTES of its output",
-                  len(way_lint("yes | head -c 9999; exit 1 # t/7.py", "t/7.py", src, tree)[2]), LINT_BYTES)
+                  len(way_lint("bash -c 'yes | head -c 9999; exit 1'", "t/7.py", src, tree)[2]), LINT_BYTES)
+            check("#1974 way_lint: no shell reads the command, and a quote left open is a lint that could not run",
+                  [way_lint(c, "t/7.py", src, tree)[::2] for c in ("echo t/7.py; exit 1 && $HOME", "x 't/7.py")],
+                  [("accepted", "t/7.py; exit 1 && $HOME\n"), ("unknown", "")])
         said = quoted("::error::x").splitlines()
         check("#1974 quoted: no line of the output is a workflow command",
               (said[0].startswith("::stop-commands::"), said[1], said[2] == f"::{said[0].removeprefix('::stop-commands::')}::"), (True, "::error::x", True))
