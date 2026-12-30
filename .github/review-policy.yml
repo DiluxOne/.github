@@ -63,7 +63,9 @@ high-risk:
 # a way for it: a script's logic is a Python test that calls the script, and
 # a workflow's wiring a Python test that runs the step with stubs. Both run
 # with pytest, installed by `setup` before the test is in the tree, through
-# scripts/repro-run.sh: no network, no secrets, a JUnit report.
+# scripts/repro-run.sh: no network, no secrets, a JUnit report. `lint` is the
+# scripts job's own rule on a test here (#845), asked before the test is run
+# and sealed (#1974): a sealed test that breaks it leaves its fix red.
 repro:
   ways:
     python:
@@ -74,6 +76,7 @@ repro:
       setup:
         - python3 -m pip install --quiet --disable-pip-version-check --target .dx-pytest pytest==9.1.1 PyYAML==6.0.3
       run: PYTHONPATH="$PWD/.dx-pytest" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -p no:cacheprovider --rootdir=. -o junit_family=xunit1 --junitxml=build/dx-repro-junit.xml {test}
+      lint: python3 scripts/literal-slices.py {test}
       junit: build/dx-repro-junit.xml
       minutes: 10
       list: ["tests/**"]
@@ -99,6 +102,7 @@ repro:
       setup:
         - python3 -m pip install --quiet --disable-pip-version-check --target .dx-pytest pytest==9.1.1 PyYAML==6.0.3
       run: PYTHONPATH="$PWD/.dx-pytest" PYTHONDONTWRITEBYTECODE=1 python3 -m pytest -p no:cacheprovider --rootdir=. -o junit_family=xunit1 --junitxml=build/dx-repro-junit.xml {test}
+      lint: python3 scripts/literal-slices.py {test}
       junit: build/dx-repro-junit.xml
       minutes: 10
       list: [".github/workflows/*.yml", "workflow-templates/*.yml"]
