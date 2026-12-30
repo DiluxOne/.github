@@ -19425,11 +19425,11 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
     goes on its issue's board once, so it waits its turn after the others
     when it can move again. So does a ready one whose issue is blocked by an
     open issue (#1770), whatever its issue's labels; a blocker closed but
-    not done, or unread, does not let a ready one go. One labelled `needs-human` (#1486 C2), draft
-    or ready, holds nothing and writes nothing, so it keeps its place once
-    a person answers. A pull request whose issue is closed, draft or
-    ready, holds nothing and writes nothing on that board (#1812). A read
-    that fails keeps it holding. With CORE
+    not done, or unread, does not let a ready one go. One labelled
+    `needs-human` (#1486 C2), draft or ready, holds nothing and writes
+    nothing, so it keeps its place once a person answers. A pull request
+    whose issue is closed, draft or ready, holds nothing and writes nothing
+    on that board (#1812). A read that fails keeps it holding. With CORE
     (#1512), its `entries` are its issue's Spec entries and the functions
     its diff changes (diff_functions); a read of either that fails gives
     its files as whole paths. read, blocked_of, board_of, write and diff_of
