@@ -1,0 +1,241 @@
+#!/usr/bin/env python3
+"""What a Spec says of today's code, checked against its commit (#1880).
+
+dilux-agentic-workflow owns the checker, its report's schema and its shared
+examples; this repository carries a copy under scripts/spec-facts/, pinned by
+version and hash in scripts/spec-facts/PIN.yml, and never edits it: a change
+goes upstream first, then the copy, the pin and the examples change together.
+This script holds only what the checker does not. How a fact is written is in
+scripts/spec-facts/examples/README.md; the section G3 reads is `Spec: facts`
+(policy/issue-schema.yml).
+
+  spec-facts.py verify [--root DIR]
+                     every copied file against its pin (DIR: the copy,
+                     scripts/spec-facts/ by default): exit 1, naming each
+                     file that differs, is missing or is not pinned
+  spec-facts.py check --checkout DIR --commit SHA
+                     the facts of the Spec on stdin against the files of
+                     SHA, which must be the HEAD of DIR: the checker's
+                     report as JSON (scripts/spec-facts/check-facts.schema.json);
+                     exit 0 when every fact holds, 1 when one does not, 2
+                     when it could not check, which is never a pass
+  spec-facts.py --test
+                     self-test: the pinned examples, one by one
+
+The Spec's text is data: it goes to the checker as a file, which compares it
+as literal text with the commit's blobs. Nothing of it reaches a shell, a
+regular expression or a path on disk.
+"""
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+HOME = HERE / "spec-facts"
+CHECKER = HOME / "check_facts.py"
+SECTION = "Spec: facts"
+# The most seconds the checker may take; past it, the facts are refused.
+TIMEOUT = 180
+# The most places a refusal line names, the rest counted, and its most
+# characters.
+PLACES = 10
+LINE = 1000
+# The codes whose places are not what was found instead: a control that
+# matched nothing, and a list of files, where the checker's words name the
+# files it misses and those that do not match.
+IN_WORDS = ("E-CONTROL", "E-WRITERS")
+
+
+def _load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def unchecked(why, commit=None):
+    """The report of a check that could not run: the pinned shape, no fact,
+    and an E-PATH that names no item. Never a pass."""
+    return {"format": 1, "commit": commit, "ok": False, "facts": [], "assumptions": [],
+            "errors": [{"code": "E-PATH", "id": None, "line": None, "message": why}]}
+
+
+def head_of(checkout):
+    """The commit CHECKOUT is at, or "" when git cannot say."""
+    try:
+        got = subprocess.run(["git", "-c", "core.fsmonitor=false", "-C", str(checkout), "rev-parse", "--verify", "--quiet", "HEAD^{commit}"],
+                             capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return got.stdout.strip() if got.returncode == 0 else ""
+
+
+def run_checker(text, checkout, section):
+    """The pinned checker's report on TEXT's SECTION, or the report of a
+    check that could not run."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = os.path.join(tmp, "text.md")
+        with open(path, "w", encoding="utf-8", errors="replace") as fh:
+            fh.write(text or "")
+        try:
+            got = subprocess.run([sys.executable, "-I", str(CHECKER), "--text", path, "--checkout", str(checkout), "--section", section, "--json"],
+                                 capture_output=True, text=True, timeout=TIMEOUT)
+            report = json.loads(got.stdout)
+        except subprocess.TimeoutExpired:
+            return unchecked(f"the check did not end in {TIMEOUT} seconds")
+        except (OSError, ValueError):
+            return unchecked("the checker gave no report")
+    # Its exit code and its verdict say the same, or neither is taken.
+    if not isinstance(report, dict) or (report.get("ok") is True) != (got.returncode == 0):
+        return unchecked("the checker's report and its exit code disagree")
+    return report
+
+
+def check(spec_text, checkout, commit):
+    """The facts of SPEC_TEXT's `Spec: facts` section against COMMIT, which
+    must be the HEAD of CHECKOUT: the pinned checker's report, unchanged."""
+    if not commit or head_of(checkout) != commit:
+        return unchecked("the checkout is not at the commit the facts are checked against")
+    report = run_checker(spec_text, checkout, SECTION)
+    if report["ok"] and report["commit"] != commit:
+        return unchecked("the checkout moved to another commit during the check")
+    return report
+
+
+def exit_code(report):
+    """0: every fact holds; 1: one does not; 2: something was not checked."""
+    if report["ok"]:
+        return 0
+    not_checked = _load("dx_check_facts", CHECKER).UNCHECKED
+    return 2 if any(e["code"] in not_checked for e in report["errors"]) else 1
+
+
+def one_line(text):
+    """TEXT on one line that any output can carry: a file's name may hold a
+    line break or bytes that are not UTF-8."""
+    return re.sub(r"[\x00-\x1f\x7f\ud800-\udfff]", "?", str(text))
+
+
+def lines(report):
+    """The refusal lines G3 returns, `<fact id>: <code>: <found>`, one per
+    error that refuses (a false assumption, A-FALSE, never does): where the
+    text is instead (file:line), or the checker's words when it is nowhere.
+    An error of the section itself has `Spec: facts` as its id. Pure."""
+    found = {f["id"]: f["found"] for f in report["facts"]}
+    out = []
+    for e in report["errors"]:
+        if e["code"] == "A-FALSE":
+            continue
+        places = [f"{p['file']}:{p['line']}" for p in found.get(e["id"], [])] if e["code"] not in IN_WORDS else []
+        said = ", ".join(places[:PLACES]) + (f" and {len(places) - PLACES} more" if len(places) > PLACES else "")
+        said = said or e["message"].removeprefix(f"{e['id']}: ")
+        line = one_line(f"{e['id'] or SECTION}: {e['code']}: {said}")
+        out.append(line if len(line) <= LINE else line[:LINE] + "…")
+    return out
+
+
+def verify(root):
+    """What differs from the pin, one line each (families.py's reader)."""
+    sys.path.insert(0, str(HERE))
+    return _load("dx_families", HERE / "families.py").verify(root)
+
+
+def make_repo(case, dest):
+    """The example CASE's repository in DEST: its tree and its links
+    committed, then the files it never commits. Its HEAD."""
+    import shutil
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+
+    def git(*args):
+        return subprocess.run(["git", "-C", str(dest), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+    shutil.copytree(case / "repo", dest)
+    links = (case / "links").read_text(encoding="utf-8").splitlines() if (case / "links").is_file() else []
+    for name, target in (line.split(" -> ") for line in links if line.strip()):
+        (dest / name).symlink_to(target)
+    git("init", "-q", "-b", "main")
+    git("add", "-A", "-f")
+    git("commit", "-qm", "chore: the example")
+    if (case / "uncommitted").is_dir():
+        shutil.copytree(case / "uncommitted", dest, dirs_exist_ok=True)
+    return git("rev-parse", "HEAD")
+
+
+def _test():
+    import shutil
+    fails = []
+
+    def same(name, got, want):
+        if got != want:
+            fails.append(f"{name}: got {got!r}, want {want!r}")
+
+    same("the copy here is the pinned one", verify(HOME), [])
+    cases = sorted(p.parent for p in (HOME / "examples").glob("*/expected.json"))
+    same("the examples are there", len(cases) > 0, True)
+    with tempfile.TemporaryDirectory() as tmp:
+        for case in cases:
+            dest = Path(tmp) / case.name
+            head = make_repo(case, dest)
+            args = (case / "args").read_text(encoding="utf-8").strip()
+            section = args.removeprefix("--section ") if args else "Facts about the code"
+            got = run_checker((case / "text.md").read_text(encoding="utf-8"), dest, section)
+            same(f"example {case.name}", got, json.loads((case / "expected.json").read_text(encoding="utf-8").replace("<HEAD>", head)))
+        fact = "### Spec: facts\n\n- FACT-01 quote supports: C1\n  file: app/main.py\n  line: 6\n  text: `def main(argv=None):`\n"
+        got = check(fact, dest, head)
+        same("a fact that holds", (got["ok"], exit_code(got), lines(got)), (True, 0, []))
+        got = check(fact.replace("def main", "def other"), dest, head)
+        same("a fact that does not", (exit_code(got), lines(got)), (1, ["FACT-01: E-NO-TEXT: the text is not in app/main.py"]))
+        got = check(fact, dest, "0" * 40)
+        same("another commit is not checked", (got["ok"], exit_code(got), lines(got)),
+             (False, 2, ["Spec: facts: E-PATH: the checkout is not at the commit the facts are checked against"]))
+        same("nor is a directory with no commit", exit_code(check(fact, tmp, "")), 2)
+        copy = Path(tmp) / "copy"
+        shutil.copytree(HOME, copy)
+        with open(copy / "check_facts.py", "a", encoding="utf-8") as fh:
+            fh.write("\n")
+        (copy / "extra.py").write_text("", encoding="utf-8")
+        same("a tampered copy is named", [line.split(":")[0] for line in verify(copy)], ["check_facts.py", "extra.py"])
+    many = {"facts": [{"id": "FACT-01", "found": [{"file": "a\nb.py", "line": n} for n in range(1, PLACES + 3)]}],
+            "errors": [{"code": "E-FOUND", "id": "FACT-01", "message": "FACT-01: x"}, {"code": "E-CONTROL", "id": "FACT-01", "message": "FACT-01: nothing"},
+                       {"code": "A-FALSE", "id": "ASSUME-01", "message": "ASSUME-01: written as false"}]}
+    got = lines(many)
+    same("the places are cut and counted, on one line", (got[0].startswith("FACT-01: E-FOUND: a?b.py:1, "), got[0].endswith(" and 2 more")), (True, True))
+    same("a control says it found nothing, and a false assumption refuses nothing", got[1:], ["FACT-01: E-CONTROL: nothing"])
+    for line in fails:
+        print(f"FAIL {line}")
+    print("spec-facts.py: " + (f"{len(fails)} failed" if fails else "all tests passed"))
+    return 1 if fails else 0
+
+
+def option(argv, name):
+    return argv[argv.index(name) + 1] if name in argv[:-1] else ""
+
+
+def main(argv):
+    if argv[:1] == ["--test"]:
+        return _test()
+    if argv[:1] == ["verify"]:
+        bad = verify(option(argv, "--root") or HOME)
+        for line in bad:
+            print(f"::error::The fact checker's copy: {line}")
+        if bad:
+            print("The copy changes only with upstream: copy it again with its pin (scripts/spec-facts/PIN.yml).")
+            return 1
+        print("The fact checker's copy is the pinned one.")
+        return 0
+    if argv[:1] == ["check"] and option(argv, "--checkout") and option(argv, "--commit"):
+        report = check(sys.stdin.buffer.read().decode("utf-8", "replace"), option(argv, "--checkout"), option(argv, "--commit"))
+        print(json.dumps(report, indent=2))
+        return exit_code(report)
+    print(__doc__, file=sys.stderr)
+    return 64
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
