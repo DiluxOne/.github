@@ -32,6 +32,8 @@ def autopilot():
     spec = importlib.util.spec_from_file_location("autopilot_limit_rerun", ROOT / "scripts/autopilot.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # At the base there is none: each test fails on this assertion.
+    assert callable(getattr(mod, "limit_rerun", None)), "autopilot.py has no limit_rerun"
     return mod
 
 
@@ -186,7 +188,7 @@ def test_a_run_whose_results_files_are_about_to_go_runs_whole(tmp_path, monkeypa
     kept = {s["with"]["retention-days"] for j in workflow("test-first.yml")["jobs"].values() for s in j["steps"] if "retention-days" in (s.get("with") or {})}
     w = World(tmp_path, monkeypatch)
     assert w.sweep() == AGAIN_ONCE
-    assert getattr(w.ap, "LIMIT_RESULTS_HOURS", 99) + 24 <= min(kept) * 24
+    assert w.ap.LIMIT_RESULTS_HOURS + 24 <= min(kept) * 24
     w.runs[1]["created_at"] = ago(days=min(kept))
     w.env("LATEST_REF", NEWER)
     assert w.sweep() == WHOLE_ONCE
