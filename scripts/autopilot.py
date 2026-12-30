@@ -6327,7 +6327,7 @@ def core_busy(spec_files, core, others, mine=0, mine_released=False):
     mine_keys = core_keys(spec_files, core)
     if not core or not mine_keys:
         return 0
-    # #1392 C6: a draft that cannot move (`holds` False) holds nothing; one
+    # #1392 C6, #1770: one that cannot move (`holds` False) holds nothing; one
     # that let go once (`released`) waits its turn after the others.
     me = (bool(mine_released), int(mine or 0))
     for other in sorted(others or [], key=lambda o: (bool(o.get("released")), int(o.get("number") or 0))):
@@ -19484,8 +19484,9 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
                         if unread and not blocked:
                             print(f"::warning::{repo}#{n}: what blocks #{issue} could not be read: it holds the core.", file=sys.stderr)
                     holds = core_can_move(draft, labels, lanes, blocked, own_labels)
-                    if draft or not holds:
-                        released = bool(board_of(repo, issue)[0].get("core_released"))
+                    # Read for one that holds too: what started while it had
+                    # let go does not wait for it (core_busy).
+                    released = bool(board_of(repo, issue)[0].get("core_released"))
                     if not holds and not released:
                         with contextlib.redirect_stdout(sys.stderr):
                             write(repo, issue, core_released=True)

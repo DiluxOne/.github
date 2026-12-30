@@ -161,3 +161,29 @@ def test_c4_a_board_that_cannot_be_written_keeps_it_holding(monkeypatch, capsys,
     monkeypatch.setattr(w.ap, "set_board", refuse)
     busy, log = w.waits_for()
     assert busy == str(READY) and "lets go" not in log and "::warning::" in log, log
+
+
+def test_c5_once_its_label_and_blocker_are_gone_it_holds_again(monkeypatch, capsys, tmp_path):
+    started = 1760  # a draft that started while it let go, of issue 1750
+    w = World(monkeypatch, capsys, tmp_path, [ready(["autopilot", "needs-human"])], {ISSUE: [blocker("o/r#1742")]})
+    assert w.waits_for()[0] == ""
+    # The label comes off, the blocker is still open: it lets go still.
+    w.prs = [ready()]
+    assert w.waits_for()[0] == "" and w.boards[ISSUE] == {"core_released": True}
+    # Its blocker closes too: it holds, and an issue that has not started waits.
+    w.blocked = {}
+    busy, log = w.waits_for()
+    assert busy == str(READY) and "lets go" not in log, log
+    # What started meanwhile goes on: its own draft does not wait for it.
+    w.prs = [ready(), ready(number=started, issue=1750, draft=True)]
+    assert w.waits_for(1750)[0] == ""
+    # Nor is it written again.
+    assert w.written == [(ISSUE, {"core_released": True})]
+
+
+def test_c5_needs_human_off_it_holds_again_in_its_old_place(monkeypatch, capsys, tmp_path):
+    w = World(monkeypatch, capsys, tmp_path, [ready(["autopilot", "needs-human"])])
+    assert w.waits_for()[0] == ""
+    w.prs = [ready()]
+    # Nothing was written while it waited on a person (#1486 C2).
+    assert w.waits_for()[0] == str(READY) and w.written == []
