@@ -857,6 +857,90 @@ TAKEN_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
 }"""
 
 
+def lane_report(lane):
+    """The number of the report LANE's fix is for (#1763), or None: the link
+    is the lane's own, never one a person writes. LANE is an issue of
+    dilux-bot's, its PRD names the reproduction of that report
+    (repro-lane.py evidence) and its title is exactly the lane's for it.
+    Pure."""
+    lane = lane if isinstance(lane, dict) else {}
+    author = lane.get("author")
+    author = (author or {}).get("login") if isinstance(author, dict) else author
+    ev = repro.evidence(lane.get("body") or "") if author in BOT_LOGINS else None
+    return ev["report"] if ev and lane.get("title") == f"The bug reproduced from #{ev['report']}" else None
+
+
+def report_accepted(lane, report, may_accept):
+    """(ok, why): whether the acceptance of a reproduced REPORT carries the
+    fix of LANE, the lane's own issue for it (#1763). LANE is dilux-bot's
+    issue whose PRD's evidence names REPORT (lane_report), and the last
+    `accepted` of REPORT, still on it, is a person's (person_accepted).
+    Pure but for MAY_ACCEPT."""
+    report = report if isinstance(report, dict) else {}
+    number = lane_report(lane)
+    if number is None or report.get("number") != number:
+        return False, "it is no lane issue of the bot's for that report"
+    if not person_accepted(report):
+        return False, f"no person accepted the report #{number}"
+    return True, f"its report #{number} is accepted"
+
+
+def read_report(repo, number):
+    """The report as report_accepted reads it (#1763): its text, its labels,
+    who edited it, who labelled it, its renames, and the pull requests that
+    close it. Raises when GitHub cannot be read."""
+    query = """query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) { issue(number: $number) {
+    number state title body lastEditedAt author { login } labels(first: 100) { nodes { name } }
+    userContentEdits(last: 100) { nodes { createdAt editor { login } } }
+    timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT, RENAMED_TITLE_EVENT]) { nodes { __typename
+      ... on LabeledEvent { createdAt label { name } actor { __typename login } }
+      ... on UnlabeledEvent { createdAt label { name } }
+      ... on RenamedTitleEvent { createdAt } } }
+    closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number url state } }
+  } }
+}"""
+    owner, _, name = repo.partition("/")
+    data = json.loads(gh("api", "graphql", "-f", f"query={query}", "-F", f"owner={owner}", "-F", f"name={name}", "-F", f"number={number}") or "{}")
+    issue = ((data.get("data") or {}).get("repository") or {}).get("issue")
+    if data.get("errors") or not issue:
+        raise RuntimeError(f"the report #{number} could not be read")
+    return issue
+
+
+def report_may(repo, number):
+    """MAY_ACCEPT of report_accepted, live (#1763): LOGIN -> whether
+    who-decides lets them accept the report NUMBER. What cannot be read is
+    raised, never taken for a no, which would ask for `accepted` again."""
+    def may(login):
+        got = autonomy.may_accept_live(repo, login, number)
+        if got is None:
+            raise RuntimeError(f"whether @{login} decides on #{number} could not be read")
+        return got
+    return may
+
+
+def lane_report_accepted(repo, lane):
+    """(ok, why, report) of report_accepted for the issue LANE, its report
+    read live (#1763): the report is None for an issue that is no lane's
+    own. Raises when GitHub cannot be read."""
+    number = lane_report(lane)
+    if number is None:
+        return False, "it is no lane issue of the bot's for a report", None
+    report = read_report(repo, number)
+    return (*report_accepted(lane, report, report_may(repo, number)), report)
+
+
+def report_asks(report):
+    """What the second review reads after the lane's own PRD (#1763): the
+    accepted REPORT, the asking issue. The caller appends it only when
+    report_accepted holds; the brief fences it as data. Pure."""
+    return (f"\n\n## The accepted report #{report['number']} (the asking issue)\n\n"
+            "The issue above is the bot's own, opened for the fix of this report, which someone who decides here accepted as it stands. "
+            "What this report's Scope and acceptance criteria ask for counts as asked by the sealed PRD.\n\n"
+            f"{report.get('body') or ''}\n")
+
+
 def taken_by(number, lanes, prs):
     """Where the fix of #number already is (#807), or {}. Pure. `lanes`: the
     open issues labelled lane:bugfix-reproduced (number, url, title, state,
@@ -9350,7 +9434,7 @@ def required_unmet(required, checks, head, own=ENGINE_MERGE_CHECK):
     return out
 
 
-def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record, kept=None):
+def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, required, checks, record, kept=None, report=None, may_accept=None):
     """#1421 C6: the verdict from `main` on pull request PR (REST) at HEAD,
     the run's head SHA, with main's POLICY: ("skip", why) when the pull
     request is not open on DEFAULT at that head (nothing to say);
@@ -9367,7 +9451,10 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
     main's scripts. Only structured keys are read, never text (C11). KEPT
     (#1759 C4): the asks an earlier second review answered `yes` whose
     code and sealed issue did not change (engine_refusal), each named in
-    the why with the head that answered it. Pure."""
+    the why with the head that answered it. REPORT (#1763, read_report's
+    shape): the report the ISSUE, a reproduction lane's own, was opened
+    for; accepted (report_accepted, with MAY_ACCEPT), it carries the fix
+    and no `accepted` is asked on ISSUE. Pure but for MAY_ACCEPT."""
     pr = pr if isinstance(pr, dict) else {}
     if pr.get("state") != "open" or (pr.get("base") or {}).get("ref") != default or not head \
             or (pr.get("head") or {}).get("sha") != head:
@@ -9384,7 +9471,7 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
     if held:
         return "success", f"its issue is labelled {held[0]}: a person merges it, as today"
     shown = "; ".join(asks)[:400]
-    if not person_accepted(issue):
+    if not person_accepted(issue) and not (report and report_accepted(issue, report, may_accept)[0]):
         return "failure", (f"{ACCEPT_ASKED}{shown}: only an issue a person accepted carries it; "
                            "add `accepted` to its issue if it is wanted")
     if not sealed:
@@ -9506,7 +9593,7 @@ def merged_note_plan(pulls, comments, issue, sha, bots=None):
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False, second_review=False, main_guard=None, elsewhere=None):
+           review_reasons=False, second_review=False, main_guard=None, elsewhere=None, report_ok=False):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -9585,7 +9672,13 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     second review at the head that does not block, and the tests green)
     instead of a person's merge; in DiluxOne/.github, with a level the
     review does not rate, or with a cap of `none` (a lane closed to
-    merging), it is refused as before."""
+    merging), it is refused as before.
+    #1763: REPORT_OK, whether someone who decides accepted the report a
+    reproduced bug's fix is for (report_accepted): in DiluxOne/.github the
+    fix is then decided as a person's accepted issue, as decision_lane does
+    when they accept the lane's own (the second review for a control or a
+    widening, no `accepted` asked), its reproduction test still held to the
+    one that failed."""
     if author != BOT:
         return False, f"the autopilot's pull requests are opened by {BOT}, not {author or 'unknown'}"
     if (autopilot_var or "").strip().lower() == "off":
@@ -9616,6 +9709,10 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         if ev.get("spec") and repro_outcome != "passed":
             return False, (f"the reproduction test {ev['test']} did not pass when G7 ran it the {ev['way']} way at the head "
                            f"({repro_outcome or 'not run'})")
+        if report_ok and policy.get("engine") and policy.get("where"):
+            lane_name = LANE
+            if not ((policy.get("lanes") or {}).get(LANE) or {}).get("enabled", True):
+                return False, f"the lane {LANE} is off"
     person_lane = lane_name in autonomy.PERSON_LANES
     # #1391: a product's pull request of an issue a person accepted.
     product = person_lane and autonomy.is_product(policy)
@@ -15970,8 +16067,13 @@ def engine_cli(mode, repo, pol):
             kept = []
         kept = kept if isinstance(kept, list) else []
     widening = read_lines("WIDENING") if os.environ.get("WIDENING") and os.path.exists(os.environ["WIDENING"]) else None
+    # #1763: a reproduction lane's issue nobody accepted: its report's
+    # acceptance carries the fix. A read that fails stops the job, as the
+    # issue's own does: it never asks for `accepted` again.
+    of = None if person_accepted(issue) else lane_report(issue)
     state, why = engine_verdict(pol, pull, head, default, read_lines("FILES"), widening, issue,
-                                os.environ.get("SEALED", "") == "match", required, checks, record, kept=kept)
+                                os.environ.get("SEALED", "") == "match", required, checks, record, kept=kept,
+                                report=read_report(repo, of) if of else None, may_accept=report_may(repo, of))
     out("state", state); out("why", why)
     return 0
 # #1440: the most open pull requests one list reads (gh follows every page
@@ -21043,6 +21145,29 @@ def main(argv):
         except (RuntimeError, ValueError) as err:
             print(f"::warning::The issue was not told where the fix is: {str(err)[:200]}")
         return 1
+    if argv[:1] == ["repro-report-accepted"]:
+        # #1763, for merge-verdict.yml, auto-merge.yml and claude-review.yml:
+        # NUMBER, the issue a pull request closes, is a reproduction lane's
+        # own and someone who decides accepted its report. Exit 0 with the
+        # report's number, 1 with why not, 2 when it could not be read. On 0
+        # alone, the report as just checked goes at the end of the file
+        # APPEND names, when it names one (report_asks).
+        try:
+            lane = autonomy.read_issue(repo, int(number))
+            ok, why, report = lane_report_accepted(repo, lane)
+            if ok:
+                rc = _receipts()
+                seal = rc.verdict((lane or {}).get("body") or "", rc.last_seal(repo, int(number)))
+                if seal != "match":
+                    ok, why = False, f"the lane's PRD is not the one sealed ({seal})"
+            if ok and os.environ.get("APPEND"):
+                with open(os.environ["APPEND"], "a", encoding="utf-8") as fh:
+                    fh.write(report_asks(report))
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError) as err:
+            print(f"whether the report #{number} fixes is accepted could not be read ({one_line(str(err), 200)})")
+            return 2
+        print(report["number"] if ok else one_line(why, 300))
+        return 0 if ok else 1
     if argv[:1] == ["queue-failed"]:
         # #479: exit 0 when the last merge group PR was in failed a check
         # (the queue dropped it on one), 1 when not (a conflict, a person
@@ -23807,7 +23932,8 @@ def main(argv):
                          review_reasons=autonomy.review_reasons(review_record(os.environ.get("CRITERIA_VERDICT", ""))),
                          second_review=review_record(os.environ.get("SECOND_REVIEW", "")),
                          main_guard=engine_guard(os.environ),
-                         elsewhere=elsewhere_states(os.environ.get("ELSEWHERE", "")))
+                         elsewhere=elsewhere_states(os.environ.get("ELSEWHERE", "")),
+                         report_ok=bool(os.environ.get("REPORT_ACCEPTED", "")))
         print(why)
         return 0 if ok else 1
     print(__doc__, file=sys.stderr)

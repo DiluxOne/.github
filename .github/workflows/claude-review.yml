@@ -2546,6 +2546,13 @@ jobs:
           [ -n "$issue" ] || issue=$(python3 .dx-central/scripts/autopilot.py closing-issue --only 2>/dev/null) || issue=""
           : > "$RUNNER_TEMP/issue.md"
           [ -z "$issue" ] || gh issue view "$issue" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/issue.md" || true
+          # #1763: a reproduction lane's own issue whose report someone who
+          # decides accepted: the report too, the asking issue, after the
+          # lane's PRD (autopilot.py repro-report-accepted, which adds it).
+          if [ -n "$issue" ]; then
+            rc=0; of=$(NUMBER="$issue" APPEND="$RUNNER_TEMP/issue.md" python3 .dx-central/scripts/autopilot.py repro-report-accepted) || rc=$?
+            echo "The report it fixes, accepted: $of (exit $rc)"
+          fi
           # #1421: what the change asks of this review (each control it
           # touches, each widening git reads, from the base's scripts and
           # policy); one it cannot tell is "unknown" (C12). #1544: in every
