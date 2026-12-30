@@ -9177,18 +9177,22 @@ def decision_lane(policy, lane, issue):
     return lane
 
 
-def accept_ask_text(why, repo, issue, pr):
+def accept_ask_text(why, repo, issue, pr, fix=None):
     """#1421 C9: the issue's comment when the engine's change PR, of an
     issue accepted by policy, touches a control or widens: what it
     changes, and that `accepted` on the issue (its link) carries it, to
-    its second review; nothing else waits on a person. Pure."""
+    its second review; nothing else waits on a person. FIX (#1763): the
+    reproduction lane's own issue PR closes, when ISSUE is the report it
+    was opened for: the one answer counts for both. Pure."""
     what = str(why or "")
     what = what[len(ACCEPT_ASKED):] if what.startswith(ACCEPT_ASKED) else what
     what = what.split(": only an issue a person accepted", 1)[0]
     lines = "\n".join(f"- {one_line(p, 300)}" for p in evidence_pieces(what)[:8]) or f"- {one_line(what, 300)}"
     return (f"{ACCEPT_ASK_MARK}\n#{pr} changes what an issue accepted by policy does not carry here (#1421):\n\n{lines}\n\n"
             f"If it is wanted, a maintainer who decides here adds `accepted` to https://github.com/{repo}/issues/{issue}: "
-            f"a second review, by another model, then reads whether this issue asks for each one. Nothing else waits on a person.\n\n{AI_LINE}")
+            f"a second review, by another model, then reads whether this issue asks for each one. "
+            + (f"#{pr} is the fix of the bug reproduced from this report (#{fix}): the answer here counts for this report and for its fix. " if fix else "")
+            + f"Nothing else waits on a person.\n\n{AI_LINE}")
 
 
 ACCEPT_ASK_MARK = "<!-- dx-accept-asked -->"
@@ -9200,7 +9204,10 @@ def accept_ask_apply(repo, pr, why):
     PR closes, once (a comment of the bot's that starts with its marker),
     only on an autopilot pull request of the bot's. (True, what it did)
     when it asked or had asked already; (False, why not) when it is not
-    such a refusal. Raises when GitHub cannot be read or written."""
+    such a refusal. #1763: when that issue is a reproduction lane's own,
+    it is asked on the report the fix is for, while it is open, and not at
+    all when its acceptance carries the fix already. Raises when GitHub
+    cannot be read or written."""
     if not str(why or "").startswith(ACCEPT_ASKED):
         return False, f"not a refusal that asks for accepted: {why}"
     info = pr_json(repo, pr, "author,labels,closingIssuesReferences")
@@ -9210,11 +9217,19 @@ def accept_ask_apply(repo, pr, why):
     issues = [i for i in info.get("closingIssuesReferences") or [] if i.get("number")]
     if not issues:
         return False, "no issue to ask it on"
-    number = issues[0]["number"]
-    if any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
-           for c in issue_comments(repo, number)):
+    number, fix = issues[0]["number"], None
+    asked = lambda n: any((c.get("user") or {}).get("login") in BOT_LOGINS and str(c.get("body") or "").startswith(ACCEPT_ASK_MARK)
+                          for c in issue_comments(repo, n))
+    if asked(number):
         return True, f"#{pr}: its issue #{number} was asked for `accepted` already."
-    gh("issue", "comment", str(number), "--repo", repo, "--body", accept_ask_text(why, repo, number, pr))
+    ok, _, report = lane_report_accepted(repo, json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "number,title,body,author") or "{}"))
+    if ok:
+        return True, f"#{pr}: the report #{report['number']} it fixes is accepted, which carries it: nothing is asked."
+    if report and report.get("state") == "OPEN":
+        number, fix = report["number"], number
+        if asked(number):
+            return True, f"#{pr}: the report #{number} it fixes was asked for `accepted` already."
+    gh("issue", "comment", str(number), "--repo", repo, "--body", accept_ask_text(why, repo, number, pr, fix))
     return True, f"#{pr}: its issue #{number} is asked for `accepted`; nobody is asked to merge it."
 
 
@@ -9237,13 +9252,18 @@ VERDICT_AGAIN_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
     issue(number: $number) {
       closedByPullRequestsReferences(first: 20, includeClosedPrs: false) { nodes { number state headRefOid } }
     }
+    issues(first: 100, states: OPEN, labels: ["lane:bugfix-reproduced"], orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { title body author { login } closedByPullRequestsReferences(first: 20, includeClosedPrs: false) { nodes { number state headRefOid } } }
+    }
   }
 }"""
 
 
 def verdict_again(repo, number):
     """#1749 C2: once a person added `accepted` to issue NUMBER, each open
-    pull request that closes it whose head's latest verdict of dilux-gate's
+    pull request that closes it (or, #1763, that closes the reproduction
+    lane's own issue for it: the acceptance of the report counts for its
+    fix) whose head's latest verdict of dilux-gate's
     asked for it (accept_asked_verdict) has its merge decision of that head
     run again (decision_redo, the board left: the run's token reads it
     only), with no push: once that run ends the
@@ -9253,7 +9273,9 @@ def verdict_again(repo, number):
     owner, _, name = repo.partition("/")
     data = json.loads(gh("api", "graphql", "-f", f"query={VERDICT_AGAIN_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
                          "-F", f"number={number}") or "{}")
-    nodes = ((((data.get("data") or {}).get("repository") or {}).get("issue") or {}).get("closedByPullRequestsReferences") or {}).get("nodes") or []
+    found = (data.get("data") or {}).get("repository") or {}
+    lanes = [i for i in (found.get("issues") or {}).get("nodes") or [] if lane_report(i) == number]
+    nodes = [n for i in [found.get("issue") or {}, *lanes] for n in (i.get("closedByPullRequestsReferences") or {}).get("nodes") or []]
     gate, redone = gate_app_id(), []
     for node in nodes:
         n, head = (node or {}).get("number"), str((node or {}).get("headRefOid") or "")
@@ -23852,6 +23874,10 @@ def main(argv):
             comments = issue_comments(repo, pull["number"])
             closing = pr_json(repo, pull["number"], "closingIssuesReferences").get("closingIssuesReferences") or []
             issue = autonomy.read_issue(repo, closing[0]["number"]) if len(closing) == 1 else {}
+            if not person_accepted(issue or {}) and lane_report(issue):
+                # #1763: whoever accepted the report it fixes is told.
+                ok, _, report = lane_report_accepted(repo, issue)
+                issue = report if ok else issue
             planned = merged_note_plan(pulls, comments, issue, sha)
             if not planned:
                 print(f"#{pull['number']}: nothing to tell (no second review asked, or told already)")
