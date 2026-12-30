@@ -185,10 +185,11 @@ def test_a_case_skipped_on_both_sites_is_broken(world):
     assert len(world.calls("phpunit")) == 4
 
 
-def test_a_skipped_case_with_no_network_target_is_broken(world):
-    [test] = world.plan()
-    alone = {k: v for k, v in test.items() if k != "skipped"}
-    assert outcome(world.run([alone], ("skipped", "ran", "skipped", "ran"))) == ("broken", "broken")
+def test_a_skipped_case_with_no_network_target_is_broken_and_runs_once_a_side(world):
+    done = world.run(world.plan('["single"]'), ("skipped", "failed", "skipped", "ran"))
+    assert outcome(done) == ("broken", "broken")
+    assert not done[0]
+    assert len(world.calls("phpunit")) == 2 and not world.calls("--network")
 
 
 @pytest.mark.parametrize("case, want", [("failed", "reproduced"), ("errored", "broken"), ("none", "limit")])
