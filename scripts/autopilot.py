@@ -3516,6 +3516,39 @@ def decision_failed(rollup):
                and str(c.get("conclusion") or "").upper() == "FAILURE" for c in nodes)
 
 
+def decision_ran(rollup):
+    """Whether the merge decision ran at the head (#1855): the rollup
+    (GraphQL's statusCheckRollup with its contexts) holds its own check run
+    (DECISION_JOB), COMPLETED and not SKIPPED: a job its `if` left out (a
+    fork's) decided nothing. Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    nodes = (contexts if isinstance(contexts, dict) else {}).get("nodes") or []
+    return any(isinstance(c, dict) and str(c.get("name") or "").endswith(DECISION_JOB)
+               and str(c.get("status") or "").upper() == "COMPLETED"
+               and str(c.get("conclusion") or "").upper() != "SKIPPED" for c in nodes)
+
+
+# #1855: the board's keys that name the head a merge decision ended at:
+# merge-method.py's (`decision_head` at every end of it; the others are all
+# a board written before that key holds), and the ends auto-merge.yml takes
+# with no outcome of merge-method.py's: a fix round or the Spec's G3 asked.
+DECISION_HEADS = ("decision_head", "person_merges_head", "merge_failed_head", "merge_held_head", "check_wait_head",
+                  "rate_limited_head", "refusal_fix_head", "respec_head")
+
+
+def decision_outcome_at(board, head):
+    """Whether the board records an outcome of the merge decision at HEAD
+    (#1855): one of DECISION_HEADS is that head, its decision there waits
+    on another repository's issue (elsewhere_waits), or it stopped there
+    on G7's refusal (`stop_kind` g7 at `stop_head`), whose question on the
+    issue a new decision would ask again. Pure."""
+    board = board if isinstance(board, dict) else {}
+    if not head:
+        return False
+    return (any(board.get(k) == head for k in DECISION_HEADS) or elsewhere_waits(board, head)
+            or (board.get("stop_kind") == "g7" and board.get("stop_head") == head))
+
+
 def not_green(rollup):
     """The names of the head's checks that have not finished green (#1282),
     for the sweep's line on a pull request it leaves; "the checks could not
@@ -3547,10 +3580,13 @@ PERSON_RERUN = "its decision asked a person under an engine older than the lates
 STOP_RERUN = "it stopped on G7 under an engine older than the latest release: it is decided again"
 # A decision that failed under one.
 FAILED_RERUN = "its merge decision failed under an engine older than the latest release: it is decided again"
+# #1855: a decision that ran at the head and left nothing on the board (its
+# writes failed), so nothing says whom the pull request waits on.
+NO_OUTCOME_RERUN = "its decision ran at this head but its board records no outcome of it: it is decided again"
 # #1663: the ones a newer release decides. A job re-run alone keeps the
 # reusable workflow of its first run, the older release's, so the whole run
 # is asked for.
-RELEASE_RERUNS = (FAILED_RERUN, PERSON_RERUN, STOP_RERUN)
+RELEASE_RERUNS = (FAILED_RERUN, PERSON_RERUN, STOP_RERUN, NO_OUTCOME_RERUN)
 # #1641: a decision that waits on another repository's issue, taken again by
 # each hourly sweep at most once (`elsewhere_rerun_at`), so it merges once
 # that issue closes.
@@ -3619,8 +3655,12 @@ def decision_rerun(pr, board, latest_ref, now=None):
     or (#1873) for checks that did not run at that head (created late).
     A decision that waits on another repository's issue
     at this head (#1641, `elsewhere_wait`) is taken again once per sweep
-    (`elsewhere_rerun_at`, elsewhere_rerun_key). Returns (what, why). Pure
-    but for the clock."""
+    (`elsewhere_rerun_at`, elsewhere_rerun_key). A decision that ran at this
+    head (#1855, decision_ran), every check green, whose board records no
+    outcome of it there (decision_outcome_at: its writes failed, or what the
+    board holds is an earlier head's) is decided again, once per head and
+    release (`decision_rerun_head` / `decision_rerun_ref`). Returns (what,
+    why). Pure but for the clock."""
     pr = pr if isinstance(pr, dict) else {}
     board = board if isinstance(board, dict) else {}
     head = str(pr.get("headRefOid") or "")
@@ -3668,6 +3708,12 @@ def decision_rerun(pr, board, latest_ref, now=None):
         if board.get("elsewhere_rerun_at") == elsewhere_rerun_key(now):
             return "", "its decision that waits on another repository's issue was already taken again in this sweep"
         return "rerun", ELSEWHERE_RERUN
+    # #1855: a decision that ran at this head and left no outcome of it on
+    # the board, once per head and release (none known: no mark to keep).
+    if latest and checks_done_green(rollup) and decision_ran(rollup) and not decision_outcome_at(board, head):
+        if board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest:
+            return "", "its decision that left no outcome on its board was already re-run at this head on the latest release"
+        return "rerun", NO_OUTCOME_RERUN
     if str(rollup.get("state") or "").upper() in ("PENDING", "EXPECTED"):
         if board.get("decision_rerun_head") == head:
             return "", "its decision was already re-run at this head"
@@ -4489,7 +4535,9 @@ def sweep_decision_rerun(repo, latest_ref):
     whose new run decides it on the latest engine, instead of the job's
     re-run. A decision that waited for a required check (#1623,
     CHECK_WAIT_RERUN) is decided again once per head: the board records
-    `check_wait_rerun_head`, also when GitHub refuses the re-run. A board
+    `check_wait_rerun_head`, also when GitHub refuses the re-run. One that
+    ran at its head and left no outcome on the board (#1855,
+    NO_OUTCOME_RERUN) is decided again once per head and release. A board
     edited by hand re-runs nothing
     (#802). Returns the pull requests it could not handle."""
     owner, _, name = repo.partition("/")
@@ -16456,6 +16504,26 @@ Clamp the value in Sum::add.
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "P / Auto-merge decision", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
     check("#1282 decision_rerun: a red decision with no failure on the board, once per head and release",
           [decision_rerun(red, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1", "decision_rerun_ref": "r2"})], ["rerun", ""])
+    def ran1855(name="P / Auto-merge decision", conclusion="SUCCESS", state="SUCCESS"):
+        return {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state, "contexts": {
+            "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion}]}}}}]}}
+    earlier1855 = {"person_merges": "risk is high", "person_merges_head": "h0", "decision": "person", "decision_ref": "r2", "decision_head": "h0"}
+    check("#1855 decision_rerun: it ran at this head and the board has no outcome of it there, once per head and release; a person asked here not",
+          [decision_rerun(ran1855(), b, "r2") == ("rerun", NO_OUTCOME_RERUN) for b in (
+              {}, earlier1855, dict(earlier1855, decision_rerun_head="h1", decision_rerun_ref="r2"),
+              dict(earlier1855, decision_rerun_head="h1", decision_rerun_ref="r1"), dict(earlier1855, person_merges_head="h1"))],
+          [True, True, False, True, False])
+    check("#1855 decision_rerun: no decision of its own at the head, one skipped, or no release known: nothing",
+          [decision_rerun(p, {}, r)[0] for p, r in ((ran1855("P / tests"), "r2"), (ran1855(conclusion="SKIPPED"), "r2"), (ran1855(), ""))], ["", "", ""])
+    check("#1855 decision_rerun: an outcome at this head, whichever way it ended, is not decided again",
+          [decision_rerun(ran1855(), b, "r2")[0] for b in (
+              {"decision": "merge", "decision_ref": "r1", "decision_head": "h1"}, {"rate_limited_head": "h1"}, {"refusal_fix_head": "h1"},
+              {"respec_head": "h1"}, {"stop_kind": "g7", "stop_head": "h1"}, {"merge_held_head": "h1", "decision_rerun_head": "h1"})], [""] * 6)
+    check("#1855 decision_outcome_at: another repository's issue at this head counts; a stop of another kind, another head's or no head not",
+          [decision_outcome_at(b, h) for b, h in (({"elsewhere_wait": {"head": "h1"}, "decision": "elsewhere"}, "h1"),
+                                                  ({"stop_kind": "agent", "stop_head": "h1"}, "h1"), (earlier1855, "h1"), ({"decision_head": ""}, ""))],
+          [True, False, False, False])
+    check("#1855 its re-run is a release's: outside this repository the whole run", NO_OUTCOME_RERUN in RELEASE_RERUNS, True)
     empty_board, empty_rec = {"description_mismatch_head": "h1"}, {"sha": "h1", "mode": "incremental", "description_matches": False}
     check("#1539 empty_range_verdict: an empty incremental range judged, once per head, the board's gate first",
           [empty_range_verdict(b, r, c, "h1") for b, r, c in (

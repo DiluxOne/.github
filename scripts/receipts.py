@@ -559,9 +559,11 @@ def graphql_board(item, bots, read_all=None):
 # because no commit since the last verdict changed the pull request), and
 # `person_merges` / `person_merges_head` (#1282: why the merge decision left
 # the merge to a person, at which head, merge-method.py person), and
-# `decision` / `decision_ref` (#1477: how the merge decision ended, person,
-# failed or merge, and the engine commit it ended under, merge-method.py,
-# so the sweep decides again a person's merge an older engine asked for), and
+# `decision` / `decision_ref` / `decision_head` (#1477, #1855: how the merge
+# decision ended, person, failed, wait or merge, the engine commit it ended
+# under and the head it decided, merge-method.py, so the sweep decides again
+# a person's merge an older engine asked for, and a decision that ran at a
+# head no key of the board names), and
 # `passed_second` / `passed_second_head` (#1392 C3: the checks that failed,
 # then passed when the sweep ran them again at that head, with both runs'
 # links), and `reran_runs` / `reran_runs_head` (#1448 C4: the runs whose
