@@ -195,10 +195,12 @@ def test_the_sweep_gives_the_end_the_row_s_repository_limits():
 
 class PagedReader:
     """depends.py's reader as _validate uses it, with RUNS check runs at the
-    merge commit `m` (100 a page) and HEAD_RUNS at the head `h`."""
+    merge commit `m` (100 a page) and HEAD_RUNS at the head `h`, and
+    WORKFLOW_RUNS (None: they cannot be read) at `m`."""
 
-    def __init__(self, runs, head_runs=(), cut=False):
+    def __init__(self, runs, head_runs=(), cut=False, workflow_runs=(), workflow_cut=False):
         self.runs, self.head_runs, self.cut, self.asked = list(runs), list(head_runs), cut, []
+        self.workflow_runs, self.workflow_cut = workflow_runs, workflow_cut
 
     def closing(self, repo, n):
         return [{"number": 7, "merged": True, "sha": "m"}]
@@ -212,6 +214,14 @@ class PagedReader:
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             batch = runs[(page - 1) * 100:page * 100]
             return {"total_count": len(runs) + (1 if self.cut else 0), "check_runs": batch}
+        if "/actions/runs" in path:
+            if self.workflow_runs is None:
+                raise RuntimeError("HTTP 502")
+            query = parse_qs(urlsplit(path).query)
+            assert query["head_sha"] == ["m"]
+            page = int(query["page"][0])
+            return {"total_count": len(self.workflow_runs) + (1 if self.workflow_cut else 0),
+                    "workflow_runs": list(self.workflow_runs[(page - 1) * 100:page * 100])}
         return {"default_branch": "main"}
 
 
@@ -244,6 +254,48 @@ def test_no_check_anywhere_is_said_on_the_board_once_and_the_parent_stays_open()
     assert done["closed"] == 0 and not done["created"]
     assert waits and "C3" in waits["what"] and "no check ran" in waits["what"]
     assert split.sweep_pass(rec, BODY, fake)[1] is None  # asked once
+
+
+def of_suite(suite, status="completed", conclusion="success"):
+    return {"status": status, "conclusion": conclusion, "check_suite": {"id": suite}}
+
+
+# Suite 1 is the push's, suite 2 the dispatch's; no run is known of suite 3.
+RUNS = [{"check_suite_id": 1, "event": "push"}, {"check_suite_id": 2, "event": "workflow_dispatch"}]
+CANCELLED_DISPATCH = of_suite(2, conclusion="cancelled")
+
+
+def test_a_check_of_the_code_still_counts_beside_a_dispatch_s():
+    # #1973: only the runs that bring no code are left out; a check of the
+    # push, or one whose workflow run is not known, is judged as it was.
+    for suite in (1, 3):
+        for status, conclusion, want in (("completed", "success", True), ("completed", "failure", False),
+                                         ("completed", "cancelled", False), ("in_progress", None, None)):
+            rd = PagedReader([of_suite(suite, status, conclusion), CANCELLED_DISPATCH], workflow_runs=RUNS)
+            assert split._validate(rd, "")(ROW, "C1") is want, (suite, status, conclusion)
+    # A check with no suite is never taken for a run listed with none.
+    rd = PagedReader([{"status": "completed", "conclusion": "failure"}], workflow_runs=[{"event": "schedule"}])
+    assert split._validate(rd, "")(ROW, "C1") is False
+
+
+def test_only_checks_that_bring_no_code_reads_the_pull_request_s_head():
+    # #1973: a dispatch's success at the merge commit proves nothing.
+    for check in (CANCELLED_DISPATCH, of_suite(2)):
+        for head, want in (([OK], True), ([{"status": "completed", "conclusion": "failure"}], False), ([], split.UNCHECKED)):
+            assert split._validate(PagedReader([check], head, workflow_runs=RUNS), "")(ROW, "C1") == want
+
+
+def test_workflow_runs_not_read_whole_decide_nothing():
+    checks = [of_suite(1), CANCELLED_DISPATCH]
+    assert split._validate(PagedReader(checks, workflow_runs=RUNS, workflow_cut=True), "")(ROW, "C1") is None
+    assert split._validate(PagedReader(checks, workflow_runs=None), "")(ROW, "C1") is None
+
+
+def test_a_workflow_run_past_the_first_100_is_seen():
+    runs = [{"check_suite_id": 1000 + i, "event": "push"} for i in range(100)] + RUNS
+    rd = PagedReader([of_suite(1), CANCELLED_DISPATCH], workflow_runs=runs)
+    assert split._validate(rd, "")(ROW, "C1") is True
+    assert any("/actions/runs" in p and p.endswith("page=2") for p in rd.asked)
 
 
 def test_an_extra_part_opened_half_way_is_finished_never_opened_twice():

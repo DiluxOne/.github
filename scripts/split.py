@@ -1187,8 +1187,9 @@ def budget_wait(split, lim=None):
 
 # --- the end ------------------------------------------------------------------------
 
-# VALIDATE's answer when no check ran at the part's merge commit nor at its
-# pull request's head: nothing could be validated.
+# VALIDATE's answer when no check of the code ran at the part's merge commit
+# (code_checks) nor any at its pull request's head: nothing could be
+# validated.
 UNCHECKED = "unchecked"
 
 # #1370: the whole flow's failure, as its own item of end's detail.
@@ -1866,30 +1867,55 @@ def _gh_io(repo, number, record_repo=""):
             "blocked_in": lambda prepo, n: {d["ref"] for d in rd.relation(prepo, n) if d.get("ref")}}
 
 
+def read_pages(rd, repo, sha_, path, key, what):
+    """Every item of KEY in PATH's answer (GitHub's list of WHAT at SHA_ in
+    REPO, its query begun), through every page of 100; a read cut short
+    (fewer than its `total_count`) raises: never a decision over part of
+    them."""
+    items, page = [], 1
+    while True:
+        got = rd.api(f"{path}per_page=100&page={page}", repo) or {}
+        batch = got.get(key) or []
+        items += batch
+        total = int(got.get("total_count") if got.get("total_count") is not None else len(items))
+        if len(items) >= total:
+            return items
+        if len(batch) < 100:
+            raise RuntimeError(f"{repo}@{sha_}: {len(items)} of {total} {what} read")
+        page += 1
+
+
 def check_runs(rd, repo, sha_):
-    """Every check run at SHA_ in REPO, through every page of 100; a read
-    cut short (fewer than its `total_count`) raises: never a decision over
-    part of them. [] when there is no SHA_."""
+    """Every check run at SHA_ in REPO (read_pages). [] when there is no
+    SHA_."""
     if not sha_:
         return []
-    runs, page = [], 1
-    while True:
-        got = rd.api(f"repos/{repo}/commits/{sha_}/check-runs?per_page=100&page={page}", repo) or {}
-        batch = got.get("check_runs") or []
-        runs += batch
-        total = int(got.get("total_count") if got.get("total_count") is not None else len(runs))
-        if len(runs) >= total:
-            return runs
-        if len(batch) < 100:
-            raise RuntimeError(f"{repo}@{sha_}: {len(runs)} of {total} check runs read")
-        page += 1
+    return read_pages(rd, repo, sha_, f"repos/{repo}/commits/{sha_}/check-runs?", "check_runs", "check runs")
+
+
+# #1973: the events that bring no code. GitHub files their runs at whatever
+# commit is the head of `main` when they start, so they say nothing of it.
+# Named one by one: a check of any other event, or of no known run, counts.
+NO_CODE_EVENTS = ("workflow_dispatch", "schedule", "workflow_run")
+
+
+def code_checks(rd, repo, sha_):
+    """The check runs at SHA_ in REPO but those of a workflow run started by
+    one of NO_CODE_EVENTS, told by their check suite. The checks are read
+    first, so that the run of each one read is already listed."""
+    checks = check_runs(rd, repo, sha_)
+    if not checks:
+        return []
+    runs = read_pages(rd, repo, sha_, f"repos/{repo}/actions/runs?head_sha={sha_}&", "workflow_runs", "workflow runs")
+    suites = {r.get("check_suite_id") for r in runs if r.get("event") in NO_CODE_EVENTS} - {None}
+    return [c for c in checks if (c.get("check_suite") or {}).get("id") not in suites]
 
 
 def _validate(rd, flow_test):
     """VALIDATE(row, criterion) on main: the part's merged pull request
     names the criterion's test (its checklist's `Test:`), the test exists
-    on main, and the checks at the merge commit concluded success. None
-    when GitHub cannot be asked."""
+    on main, and the checks of the code at the merge commit (code_checks)
+    concluded success. None when GitHub cannot be asked."""
     def validate(row, cid):
         try:
             repo, n = row["repo"], int(row["number"])
@@ -1912,10 +1938,11 @@ def _validate(rd, flow_test):
                 if "404" in str(exc):
                     return False
                 raise
-            # Every check run, page by page (a failing one past the first
-            # 100 is seen); none at the merge commit (checks that ran on the
-            # pull request or the merge queue alone), those at its head.
-            runs = check_runs(rd, repo, prs[-1].get("sha") or "")
+            # Every check run of the code, page by page (a failing one past
+            # the first 100 is seen); none at the merge commit (checks that
+            # ran on the pull request or the merge queue alone), those at
+            # its head.
+            runs = code_checks(rd, repo, prs[-1].get("sha") or "")
             if not runs and (pr.get("head") or {}).get("sha"):
                 runs = check_runs(rd, repo, pr["head"]["sha"])
             if not runs:
