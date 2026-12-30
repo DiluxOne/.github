@@ -323,10 +323,28 @@ def test_c6_a_lint_that_cannot_run_is_said_and_the_test_is_judged_as_ever(tmp_pa
         assert not got.labelled("repro:retry")
 
 
-def test_c6_a_lint_past_its_time_ends_with_all_it_started(tmp_path):
+def repro_ways():
     spec = importlib.util.spec_from_file_location("repro_ways", WAYS)
     ways = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ways)
+    return ways
+
+
+def test_c6_a_lint_that_cannot_start_leaves_the_repositorys_own_file(tmp_path, monkeypatch):
+    ways = repro_ways()
+    (tmp_path / "src").write_text("the test")
+    (tmp_path / TEST).parent.mkdir(parents=True)
+    (tmp_path / TEST).write_text("the repository's own")
+
+    def refuse(*_):
+        raise PermissionError("not permitted")
+    monkeypatch.setattr(ways.shutil, "move", refuse)
+    assert ways.way_lint(f"true # {TEST}", TEST, str(tmp_path / "src"), str(tmp_path)) == ("unknown", "not permitted", "")
+    assert (tmp_path / TEST).read_text() == "the repository's own"
+
+
+def test_c6_a_lint_past_its_time_ends_with_all_it_started(tmp_path):
+    ways = repro_ways()
     (tmp_path / "src").write_text("")
     late = tmp_path / "late"
     result = ways.way_lint(f"(sleep 3; touch {late}) & sleep 30 # {TEST}", TEST, str(tmp_path / "src"), str(tmp_path), seconds=1)

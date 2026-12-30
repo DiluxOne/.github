@@ -575,7 +575,7 @@ def way_lint(command, test, src, root=".", seconds=LINT_SECONDS):
     comes after it, before the test is in the tree (#1974)."""
     if not command or not test or os.path.isabs(test) or ".." in test.split("/"):
         return "unknown", "no command, or not a test path", ""
-    dest, made, moved = os.path.join(root, test), [], False
+    dest, made, moved, placed = os.path.join(root, test), [], False, False
     with tempfile.TemporaryDirectory() as tmp:
         before, home = os.path.join(tmp, "before"), os.path.join(tmp, "home")
         try:
@@ -588,12 +588,14 @@ def way_lint(command, test, src, root=".", seconds=LINT_SECONDS):
             if os.path.lexists(dest):
                 shutil.move(dest, before)
                 moved = True
+            placed = True
             shutil.copyfile(src, dest)
             return lint_result(command, root, home, seconds)
         except OSError as err:
             return "unknown", one_line(str(err)), ""
         finally:
-            if os.path.lexists(dest):
+            # Only what was put there: a file that could not be moved stays.
+            if placed and os.path.lexists(dest):
                 os.remove(dest)
             if moved:
                 shutil.move(before, dest)
