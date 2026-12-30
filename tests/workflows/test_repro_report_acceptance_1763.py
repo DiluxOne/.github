@@ -206,7 +206,7 @@ def test_c1_the_reviews_second_brief_reads_the_report_too(tmp_path):
 
 def test_c1_g7_is_told_the_report_is_accepted(tmp_path):
     env = {"FAKE_LANE": "bugfix-reproduced", "GITHUB_REPOSITORY": REPO}
-    calls = decide_step(tmp_path / "accepted", "the review is blocking", exits={"repro-report-accepted": 0}, env=env)
+    calls = decide_step(tmp_path / "accepted", "the review is blocking", exits={"repro-report-accepted": 0}, env=dict(env, FAKE_OUT_REPRO_REPORT_ACCEPTED=str(REPORT)))
     assert ["autopilot.py", "repro-report-accepted"] in [c[:2] for c in calls], calls
     order = [c[1] for c in calls]
     assert order.index("repro-report-accepted") < order.index("decide"), calls
@@ -261,3 +261,14 @@ def test_c3_main_and_g7s_command_refuse_a_voided_acceptance(monkeypatch, tmp_pat
     # Who decides could not be read: no answer, never a yes nor an ask.
     code, text = command(monkeypatch, tmp_path, report_issue(), decides=lambda repo, who, n="": None)
     assert code == 2 and WORDS not in text
+
+
+def test_c1_a_security_report_leaves_the_merge_to_a_person(tmp_path):
+    state, why = verdict(report=report_issue(labels=("accepted", "security")), may_accept=may)
+    assert state == "success" and "a person merges it" in why, why
+    # G7 reads the report's labels beside its lane issue's.
+    env = {"FAKE_LANE": "bugfix-reproduced", "GITHUB_REPOSITORY": REPO, "FAKE_OUT_REPRO_REPORT_ACCEPTED": str(REPORT)}
+    decide_step(tmp_path, "the review is blocking", exits={"repro-report-accepted": 0}, env=env)
+    calls = [json.loads(line) for line in (tmp_path / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert ["gh", "api", f"repos/{REPO}/issues/{REPORT}", "--jq", ".labels[].name"] in calls, calls
+    assert "decide" in [c[1] for c in calls if c[0] == "autopilot.py"]

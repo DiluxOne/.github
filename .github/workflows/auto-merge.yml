@@ -701,7 +701,7 @@ jobs:
           if [ "$LANE" = bugfix-reproduced ] && [ "$GITHUB_REPOSITORY" = DiluxOne/.github ]; then
             rc=0; of=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" repro-report-accepted) || rc=$?
             case $rc in
-              0) REPORT_ACCEPTED=true DECIDED_LANE=human-issue; echo "Its report #$of is accepted: it carries this fix." ;;
+              0) REPORT_ACCEPTED=$of DECIDED_LANE=human-issue; echo "Its report #$of is accepted: it carries this fix." ;;
               2) person "whether the report it fixes is accepted could not be read" ;;
             esac
           fi
@@ -775,6 +775,8 @@ jobs:
           # The issue's labels: one the policy lists in person-merges
           # (security, #194) leaves the merge to a person.
           gh api "repos/$GITHUB_REPOSITORY/issues/$issue" --jq '.labels[].name' > "$RUNNER_TEMP/issue-labels"
+          # #1763: and those of the accepted report that carries it, the asking issue.
+          [ -z "$REPORT_ACCEPTED" ] || gh api "repos/$GITHUB_REPOSITORY/issues/$REPORT_ACCEPTED" --jq '.labels[].name' >> "$RUNNER_TEMP/issue-labels"
           # #1344: and the pull request's, for a person's issue (Security);
           # a read that fails stops the step, so nothing merges.
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$RUNNER_TEMP/pr-labels"

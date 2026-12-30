@@ -174,3 +174,10 @@ def test_c6_it_stays_open_while_a_run_of_it_is_on_its_way(monkeypatch):
     assert sweep(monkeypatch) == 0 and closed(w) == [], "closed under the run that works on it"
     w.busy = []
     assert sweep(monkeypatch) == 0 and len(closed(w)) == 1
+
+
+def test_c5_its_own_pull_request_a_person_closed_is_not_started_over(monkeypatch):
+    # The missed starts' pass knows that hold and what lifts it (#1538).
+    w = ended(monkeypatch, own=[pull(1800, "CLOSED")])
+    assert sweep(monkeypatch) == 0
+    assert w.starts() == [] and w.board.get("repro_unmet") == ["C1"], w.calls

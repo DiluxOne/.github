@@ -923,7 +923,7 @@ def read_report(repo, number):
       ... on LabeledEvent { createdAt label { name } actor { __typename login } }
       ... on UnlabeledEvent { createdAt label { name } }
       ... on RenamedTitleEvent { createdAt } } }
-    closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number url state } }
+    closedByPullRequestsReferences(first: 20, includeClosedPrs: true) { nodes { number url state author { login } } }
   } }
 }"""
     owner, _, name = repo.partition("/")
@@ -985,7 +985,7 @@ def taken_by(number, lanes, prs):
     title = f"The bug reproduced from #{number}"
     for lane in lanes or []:
         if lane.get("state", "OPEN") == "OPEN" and lane.get("title") == title and lane.get("author") in BOT_LOGINS:
-            states = [p.get("state", "OPEN") for p in lane.get("prs") or [] if p.get("state", "OPEN") != "CLOSED" or autopilots_own(p)]
+            states = [p.get("state", "OPEN") for p in lane.get("prs") or [] if p.get("state", "OPEN") != "CLOSED" or bot_wrote(p)]
             if states and set(states) == {"CLOSED"}:
                 continue
             return {"lane": {"number": lane["number"], "url": lane.get("url", "")}, "prs": links(lane.get("prs"))}
@@ -993,16 +993,21 @@ def taken_by(number, lanes, prs):
     return {"lane": None, "prs": found} if found else {}
 
 
+def bot_wrote(item):
+    """Whether the bot opened a pull request, its author as `read_taken`
+    gives it or GraphQL's shape. Pure."""
+    author = item.get("author")
+    return ((author or {}).get("login") if isinstance(author, dict) else author) in BOT_LOGINS
+
+
 def autopilots_own(pr):
     """Whether a pull request is the autopilot's own (#696): dilux-bot
     opened it and it carries `autopilot`. Its author and labels as
     `read_taken` gives them, or GraphQL's shape. Pure."""
-    author = pr.get("author")
-    author = (author or {}).get("login") if isinstance(author, dict) else author
     labels = pr.get("labels") or []
     labels = labels.get("nodes") or [] if isinstance(labels, dict) else labels
     names = {l.get("name") if isinstance(l, dict) else l for l in labels}
-    return author in BOT_LOGINS and "autopilot" in names
+    return bot_wrote(pr) and "autopilot" in names
 
 
 def sync_branch(node, policy):
@@ -1064,13 +1069,15 @@ def taken_told(comments):
 def repro_lanes_query(states, more="", args=""):
     """The GraphQL of the reproduction lane's last 100 issues in STATES, by
     its label, each with its text and the pull requests that close it, the
-    closed ones too (#1763); MORE beside them, with ARGS. Pure."""
+    closed ones too (#1763); MORE beside them, with ARGS. No labels of
+    theirs: a list inside each of 2000 would cost the API's hourly limit
+    twenty times as much, for each issue the sweep asks about. Pure."""
     return f"""query($owner: String!, $name: String!{args}) {{
   repository(owner: $owner, name: $name) {{
     issues(first: 100, states: [{states}], labels: ["{REPRO_LANE_LABEL}"], orderBy: {{field: CREATED_AT, direction: DESC}}) {{
       nodes {{ number url title body state author {{ login }}
         closedByPullRequestsReferences(first: 20, includeClosedPrs: true) {{
-          nodes {{ number url state author {{ login }} labels(first: 20) {{ nodes {{ name }} }} }} }} }}
+          nodes {{ number url state author {{ login }} }} }} }}
     }}
     {more}
   }}
@@ -1256,6 +1263,9 @@ def sweep_repro_reports(repo, only=0, fix="", lane_issue=""):
             fix_open = any(p.get("state") == "OPEN" for p in own)
             merged = sorted({p["number"] for p in own + [p for lane in of[number] for p in lane["prs"]] if p.get("state") == "MERGED"})
             what, why = repro_report_step(ok, lane_open, board, unmet, fix_open, bool(merged))
+            if what == "start" and any(p.get("state") == "CLOSED" and bot_wrote(p) for p in own):
+                # #1538: a person's close of its own pull request may hold it.
+                what, why = "unmet", f"{', '.join(unmet) or 'its fix'} left, and its own pull request was closed unmerged: the missed starts' pass decides it"
             # Between its Spec and its draft, a run on it has no pull request.
             busy = repro_report_busy(repo, number) if what == "close" else ""
             if busy:
@@ -9750,11 +9760,14 @@ def engine_verdict(policy, pr, head, default, files, widening, issue, sealed, re
         return "success", "it touches no control and widens nothing: G7 decides it, as today"
     issue = issue if isinstance(issue, dict) else {}
     issue_labels = [str(n.get("name") or "") for n in ((issue.get("labels") or {}).get("nodes") or []) if isinstance(n, dict)]
+    # #1763: an accepted report is the asking issue: its labels count too.
+    carried = bool(report) and report_accepted(issue, report, may_accept)[0]
+    issue_labels += _labels(report) if carried else []
     held = [l for l in issue_labels + labels if l in (policy.get("person-merges") or ["security"])]
     if held:
         return "success", f"its issue is labelled {held[0]}: a person merges it, as today"
     shown = "; ".join(asks)[:400]
-    if not person_accepted(issue) and not (report and report_accepted(issue, report, may_accept)[0]):
+    if not person_accepted(issue) and not carried:
         return "failure", (f"{ACCEPT_ASKED}{shown}: only an issue a person accepted carries it; "
                            "add `accepted` to its issue if it is wanted")
     if not sealed:
