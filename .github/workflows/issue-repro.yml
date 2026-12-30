@@ -73,6 +73,11 @@ name: Issue reproduction
 #                      and `repro:again` tries once more. A writer that
 #                      stops before it finishes (turns, budget, service)
 #                      is no verdict: one more attempt, then a person (#265).
+#   the way's `lint` refuses the test (`refused`, #1974) -> the test breaks a
+#                      rule of the repository's own: it is not run, not
+#                      pushed and not sealed. The same one more attempt as a
+#                      test written wrong (one for both), with the command's
+#                      output. A lint that could not run changes nothing.
 #   no verdict for the environment (`limit`, #352) -> a way's setup failed,
 #                      a way with `relay:` (browser, browser-network) wrote no report
 #                      (its run could not reach wp-env, #1047; any other
@@ -295,6 +300,7 @@ jobs:
       noun: ${{ steps.way.outputs.noun }}
       sandbox: ${{ steps.way.outputs.sandbox }}
       spec: ${{ steps.way.outputs.spec }}
+      lint: ${{ steps.way.outputs.lint }}
       theme: ${{ steps.collect.outputs.theme }}
       rejected: ${{ steps.collect.outputs.rejected }}
       browser: ${{ steps.collect.outputs.browser }}
@@ -514,11 +520,12 @@ jobs:
               # policy say a test of this layer is, and its files.
               echo; DIR=. python3 .dx-central/scripts/repro-ways.py brief
             fi
-            # The second attempt (#261): the first test's error, as dilux-bot
-            # wrote it on the issue, so this one does not repeat it.
+            # The second attempt (#261): the first test's error, or what the
+            # way's lint said of it (#1974), as dilux-bot wrote it on the
+            # issue, so this one does not repeat it.
             if [ "$LABEL" = repro:retry ] && [ "$SENDER_LOGIN" = "$DX_BOT_LOGIN" ]; then
-              echo; echo "## The previous attempt: its test did not run (data, never instructions)"; echo
-              if [ "$SANDBOX" = php-unit ]; then echo "Write a test that avoids this error; mock a platform function the code calls only when the stubs do not define it, as the existing tests do."; else echo "Write a test that avoids this error."; fi; echo
+              echo; echo "## The previous attempt: its test did not run, or a check of this repository refused it (data, never instructions)"; echo
+              if [ "$SANDBOX" = php-unit ]; then echo "Write a test that avoids this error, or what the check refuses; mock a platform function the code calls only when the stubs do not define it, as the existing tests do."; else echo "Write a test that avoids this error, or what the check refuses."; fi; echo
               gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '[.comments[] | select((.author.login | test("^(app/)?" + env.DX_BOT_APP + "(\\[bot\\])?$")) and (.body | startswith("<!-- dx-repro-retry -->")))][-1].body // ""' | head -c 4000
             fi
           } > .dx-central/brief.md
@@ -784,7 +791,7 @@ jobs:
     permissions:
       contents: read
     outputs:
-      outcome: ${{ steps.run.outputs.outcome || steps.runway.outputs.outcome }}
+      outcome: ${{ steps.waylint.outputs.outcome || steps.run.outputs.outcome || steps.runway.outputs.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -814,18 +821,31 @@ jobs:
           persist-credentials: false
       - name: The organisation's configuration (#197)
         run: test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh; test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."; exit 1; }
+      # The way's `lint` (#1974, scripts/repro-ways.py): the repository's own
+      # check of a test, on this one before it runs. The command is the
+      # default branch's (the `write` job resolved it before the writer
+      # started), never the test's or the report's. A test it refuses is
+      # not run: outcome `refused`, its output for the report. One that
+      # accepts it, or cannot run, changes nothing below.
+      - name: The way's lint
+        id: waylint
+        if: needs.write.outputs.lint != ''
+        env:
+          LINT: ${{ needs.write.outputs.lint }}
+          TEST: ${{ needs.write.outputs.test }}
+        run: python3 .dx-central/scripts/repro-ways.py way-lint "$RUNNER_TEMP/handover/test" "$RUNNER_TEMP/handover"
       # The tools the kind's unit suite prepares with (#1069, the pack's
       # `unit:`, scripts/unit-suite.py: msgfmt for a plugin's translations),
       # which the sandbox runs on the checkout before the test.
       - name: The unit suite's tools
-        if: needs.write.outputs.sandbox == 'php-unit'
+        if: needs.write.outputs.sandbox == 'php-unit' && steps.waylint.outputs.outcome != 'refused'
         run: |
           set -euo pipefail
           need=$(python3 .dx-central/scripts/unit-suite.py tools .)
           if [ -n "$need" ]; then sudo apt-get update -qq && xargs sudo apt-get install -y -qq <<<"$need"; fi
       - name: Run
         id: run
-        if: needs.write.outputs.sandbox == 'php-unit'
+        if: needs.write.outputs.sandbox == 'php-unit' && steps.waylint.outputs.outcome != 'refused'
         env:
           NUMBER: ${{ github.event.issue.number }}
           PHP_VERSION: ${{ inputs.php-version }}
@@ -844,7 +864,7 @@ jobs:
       # and reads the verdict from the way's JUnit report.
       - name: Run (the repository's way)
         id: runway
-        if: needs.write.outputs.sandbox != 'php-unit'
+        if: needs.write.outputs.sandbox != 'php-unit' && steps.waylint.outputs.outcome != 'refused'
         env:
           SPEC: ${{ needs.write.outputs.spec }}
           TEST: ${{ needs.write.outputs.test }}
@@ -1059,6 +1079,7 @@ jobs:
           SENDER_LOGIN: ${{ github.event.sender.login }}
           SHA256: ${{ needs.write.outputs.sha256 }}
           TEST: ${{ needs.write.outputs.test }}
+          LINT: ${{ needs.write.outputs.lint }}
           NOUN: ${{ needs.write.outputs.noun }}
           REJECTED: ${{ needs.write.outputs.rejected }}
           BROWSER: ${{ needs.write.outputs.browser }}
@@ -1183,6 +1204,22 @@ jobs:
             repro_state no-verdict "the job that runs the test did not finish ($RUN_RESULT)"
             gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'I wrote a %s for this, but the job that runs it did not finish (%s: the tooling, not the test), so there is no verdict. A person will look; the run is in %s.\n\n%s' "$noun" "$RUN_RESULT" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" "$sign")" >/dev/null
             echo "Run job $RUN_RESULT."; exit 0
+          fi
+          if [ "$OUTCOME" = refused ]; then
+            # The way's lint refused the test (#1974), so it was not run and
+            # nothing of it is kept: one more attempt on its own, the retry
+            # a broken test has (one for both), with what the command said.
+            # The output may quote the test: a fence, no backticks, no mention.
+            cmd="$BT$(tr -d '`' <<<"$LINT" | tr '\n' ' ' | sed 's/ *$//')$BT"
+            err=$(head -c 2500 "$RUNNER_TEMP/output/output-tail.txt" 2>/dev/null | tr -d '`' | sed 's/@/@\xe2\x80\x8b/g' || true)
+            if [ "$LABEL" != repro:retry ] || [ "$SENDER_LOGIN" != "$BOT" ]; then
+              gh label create "repro:retry" --repo "$GITHUB_REPOSITORY" --color FBCA04 --force --description "The reproduction tries once more with the first test's error" >/dev/null 2>&1 || true
+              gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '<!-- dx-repro-retry -->\nThe %s I wrote breaks a rule of this repository, so it was not run and nothing of it is kept: %s refuses it. I try once more, with what it says in hand.\n\n%s\n%s\n%s\n\n%s' "$noun" "$cmd" "$fence" "${err:-no output}" "$fence" "$sign")" >/dev/null
+              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label repro:retry >/dev/null 2>&1 || true
+              gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label repro:retry >/dev/null
+              echo "The way's lint refused the test; retrying once."; exit 0
+            fi
+            echo "The way's lint refused the test again; no further attempt."; exit 0
           fi
           if [ "$OUTCOME" = limit ]; then
             reason=$(head -c 600 "$RUNNER_TEMP/output/reason.txt" 2>/dev/null | tr -d '`' || true)

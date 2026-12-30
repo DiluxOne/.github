@@ -45,6 +45,18 @@ A way is one entry of `repro.ways`:
   context   files the writer reads whole; list: globs it sees by name;
   example   a glob whose first match it reads as the house style
   guide     what the writer must do and avoid, for this way
+  lint      a command that checks the written test against the repository's
+            own rules ({test}, #1974), run once, before the test is, by the
+            reproduction alone: exit 0 accepts the test, exit 1 refuses it
+            with the command's output, which goes to the writer for its
+            second try, and anything else (or more than LINT_SECONDS) is a
+            lint that could not run, after which the test is judged as
+            without one; a tool that says "refused" with another code is
+            wrapped. It runs from the repository's root on a plain checkout
+            (with Composer's tools when there is a composer.json), before
+            `setup`, with no environment but PATH, CI and an empty HOME. The
+            test is untrusted: the command only reads it, never executes it.
+            It is no part of `spec`, so a sealed test never meets it again
   runs-step true when the way's test must run a step (#841): a test that
             does not run the step's command (the `run:` it took from the
             workflow, or a script a workflow of the repository calls,
@@ -92,6 +104,12 @@ LEVEL=pr): the pack's, then the repository's.
   repro-ways.py brief     the way's part of the writer's brief (markdown)
   repro-ways.py lint FILE exit 1, saying why, when FILE reads a stylesheet
                           as text: never a reproduction of how a page looks
+  repro-ways.py way-lint SRC DIR
+                          the way's `lint` (LINT, from resolve) on the test
+                          SRC, put at TEST while it runs (#1974): when it
+                          refuses it, outcome=refused (also to
+                          $GITHUB_OUTPUT) and its output, cut at LINT_BYTES,
+                          in DIR/output-tail.txt; nothing when it accepts it
   repro-ways.py failures JUNIT
                           what each failed or errored test case of a JUnit
                           report says (#1098): its name, then its message and
@@ -132,7 +150,9 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -143,7 +163,7 @@ sys.path.insert(0, HERE)
 import repos_conf  # noqa: E402  repos.yml's one entry per repository (#562)
 LAYERS = ("logic", "browser", "cli", "api", "workflow")
 KEYS = {"layer", "noun", "test", "needs", "sandbox", "setup", "theme", "run", "junit", "case", "assertion", "teardown",
-        "minutes", "context", "list", "example", "guide", "shots", "fixed", "runs-step", "relay"}
+        "minutes", "context", "list", "example", "guide", "shots", "fixed", "runs-step", "relay", "lint"}
 SANDBOXES = ("php-unit",)
 # How the comments say each layer is reproduced.
 WHERE = {"logic": "with a test of the code's logic", "browser": "in a browser", "cli": "through a command's output",
@@ -227,6 +247,8 @@ def problems(conf):
             out.append(f"repro.ways.{name}: a command way needs `run` and `junit`")
         if way.get("runs-step") is not None and not isinstance(way["runs-step"], bool):
             out.append(f"repro.ways.{name}.runs-step: true or false")
+        if way.get("lint") is not None and not (isinstance(way["lint"], str) and "{test}" in way["lint"]):
+            out.append(f"repro.ways.{name}.lint: a command with {{test}}")
         if way.get("fixed") is not None:
             fixed = str(way["fixed"])
             if not fixed or fixed.startswith("/") or ".." in fixed.split("/"):
@@ -421,6 +443,9 @@ def resolve(root, central, layer, number):
         "sandbox": str(way.get("sandbox") or ""),
         # #707: a test no model writes, copied as it is (`fixed`).
         "fixed": fill(way["fixed"], number, central, kind) if way.get("fixed") else "",
+        # #1974: what checks the written test, beside `spec` and never in it:
+        # `spec` is sealed, and a sealed test never meets the lint again.
+        "lint": fill(way["lint"], number, central, kind, test) if way.get("lint") else "",
         "minutes": str(int(way.get("minutes") or 15)),
         "ready": "yes" if is_ready else "no",
         "why": "" if is_ready else (f"its `{name}` way needs {', '.join(str(x) for x in way.get('needs') or [])}, "
@@ -501,6 +526,88 @@ def lint(path):
     text = open(path, encoding="utf-8", errors="replace").read()
     m = CSS_AS_TEXT.search(text)
     return f"it reads a stylesheet as text ({m.group(0)[:60]}): how a page looks is reproduced in a browser" if m else ""
+
+
+# How long a way's `lint` may take, and how much of its output is kept (#1974).
+LINT_SECONDS = 120
+LINT_BYTES = 4000
+
+
+def lint_result(command, root, home, seconds):
+    """(result, why, output) of the lint COMMAND run from ROOT: `accepted`
+    (exit 0), `refused` (exit 1) or `unknown`, one that could not run, with
+    why in one line. Its whole process group ends with it."""
+    env = {"PATH": os.environ.get("PATH") or os.defpath, "CI": "1", "HOME": home}
+    with tempfile.TemporaryFile() as out:
+        proc = subprocess.Popen(["bash", "-c", command], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            code = proc.wait(timeout=seconds)
+        except subprocess.TimeoutExpired:
+            code = None
+        finally:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+        out.seek(0)
+        text = out.read(LINT_BYTES).decode("utf-8", "replace")
+    if code in (0, 1):
+        return ("refused" if code else "accepted"), "", text
+    if code is None:
+        return "unknown", f"it took longer than {seconds} seconds", text
+    if code < 0:
+        return "unknown", f"signal {-code} ended it", text
+    last = next((line for line in reversed(text.splitlines()) if line.strip()), "")
+    return "unknown", one_line(f"exit {code}" + (f": {last}" if last else "")), text
+
+
+def one_line(text, width=300):
+    """TEXT as one line of at most WIDTH printable characters."""
+    return " ".join("".join(c if c.isprintable() else " " for c in text).split())[:width]
+
+
+def way_lint(command, test, src, root=".", seconds=LINT_SECONDS):
+    """`lint_result` of the way's lint COMMAND on the test SRC, which is at
+    its own path TEST of ROOT only while the command runs: the way's setup
+    comes after it, before the test is in the tree (#1974)."""
+    if not command or not test or os.path.isabs(test) or ".." in test.split("/"):
+        return "unknown", "no command, or not a test path", ""
+    dest, made, moved = os.path.join(root, test), [], False
+    with tempfile.TemporaryDirectory() as tmp:
+        before, home = os.path.join(tmp, "before"), os.path.join(tmp, "home")
+        try:
+            os.mkdir(home)
+            folder = os.path.dirname(dest)
+            while folder and not os.path.isdir(folder):
+                made.append(folder)
+                folder = os.path.dirname(folder)
+            os.makedirs(os.path.dirname(dest) or ".", exist_ok=True)
+            if os.path.lexists(dest):
+                shutil.move(dest, before)
+                moved = True
+            shutil.copyfile(src, dest)
+            return lint_result(command, root, home, seconds)
+        except OSError as err:
+            return "unknown", one_line(str(err)), ""
+        finally:
+            if os.path.lexists(dest):
+                os.remove(dest)
+            if moved:
+                shutil.move(before, dest)
+            for folder in made:
+                try:
+                    os.rmdir(folder)
+                except OSError:  # never made, or the command left a file there
+                    pass
+
+
+def quoted(text):
+    """TEXT, which may quote an untrusted test, for the log: no line of it is
+    a workflow command, and only the random token gives them back."""
+    token = secrets.token_hex(16)
+    return f"::stop-commands::{token}\n{text}\n::{token}::"
 
 
 # The calls that run a process, as `subprocess.<name>` or imported by name,
@@ -1292,6 +1399,22 @@ def self_test():
         check("#841 problems: runs-step is true or false",
               problems({"ways": {"w": {"layer": "workflow", "test": "t/{n}", "run": "x", "junit": "j", "runs-step": "yes"}}}),
               ["repro.ways.w.runs-step: true or false"])
+        linted = {"layer": "logic", "test": "t/{n}", "run": "x", "junit": "j"}
+        check("#1974 problems: a lint is a command with {test}",
+              [problems({"ways": {"w": {**linted, "lint": v}}}) for v in ("x {test}", "x", "", ["x {test}"])],
+              [[]] + [["repro.ways.w.lint: a command with {test}"]] * 3)
+        with tempfile.TemporaryDirectory() as tree:
+            src = os.path.join(tree, "src")
+            with open(src, "w", encoding="utf-8") as fh:
+                fh.write("the test")
+            check("#1974 way_lint: exit 1 refuses with the command's output, exit 0 accepts, and the test is out of the tree after",
+                  ([way_lint(c, "t/r/7.py", src, tree) for c in ("cat t/r/7.py; exit 1", "cat t/r/7.py")], os.path.exists(os.path.join(tree, "t"))),
+                  ([("refused", "", "the test"), ("accepted", "", "the test")], False))
+            check("#1974 way_lint: no more than LINT_BYTES of its output",
+                  len(way_lint("yes | head -c 9999; exit 1 # t/7.py", "t/7.py", src, tree)[2]), LINT_BYTES)
+        said = quoted("::error::x").splitlines()
+        check("#1974 quoted: no line of the output is a workflow command",
+              (said[0].startswith("::stop-commands::"), said[1], said[2] == f"::{said[0].removeprefix('::stop-commands::')}::"), (True, "::error::x", True))
         relayed = {"layer": "browser", "test": "t/{n}", "run": "x", "junit": "j"}
         check("#1047 problems: a relay is {bin, script}, two relative paths, of a command way",
               [problems({"ways": {"w": {**relayed, "relay": r}}}) for r in
@@ -1574,6 +1697,16 @@ def main():
         if why:
             print(why)
             return 1
+        return 0
+    if len(args) == 3 and args[0] == "way-lint":
+        result, why, text = way_lint(os.environ.get("LINT") or "", os.environ.get("TEST") or "", args[1], root)
+        if text and result != "accepted":
+            print(quoted(text))
+        if result == "refused":
+            os.makedirs(args[2], exist_ok=True)
+            with open(os.path.join(args[2], "output-tail.txt"), "w", encoding="utf-8") as fh:
+                fh.write(text)
+            emit({"outcome": "refused"})
         return 0
     if len(args) == 2 and args[0] == "failures":
         for line in failures(args[1]):
