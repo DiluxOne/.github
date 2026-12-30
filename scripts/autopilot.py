@@ -271,7 +271,8 @@
                              reproduction has a fix of its own (#1763): once
                              that fix merged or closed, the autopilot starts
                              on the criteria it does not cover, which the
-                             report's board names; with REPORT, FIX and
+                             report's board names, and with none left and no
+                             fix open the report closes; with REPORT, FIX and
                              LANE_ISSUE, the one report whose fix just merged
   autopilot.py sweep model-limited
                              the hourly sweep's pass: a job the model's
@@ -1130,7 +1131,7 @@ def repro_wait(repo, number, found):
     return {"repro_waits": pr or found["lane"]["number"], "repro_takes": repro_takes(body, tree_files(repo, head))}
 
 
-def repro_report_step(report_ok, lane_open, board, unmet, fix_open):
+def repro_report_step(report_ok, lane_open, board, unmet, fix_open, merged=True):
     """What the sweep does with a reproduced report (#1763): (what, why).
     REPORT_OK, whether its acceptance counts (report_accepted); LANE_OPEN,
     whether its lane's fix is on its way (taken_by); BOARD, the report's;
@@ -1139,20 +1140,39 @@ def repro_report_step(report_ok, lane_open, board, unmet, fix_open):
     lane's fix is on its way; `start` once it ended, on what is left: once,
     as `repro_started` on the board says (a start the engine lost is asked
     again as any missed one, by `swept_start`); `unmet` while the autopilot
-    works on what is left: the board names it; else "". Pure."""
+    works on what is left: the board names it; `close` once nothing is left
+    and no fix of it is open. MERGED: whether a fix of it, its lane's or its
+    own, merged; with none it is never closed, and what waited for its
+    lane's fix starts. Else "". Pure."""
     board = board if isinstance(board, dict) else {}
     if not report_ok:
         return "", "nobody who decides accepted it as it stands"
     if lane_open:
         return "wait", "its lane's fix is on its way"
     if not unmet:
-        return "", "a test on the default branch covers each of its criteria"
+        if fix_open:
+            return "", "a pull request that closes it is open"
+        if merged:
+            return "close", "a test on the default branch covers each of its criteria, and no fix of it is open"
+        if board.get("repro_waits") and not board.get("repro_started"):
+            return "start", "its lane's fix was closed unmerged"
+        return "", "no fix of it merged"
     left = f"{', '.join(unmet)} {'is' if len(unmet) == 1 else 'are'} left"
     if fix_open:
         return "unmet", f"{left}, and a pull request that closes it is open"
     if board.get("repro_started"):
         return "unmet", f"{left}, and the autopilot was started on it ({board['repro_started']})"
     return "start", f"its lane's fix ended, and {left}"
+
+
+def repro_report_busy(repo, number):
+    """Why nothing starts nor closes on report NUMBER now (#1763): a run of
+    the autopilot is on its way, or that could not be read (the job a merge
+    starts may not read the runs; the next sweep does). "" when none is."""
+    try:
+        return "an autopilot run of it is queued or in progress" if runs_busy(repo, number) else ""
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
+        return f"its autopilot runs could not be read ({one_line(str(err), 100)}): the next sweep looks again"
 
 
 def repro_report_start(repo, number, board, labels):
@@ -1171,13 +1191,9 @@ def repro_report_start(repo, number, board, labels):
     holder = held_by(*read_holder(repo, number))
     if holder:
         return False, holder
-    try:
-        busy = runs_busy(repo, number)
-    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
-        # The job a merge starts may not read the runs: the next sweep does.
-        return False, f"its autopilot runs could not be read ({one_line(str(err), 100)}): the next sweep starts it"
+    busy = repro_report_busy(repo, number)
     if busy:
-        return False, "an autopilot run of it is queued or in progress"
+        return False, busy
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     keys = {"repro_waits": None, "repro_takes": None, "repro_started": at, "swept_start": at, "swept_tries": swept_tries(board) + 1}
     set_board(repo, number, **keys)
@@ -1236,12 +1252,20 @@ def sweep_repro_reports(repo, only=0, fix="", lane_issue=""):
             lane_open = bool(taken_by(number, of[number], []))
             files = tree_files(repo, "HEAD") if files is None else files
             unmet = repro_takes(report.get("body") or "", files)
-            fix_open = any(p.get("state") == "OPEN" for p in (report.get("closedByPullRequestsReferences") or {}).get("nodes") or [])
-            what, why = repro_report_step(ok, lane_open, board, unmet, fix_open)
-            if what in ("start", "unmet"):
+            own = (report.get("closedByPullRequestsReferences") or {}).get("nodes") or []
+            fix_open = any(p.get("state") == "OPEN" for p in own)
+            merged = sorted({p["number"] for p in own + [p for lane in of[number] for p in lane["prs"]] if p.get("state") == "MERGED"})
+            what, why = repro_report_step(ok, lane_open, board, unmet, fix_open, bool(merged))
+            # Between its Spec and its draft, a run on it has no pull request.
+            busy = repro_report_busy(repo, number) if what == "close" else ""
+            if busy:
+                what, why = "", busy
+            if what == "close":
+                repro_report_close(repo, number, f"Fixed by {', '.join(f'#{n}' for n in merged)}: a test on the default branch covers each of its criteria, and it ships with the next release.")
+            if what in ("start", "unmet", "close"):
                 # What is left, on the board, whether or not it starts now;
                 # a record of the wait is over once its fix is on its way.
-                keys = {"repro_unmet": unmet, **({"repro_waits": None, "repro_takes": None} if what == "unmet" else {})}
+                keys = {"repro_unmet": unmet or None, **({"repro_waits": None, "repro_takes": None} if what != "start" else {})}
                 if any(board.get(k) != v for k, v in keys.items()):
                     set_board(repo, number, **keys)
                     board = {**board, **keys}
@@ -15410,10 +15434,10 @@ Clamp the value in Sum::add.
     check("#1763 C4 taken_by: a lane's issue whose autopilot pull request was closed unmerged takes nothing; a person's closed one, or none yet, still does",
           [bool(taken_of(7, [{**lane807, "prs": ps}], [])) for ps in ([closed1763], [dict(closed1763, author="ana")], [], [closed1763, {"number": 22, "state": "OPEN"}])],
           [False, True, True, True])
-    check("#1763 C4 repro_report_step: it waits for the lane's fix, starts once on what is left, and only an accepted report",
-          [repro_report_step(*a)[0] for a in ((True, True, {}, ["C1"], False), (True, False, {"repro_waits": 21}, ["C1"], False), (True, False, {}, ["C1"], False),
+    check("#1763 C4-C6 repro_report_step: it closes once a fix merged, none is open and nothing is left; it waits for the lane's fix, starts once on what is left, and only an accepted report",
+          [repro_report_step(*a)[0] for a in ((True, False, {}, [], False), (True, False, {}, [], True), (True, False, {}, [], False, False), (True, True, {}, ["C1"], False), (True, False, {"repro_waits": 21}, ["C1"], False), (True, False, {}, ["C1"], False),
                                               (True, False, {"repro_started": "t"}, ["C1"], False), (True, False, {}, ["C1"], True), (False, False, {}, ["C1"], False))],
-          ["wait", "start", "start", "unmet", "unmet", ""])
+          ["close", "", "", "wait", "start", "start", "unmet", "unmet", ""])
     # #807 C2: the skipped acceptance says so once on the report, with the
     # links to the lane's issue and its pull request.
     comment_of = globals().get("taken_comment") or (lambda found: "")

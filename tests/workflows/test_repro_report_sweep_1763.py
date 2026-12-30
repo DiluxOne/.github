@@ -1,7 +1,8 @@
 """#1763 C5: when a lane's fix merges and its accepted report has criteria no
 test on the default branch covers, the report stays open, its board names
-them, and the autopilot goes on with them. A report nobody accepted closes
-with its lane's fix, as before.
+them, and the autopilot goes on with them. C6: once a test covers each and no
+fix of it is open, it closes. A report nobody accepted closes with its
+lane's fix, as before.
 
 The commands run with GitHub and the board replaced by a small world; the
 workflow's step runs as written, with stubs."""
@@ -123,3 +124,53 @@ def test_c5_the_fixs_pull_request_refers_to_the_report_and_never_closes_it(monke
     assert f"Closes #{LANE}." in text and f"Refs #{REPORT}" in text, text
     assert f"Closes #{REPORT}" not in text
     assert "Refs #" not in ap.draft("7", "Bug", "It breaks", BODY)["body"], "another issue's refers to none"
+
+
+# --- C6 ----------------------------------------------------------------------
+
+ALL = {HEAD: [REPRO_TEST], "HEAD": [REPRO_TEST, "tests/workflows/test_two.py", "tests/workflows/test_whole.py"]}
+
+
+def test_c6_the_report_closes_when_the_last_fix_merges(monkeypatch):
+    # The lane's fix is the last: at its merge.
+    w = ended(monkeypatch, files=ALL, board={"repro_unmet": ["C1"], "repro_waits": PR, "repro_takes": ["C1"]})
+    assert sweep(monkeypatch, merged=True) == 0
+    assert len(closed(w)) == 1, f"every criterion is met and the report stays open: {w.calls}"
+    call = closed(w)[0]
+    assert call[2] == str(REPORT) and call[call.index("--reason") + 1] == "completed" and f"#{PR}" in call[call.index("--comment") + 1], call
+    assert w.starts() == [] and not {"repro_unmet", "repro_waits", "repro_takes"} & set(w.board), w.board
+    # The run on the report is the last, and GitHub did not close it: the sweep.
+    w = ended(monkeypatch, files=ALL, own=[pull(1800, "MERGED"), pull(1799, "CLOSED")], board={"repro_unmet": ["C1"], "repro_started": "2026-12-27T00:00:00Z"})
+    assert sweep(monkeypatch) == 0
+    said = closed(w)[0][closed(w)[0].index("--comment") + 1]
+    assert f"#{PR}" in said and "#1800" in said and "#1799" not in said, said
+
+
+def test_c6_it_stays_open_while_a_fix_of_it_is_open(monkeypatch):
+    w = ended(monkeypatch, files=ALL, own=[pull(1800)])
+    assert sweep(monkeypatch) == 0 and closed(w) == []
+    w = World(monkeypatch, prs=[pull(PR)], body=BODY + SPEC, files=ALL)
+    assert sweep(monkeypatch) == 0 and closed(w) == []
+
+
+def test_c6_a_report_no_fix_of_which_merged_is_not_closed(monkeypatch):
+    # Its lane's fix was closed unmerged: the bug is still there, whatever
+    # the tests named. What waited for that fix starts.
+    w = ended(monkeypatch, files=ALL, prs=[pull(PR, "CLOSED")], lane_state="OPEN", board={"repro_waits": PR, "repro_takes": []})
+    assert sweep(monkeypatch) == 0
+    assert closed(w) == [] and len(w.starts()) == 1, w.calls
+
+
+def test_c6_an_acceptance_that_does_not_count_closes_nothing_in_the_sweep(monkeypatch):
+    w = ended(monkeypatch, files=ALL, who="someone")
+    assert sweep(monkeypatch) == 0 and closed(w) == []
+
+
+def test_c6_it_stays_open_while_a_run_of_it_is_on_its_way(monkeypatch):
+    # Between its Spec and its draft, the run on the report has no pull
+    # request yet, and the Spec may name a test file that already exists.
+    w = ended(monkeypatch, files=ALL)
+    w.busy = [7]
+    assert sweep(monkeypatch) == 0 and closed(w) == [], "closed under the run that works on it"
+    w.busy = []
+    assert sweep(monkeypatch) == 0 and len(closed(w)) == 1
