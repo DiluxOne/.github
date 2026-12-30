@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1980,
+  "prd_sha256": "89d02a2571060de290a5112b0cb605bcc4807991ec67467e4474fd7ff07789fb",
+  "prd": "### Problem\n\nThe engine asks the maintainer to answer for a limit of its own that ended minutes before, spends a round on it, and the pull request waits until somebody replies.\n\n### Scope\n\n- A review with no verdict whose own action failed on GitHub's API rate limit (`claude-review.yml`), on any pull request the engine reviews.\n\n### Out of scope\n\n- How many API calls the engine makes.\n- A review with no verdict for any other reason: as today.\n- The model's usage limit (#1330).\n\n### Acceptance criteria\n\nC1: Given a review whose action fails with \"API rate limit exceeded\" and gives no verdict, and a limit that resets before the job ends, when the review ends, then the board has `rate_limited` with the reset, at that head, for the review.\nC2: Given the review of C1, when the pull request's pipeline goes on, then no fix round starts and no `needs-human` is added.\nC3: Given the board of C1 and a reset in the past, when the sweep runs, then it runs the review again, once for that reset.\nC4: Given a review that ends with no verdict and no rate limit in its action's failure, when it ends, then it is handled as today.\nC5: Given a review whose action failed on the rate limit but that left a verdict, when it ends, then the verdict stands and no limit is noted.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T21:32:00Z",
+  "policy": "DiluxOne/.github@5f3102fba814",
+  "blocked_by": []
+}
