@@ -1187,8 +1187,9 @@ def budget_wait(split, lim=None):
 
 # --- the end ------------------------------------------------------------------------
 
-# VALIDATE's answer when no check ran at the part's merge commit nor at its
-# pull request's head: nothing could be validated.
+# VALIDATE's answer when no check of the code ran at the part's merge commit
+# (check_runs) nor any at its pull request's head: nothing could be
+# validated.
 UNCHECKED = "unchecked"
 
 # #1370: the whole flow's failure, as its own item of end's detail.
@@ -1871,6 +1872,12 @@ def _gh_io(repo, number, record_repo=""):
 # none of them ever checks that commit's code (#1959).
 ISSUE_EVENTS = ("issues", "issue_comment")
 
+# #1973: at a merge commit, a dispatch, a schedule or another workflow's end
+# brings no code either: GitHub files their runs at whatever commit is the head
+# of `main` when they start. Named one by one: a check of any other event, or
+# of no known run, counts.
+NO_CODE_EVENTS = ISSUE_EVENTS + ("workflow_dispatch", "schedule", "workflow_run")
+
 
 def _listed(rd, repo, sha_, path, key, what):
     """Every item under KEY of PATH's list, through every page of 100; a read
@@ -1889,23 +1896,25 @@ def _listed(rd, repo, sha_, path, key, what):
         page += 1
 
 
-def issue_suites(rd, repo, sha_):
-    """The check suites at SHA_ in REPO whose workflow run an issue's event
+def event_suites(rd, repo, sha_, events):
+    """The check suites at SHA_ in REPO whose workflow run one of EVENTS
     started, by the `event` GitHub records on the run, never by a name."""
     runs = _listed(rd, repo, sha_, f"repos/{repo}/actions/runs?head_sha={sha_}&", "workflow_runs", "workflow runs")
-    return {r["check_suite_id"] for r in runs if r.get("event") in ISSUE_EVENTS and r.get("check_suite_id")}
+    return {r["check_suite_id"] for r in runs if r.get("event") in events and r.get("check_suite_id")}
 
 
-def check_runs(rd, repo, sha_):
-    """Every check run at SHA_ in REPO but those of an issue's round, which
-    check no code (#1959). One with no suite, of another app, or whose
-    workflow run is not listed counts. [] when there is no SHA_."""
+def check_runs(rd, repo, sha_, events=ISSUE_EVENTS):
+    """Every check run at SHA_ in REPO but those of a run started by one of
+    EVENTS (an issue's round, #1959), which check no code. One with no suite,
+    of another app, or whose workflow run is not listed counts. The checks are
+    read first, so that the run of each one read is already listed. [] when
+    there is no SHA_."""
     if not sha_:
         return []
     runs = _listed(rd, repo, sha_, f"repos/{repo}/commits/{sha_}/check-runs?", "check_runs", "check runs")
     if not runs:
         return []
-    left_out = issue_suites(rd, repo, sha_)
+    left_out = event_suites(rd, repo, sha_, events)
     return [r for r in runs if (r.get("check_suite") or {}).get("id") not in left_out]
 
 
@@ -1938,9 +1947,9 @@ def _validate(rd, flow_test):
                 raise
             # Every check run of the code, page by page (a failing one past
             # the first 100 is seen); none at the merge commit (checks that
-            # ran on the pull request or the merge queue alone, or an issue's
-            # round alone), those at its head.
-            runs = check_runs(rd, repo, prs[-1].get("sha") or "")
+            # ran on the pull request or the merge queue alone, or runs that
+            # bring no code alone), those at its head.
+            runs = check_runs(rd, repo, prs[-1].get("sha") or "", NO_CODE_EVENTS)
             if not runs and (pr.get("head") or {}).get("sha"):
                 runs = check_runs(rd, repo, pr["head"]["sha"])
             if not runs:
