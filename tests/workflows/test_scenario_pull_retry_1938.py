@@ -49,7 +49,8 @@ class GitHub:
 
     def graphql(self, argv, given):
         if rs.queue_read(argv):
-            pull = self.pulls[int(next(a for a in argv if a.startswith("number=")).split("=", 1)[1])]
+            fields = dict(a.split("=", 1) for a in argv if "=" in a)
+            pull = self.pulls[int(fields["number"])]
             return json.dumps({"data": {"repository": {"pullRequest": {
                 "state": pull["state"], "isInMergeQueue": pull["state"] == "OPEN" and bool(pull["diff"])}}}})
         for _, branch, _, files in rs.commits([(argv, given)]):
