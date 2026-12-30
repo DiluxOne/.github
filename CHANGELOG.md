@@ -2,6 +2,12 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.69.0](https://github.com/DiluxOne/.github/releases/tag/v7.69.0) · 2026-12-30
+
+### Features
+
+- whole impact map in the Spec prompt and checked by G3 (P3 of A Sp… ([#1909](https://github.com/DiluxOne/.github/pull/1909))
+
 ## [7.68.2](https://github.com/DiluxOne/.github/releases/tag/v7.68.2) · 2026-12-30
 
 ### Fixes
@@ -12,6 +18,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.68.2 ([#1917](https://github.com/DiluxOne/.github/pull/1917))
 - release v7.68.1 ([#1904](https://github.com/DiluxOne/.github/pull/1904))
 - the engine works with Claude Opus 5.6 where it used 5.5 ([#1871](https://github.com/DiluxOne/.github/pull/1871))
 
