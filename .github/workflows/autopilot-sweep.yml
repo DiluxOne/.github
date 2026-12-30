@@ -198,6 +198,11 @@ name: Autopilot in step with main
 # engine's `needs-human` comes off and `autopilot:continue` goes on its
 # issue, an accepted one alone (#1547), never on a claimed pull request nor
 # under its issue's run. A stop on the change's own failure is never re-run.
+# One stopped by the bot whose head the sweep already ran again for a
+# release, and whose only failed checks are "Test first" for a test that
+# could not run (#1949, `limit`), has those failed jobs run again by the
+# same step, once per head and release (`limit_rerun_head` /
+# `limit_rerun_ref`), and with them the merge decision that depends on them.
 # One whose decision waited for a required check still queued or in
 # progress at its head (#1623, `check_wait` on its board, or, before that,
 # a person's merge asked only for such a check) is decided again once
@@ -1301,6 +1306,14 @@ jobs:
       # .github/autonomy.yml, read as the step above reads it), never on a
       # claimed pull request nor under its issue's run; held, it is left as
       # it is, with one line.
+      # #1949: a pull request that leaves, stopped by the bot at a head the
+      # sweep already ran again for a release, with only "Test first" red and
+      # only for tests that could not run (the table in the log of the job
+      # that gathers its results, actions: read within the same write), has
+      # that run's failed jobs run again, once per head and release
+      # (`limit_rerun_head`/`limit_rerun_ref`, written first); the whole run
+      # when its results files may be gone or none of its failed jobs runs a
+      # test. Any other red check, or a test that ran and failed: nothing.
       - name: Run again the checks an engine set-up failure stopped
         if: ${{ !cancelled() }}
         env:

@@ -90,7 +90,11 @@ The verdict:
                          test whose way's minutes no longer fit the job's
                          budget is not started, and is unreached), GATHERED
                          (#1349: 1 for one job of several, which gives no
-                         verdict and exits 0): each test
+                         verdict and exits 0), AGAIN (#1949: 1 with GATHERED
+                         for the job that runs a second time what could not
+                         run: it exits 1 when one of its tests ended in
+                         `limit` again, so GitHub's "re-run failed jobs"
+                         runs that test too): each test
                          at the base and at the head (type `head`: at the
                          head only, the base `skipped`), then the verdict; exit 1
                          when it fails; RESULTS_FILE (#1149): {ok,
@@ -936,7 +940,10 @@ def main():
             # fails on it; the job that gathers every job's results does.
             print(summary(f"Test first: this job's {len(tests)} tests ran, {len(unreached)} not reached; the verdict comes from "
                           "every job's results, in the job \"Test first (every job's results)\".", results, unreached))
-            return 0
+            # #1949: the second pass of a test that could not run is a failed
+            # job when it could not run again, or a re-run of the failed jobs
+            # would only read the same results; one only unreached is not.
+            return 1 if os.environ.get("AGAIN") == "1" and any(no_verdict(r) for r in results) else 0
         print(summary(message, results, unreached))
         if not ok:
             print(f"::error::{message}")
