@@ -398,7 +398,16 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    each reason that holds (Security, Access, Rules, No way back) has the
    evidence a product asks, the second review first. The update type is read
    from Dependabot's own commits, each signed by GitHub, on a branch only
-   Dependabot pushed to, never from the title or the description. A person merges a major version (one in a
+   Dependabot pushed to, never from the title or the description. When such a
+   commit names a Composer dependency's new version and no update type (#1943),
+   the type is that version against the one the requirement starts at in
+   `composer.json` at the base commit, never at the pull request's head
+   (`^7.53.0` to 7.54.0 is a minor, `^6.20` to 7.4.0 a major; below 1.0 the
+   first number that is not 0 counts as the major, as Composer's `^` reads
+   it, so `^0.4.0` to 0.5.0 and `^0.0.3` to 0.0.4 are majors); only one plain
+   `^`, `~` or exact version is compared, and anything else (a range, `||`, a
+   wildcard, a branch, a stability suffix, a package the manifest does not name
+   once) stays a type that cannot be read. A person merges a major version (one in a
    group is enough), a type that cannot be read, a commit or a push
    that is not Dependabot's, a change to a workflow, `.github/autonomy.yml`,
    `.github/review-policy.yml` or the `dx:org` block of `AGENTS.md`, and

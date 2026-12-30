@@ -3,7 +3,9 @@ evidence, as #1391 decides the autopilot's pull requests: the review not
 blocking, a second review when a reason holds, the required checks green.
 A major, a type that cannot be read, a commit that is not Dependabot's and
 a bump that changes the engine's controls stay a person's, and
-DiluxOne/.github's own are decided as before. The steps run as written,
+DiluxOne/.github's own are decided as before. #1943: a Composer bump whose
+commit names no update type is typed from composer.json at the base. The
+steps run as written,
 with the real `dependabot-decide` and `second-asked`, gh and git stood in."""
 import importlib.util
 import json
@@ -104,13 +106,15 @@ def comments(first=ALL_NO, second=None):
     return out
 
 
-def gh(commits, files, said, labels=("dependencies",), unread="", pushes=None):
+def gh(commits, files, said, labels=("dependencies",), unread="", pushes=None, composer=None):
     """gh for a Dependabot pull request: jq answers what --jq asks. UNREAD:
-    the call that names it fails."""
+    the call that names it fails. COMPOSER: composer.json at the base, and
+    only there."""
     q = 'q=.; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done\n'
     give = lambda v: f"printf '%s' {shlex.quote(json.dumps(v))} | jq -r \"$q\""
     broken = f"  *{unread}*) echo 'HTTP 502' >&2; exit 1 ;;\n" if unread else ""
-    return (q + 'case "$*" in\n' + broken +
+    manifest = f"  *' repos/{PRODUCT}/contents/composer.json?ref={BASE} '*) printf '%s' {shlex.quote(composer)} ;;\n" if composer else ""
+    return (q + 'case "$*" in\n' + broken + manifest +
             f"  *'/pulls/9/commits'*) {give(commits)} ;;\n"
             f"  *'/activity?'*) {give([push()] if pushes is None else pushes)} ;;\n"
             f"  *'/pulls/9/files'*) {give([{'filename': f} for f in files])} ;;\n"
@@ -131,7 +135,7 @@ YQ = ('case "$*" in\n'
       "  *has*) echo true ;;\n  *) echo ;;\nesac")
 
 
-def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", pushes=None, **env):
+def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", pushes=None, composer=None, **env):
     """auto-merge.yml's decision on a Dependabot pull request, run."""
     s = next((s for _, s in steps_of("auto-merge.yml", "decide") if s.get("id") == "dependabot"), None)
     assert s, "auto-merge.yml has no step that decides a Dependabot pull request"
@@ -141,7 +145,7 @@ def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", pushes=No
         (scripts / name).write_text(FAKE, encoding="utf-8")
     ran = run(s, tmp_path, central=False,
               stubs={"gh": gh([commit(MINOR, PATCH)] if commits is None else commits, files, comments() if said is None else said, unread=unread,
-                               pushes=pushes),
+                               pushes=pushes, composer=composer),
                      "git": 'case "$1" in clone) mkdir -p "${@: -1}" ;; esac', "sleep": ":", "yq": YQ},
               env={"GITHUB_REPOSITORY": PRODUCT, "DX_BOT_LOGIN": BOT, "PR": "9", "HEAD": HEAD, "BASE": BASE, "BASE_REF": "main", "HEAD_REF": "dependabot/npm_and_yarn/x", "TITLE": "build(deps): bump",
                    "GH_TOKEN": "t", "CHECKS_TOKEN": "t", "DX_AUTOPILOT": "", "SWITCH": "true", "TRUSTED": "true", "BLOCKING": "false",
@@ -346,6 +350,122 @@ def test_c4_the_usual_decision_runs_when_the_step_did_not_decide():
     assert "steps.dependabot.outputs.handled" in step("auto-merge.yml", "Enable or disable")["if"], "the usual decision does not know the step"
     assert runs("Enable or disable") and runs("Enable or disable", **{"steps.dependabot.outputs.handled": "false"})
     assert not runs("Enable or disable", **{"steps.dependabot.outputs.handled": "true"})
+
+
+# --- #1943: a Composer bump whose commit names no update type ---------------
+def bare(*deps, typed=()):
+    """Dependabot's commit for DEPS (name, version as YAML writes it) with no
+    update type, and one more dependency per type of TYPED."""
+    rows = "".join(f"- dependency-name: {n}\n  dependency-version: {v}\n  dependency-type: direct:development\n" for n, v in deps)
+    rows += "".join(f"- dependency-name: x/typed-{i}\n  dependency-version: 1.2.3\n  update-type: {t}\n" for i, t in enumerate(typed))
+    return commit(text=f"build(deps-dev): bump the composer group\n\n---\nupdated-dependencies:\n{rows}...\n")
+
+
+def requires(dev=None, **sections):
+    return json.dumps({"require-dev": dev or {}, **sections})
+
+
+PSALM = requires({"vimeo/psalm": "^7.53.0"})
+
+
+class Reader:
+    """The reader of a file at the base: what it was asked, and TEXT."""
+    def __init__(self, text):
+        self.text, self.asked = text, []
+
+    def __call__(self, path):
+        self.asked.append(path)
+        if isinstance(self.text, Exception):
+            raise self.text
+        return self.text
+
+
+def from_base(commits, text=PSALM, pushes=None):
+    reader = Reader(text)
+    return ap.dependabot_update(commits, HEAD, [push()] if pushes is None else pushes, reader), reader.asked
+
+
+@pytest.mark.parametrize("requirement, to, want", [
+    ("^7.53.0", "7.54.0", MINOR), ("^7.53", "7.53.1", PATCH), ("~7.53.0", "7.53.4", PATCH), ("7.53.0", "7.54.0", MINOR), ("^7", "7.0.1", PATCH),
+    ("^6.20", "7.4.0", MAJOR), ("^9.9", "10.0.0", MAJOR), ("1.2.3.4", "1.2.3.5", PATCH),
+    # Below 1.0 Composer's `^` stops at the first number that is not 0: past it is a major.
+    ("^0.4.0", "0.5.0", MAJOR), ("~0.4", "0.5.0", MAJOR), ("0.4.0", "0.5.0", MAJOR), ("^0.4", "1.0.0", MAJOR), ("^0.4.0", "0.4.1", PATCH),
+    ("^0.0.3", "0.0.4", MAJOR), ("^0.0.3", "0.1.0", MAJOR), ("^0.0.3", "0.0.3.1", PATCH), ("^0", "0.0.1", MAJOR), ("^0.0", "0.1.0", MAJOR)])
+def test_1943_the_type_is_told_from_where_the_requirement_starts(requirement, to, want):
+    assert ap.composer_update_type("vimeo/psalm", to, requires({"vimeo/psalm": requirement})) == want
+    assert ap.composer_update_type("Vimeo/Psalm", to, requires(require={"vimeo/psalm": requirement})) == want
+
+
+@pytest.mark.parametrize("requirement", [
+    ">=7.53", "^6.0 || ^7.53", "^6.0|^7.53", "7.53.*", "*", ">=7.0 <8.0", "7.0 - 7.53", "dev-main", "7.x-dev", "^7.53.0@beta", "^7.53.0-RC1", "v7.53.0", "^7.53.0\n",
+    "", "^", "1.2.3.4.5", "^" + "7" * 5000, 7, None, ["^7.53.0"]])
+def test_1943_a_requirement_that_is_not_one_plain_version_is_unknown(requirement):
+    assert ap.composer_update_type("vimeo/psalm", "7.54.0", requires({"vimeo/psalm": requirement})) == ""
+
+
+@pytest.mark.parametrize("version", ["7.53.0", "7.53", "7.52.9", "6.99.0", "7.54.0-RC1", "dev-main", "7.54.0\n", "", "7" * 5000, 7.54, 8, None])
+def test_1943_a_version_that_is_not_above_it_or_not_text_is_unknown(version):
+    assert ap.composer_update_type("vimeo/psalm", version, PSALM) == ""
+
+
+@pytest.mark.parametrize("manifest", [
+    None, "", "{", "[]", "null", "{}", requires(), requires(require=[]), '{"require": "vimeo/psalm"}', "[" * 200000,
+    requires({"vimeo/psalm": "^7.53.0"}, require={"vimeo/psalm": "^7.53.0"}), requires({"vimeo/psalm": "^7.53.0", "Vimeo/Psalm": "^6.0"})])
+def test_1943_a_manifest_that_does_not_name_it_once_is_unknown(manifest):
+    assert ap.composer_update_type("vimeo/psalm", "7.54.0", manifest) == ""
+
+
+def test_1943_another_ecosystems_name_is_not_composers_platform():
+    # Docker's image `php` is not the PHP version composer.json requires.
+    assert ap.composer_update_type("php", "8.4.0", requires(require={"php": "^8.1"})) == ""
+
+
+def test_1943_the_group_decides_as_before_and_the_manifest_is_read_once():
+    two = requires({"vimeo/psalm": "^7.53.0", "a/one": "^6.20"})
+    assert from_base([bare(("vimeo/psalm", "7.54.0"), ("a/one", "6.20.1"))], two) == ((MINOR, ""), ["composer.json"])
+    assert from_base([bare(("vimeo/psalm", "7.54.0"), ("a/one", "7.4.0"))], two)[0] == (MAJOR, "")
+    assert from_base([bare(("vimeo/psalm", "7.53.1"), typed=[MINOR])])[0] == (MINOR, "")
+    # One unknown is a person's, and hides no major.
+    assert from_base([bare(("vimeo/psalm", "7.54.0"), ("a/other", "1.0.1"))])[0][0] == ""
+    assert from_base([bare(("a/one", "7.4.0"), ("a/other", "1.0.1"))], two)[0] == (MAJOR, "")
+    # YAML reads an unquoted 7.60 as the number 7.6.
+    assert from_base([bare(("vimeo/psalm", "7.60"))])[0][0] == ""
+
+
+def test_1943_a_type_dependabot_wrote_is_read_as_before_with_no_manifest():
+    assert from_base([commit(PATCH, MINOR)]) == ((MINOR, ""), [])
+    for odd in ("version-update:semver-tiny", ""):
+        got, asked = from_base([bare(typed=[odd])], requires({"x/typed-0": "^1.2.0"}))
+        assert got[0] == "" and got[1] and asked == [], odd
+
+
+def test_1943_an_untrusted_commit_or_push_is_refused_before_the_manifest_is_read():
+    good = bare(("vimeo/psalm", "7.54.0"))
+    for commits, pushes in (([dict(good, author={"login": "someone"})], None), ([dict(good, committer={"login": "someone"})], None), ([dict(good, sha="e" * 40)], None),
+                            ([dict(good, sha="e" * 40), commit(MINOR, verified=False)], None), ([good], [push("someone")]), ([good], [])):
+        got, asked = from_base(commits, pushes=pushes)
+        assert got[0] == "" and got[1] and asked == [], got
+
+
+def test_1943_with_no_reader_or_one_that_fails_the_type_is_unknown():
+    good = [bare(("vimeo/psalm", "7.54.0"))]
+    assert update(good) == ("", "a dependency it updates has no known type")
+    assert from_base(good, RuntimeError("HTTP 502")) == (("", "a dependency it updates has no known type"), ["composer.json"])
+
+
+def test_1943_the_step_reads_the_manifest_at_the_base_and_merges_a_minor(tmp_path):
+    files = ["composer.json", "composer.lock"]
+    ran = decision(tmp_path / "minor", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files, composer=PSALM)
+    assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
+    ran = decision(tmp_path / "major", commits=[bare(("vimeo/psalm", "8.0.0"))], files=files, composer=PSALM)
+    assert merged(ran) == [] and "major version" in person_for(ran)[0]
+    ran = decision(tmp_path / "zero", commits=[bare(("a/zero", "0.5.0"))], files=files, composer=requires({"a/zero": "^0.4.0"}))
+    assert merged(ran) == [] and "major version" in person_for(ran)[0]
+    # Not there at the base, or no base to read it at: a person's.
+    ran = decision(tmp_path / "none", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files)
+    assert merged(ran) == [] and "no known type" in person_for(ran)[0]
+    ran = decision(tmp_path / "base", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files, composer=PSALM, BASE="")
+    assert merged(ran) == [] and "no known type" in person_for(ran)[0]
 
 
 def test_c4_no_permission_is_widened():

@@ -187,7 +187,9 @@
                              whether Dependabot's pull request of a product
                              may merge on its evidence (#1467; COMMITS, its
                              commits, and PUSHES, its branch's activity, one
-                             JSON per line, and decide's files);
+                             JSON per line, and decide's files; a bump with
+                             no update type is read against composer.json at
+                             BASE, #1943);
                              prints why; exit 0 when it may, 1 when a person
                              merges it, 2 when it is not decided here
   autopilot.py inputs MODE   what the agent reads, written to DX_IO by a job
@@ -10808,9 +10810,45 @@ DEPENDABOT = "dependabot[bot]"
 # Dependabot's update types, the highest first (#1467).
 UPDATE_TYPES = ("version-update:semver-major", "version-update:semver-minor", "version-update:semver-patch")
 UPDATE_BLOCK = re.compile(r"^---\n(updated-dependencies:\n.*?)^\.\.\.$", re.M | re.S)
+# Where a Composer dependency's requirement is read, at the base (#1943).
+COMPOSER_MANIFEST = "composer.json"
+PLAIN_VERSION = r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}"
 
 
-def dependabot_update(commits, head, pushes):
+def composer_update_type(name, version, manifest_text):
+    """The type of UPDATE_TYPES of a Composer bump whose commit names none
+    (#1943): VERSION, the one Dependabot's block says, against the version
+    the requirement of NAME starts at in MANIFEST_TEXT, the composer.json of
+    the base commit. "" when it cannot be told: a package in neither or in
+    both of `require` and `require-dev`, a name with no vendor (php, ext-*:
+    another ecosystem's names too), a requirement that is not one plain `^`,
+    `~` or exact version (each stays in one major), a VERSION that is not
+    text (YAML reads an unquoted 7.10 as 7.1) or not above it. A major is a
+    change of the first number that is not 0, or of one before it, as
+    Composer's `^` reads a 0.x: 0.4.0 to 0.5.0 and 0.0.3 to 0.0.4 may break,
+    and from 0.0.0 every bump may. Pure."""
+    if not isinstance(name, str) or "/" not in name or not isinstance(version, str):
+        return ""
+    try:
+        data = json.loads(manifest_text)
+    except (ValueError, TypeError, RecursionError):
+        return ""
+    sections = [data.get(k) for k in ("require", "require-dev")] if isinstance(data, dict) else []
+    asked = [v for s in sections if isinstance(s, dict) for n, v in s.items() if n.lower() == name.lower()]
+    if len(asked) != 1 or not isinstance(asked[0], str):
+        return ""
+    start, to = re.fullmatch(rf"[~^]?({PLAIN_VERSION})", asked[0]), re.fullmatch(PLAIN_VERSION, version)
+    if not start or not to:
+        return ""
+    old, new = (([int(n) for n in v.split(".")] + [0] * 3)[:4] for v in (start[1], to[0]))
+    if new <= old:
+        return ""
+    major, minor, patch = UPDATE_TYPES
+    kept = next((i for i, n in enumerate(old[:3], 1) if n), 3)
+    return major if new[:kept] != old[:kept] else minor if new[1] != old[1] else patch
+
+
+def dependabot_update(commits, head, pushes, manifest=None):
     """(update type, why not) of Dependabot's pull request (#1467): the
     highest of UPDATE_TYPES its COMMITS (GitHub's list of the pull
     request's) name in the block Dependabot writes in its commit's message,
@@ -10821,7 +10859,12 @@ def dependabot_update(commits, head, pushes):
     does not say), a commit whose author is
     not Dependabot or that GitHub did not sign for it (a person's signature
     over Dependabot's name is that person's commit), no block or two, or a
-    dependency with no known type, unless another is a major. Pure."""
+    dependency with no known type, unless another is a major. A dependency
+    whose block has no `update-type` (Dependabot leaves it out of some
+    Composer commits, #1943) gets composer_update_type's, from the
+    composer.json MANIFEST reads (a path to its text at the base commit):
+    asked once, only then and only after every check above; none, or one
+    that fails, leaves its type unknown. Pure but for MANIFEST."""
     commits = commits if isinstance(commits, list) else []
     if not commits or not all(isinstance(c, dict) for c in commits) or commits[-1].get("sha") != head:
         return "", "its commits could not be read at its head"
@@ -10831,7 +10874,7 @@ def dependabot_update(commits, head, pushes):
     other = next((p for p in pushes if (p.get("actor") or {}).get("login") != DEPENDABOT), None)
     if other:
         return "", f"the push of {str(other.get('after'))[:7]} to its branch is not Dependabot's"
-    found = []
+    rows_read = []
     for c in commits:
         who, by = ((c.get(k) or {}).get("login") for k in ("author", "committer"))
         data = c.get("commit") or {}
@@ -10845,7 +10888,15 @@ def dependabot_update(commits, head, pushes):
             rows = None
         if not isinstance(rows, list) or not rows:
             return "", "its commit does not name what it updates"
-        found += [r.get("update-type") if isinstance(r, dict) else None for r in rows]
+        rows_read += rows
+    text = None
+    if manifest and any(isinstance(r, dict) and "update-type" not in r for r in rows_read):
+        try:
+            text = manifest(COMPOSER_MANIFEST)
+        except Exception:  # noqa: BLE001  a manifest that cannot be read is an unknown type, a person's
+            text = None
+    found = [None if not isinstance(r, dict) else r["update-type"] if "update-type" in r
+             else composer_update_type(r.get("dependency-name"), r.get("dependency-version"), text) for r in rows_read]
     if UPDATE_TYPES[0] in found:
         return UPDATE_TYPES[0], ""
     if any(t not in UPDATE_TYPES for t in found):
@@ -15586,6 +15637,19 @@ Clamp the value in Sum::add.
                                                      (dcommit(minor, "odd"), dhead), (dcommit(minor), "e" * 40))], [""] * 5)
     check("#1467 C3 dependabot_update: a push by another, another head's, or none read is not trusted",
           [dependabot_update([dcommit(minor)], dhead, p)[0] for p in ([dpush("ana")], [dpush(), dpush("ana", "e" * 40)], [dpush(after="e" * 40)], [])], [""] * 4)
+    # #1943: the type Dependabot left out, from the base's composer.json.
+    ctype = lambda want, to, key="require": composer_update_type("a/b", to, json.dumps({key: {"A/b": want}}))
+    check("#1943 C1 composer_update_type: against the version the requirement starts at",
+          [ctype("^7.53.0", "7.54.0"), ctype("^6.20", "7.4.0", "require-dev"), ctype("~1.2", "1.2.1"), ctype("1", "1.0.0.1")], [minor, major, patch, patch])
+    check("#1943 C1 composer_update_type: below 1.0 the first number that is not 0 is the major",
+          [ctype("^0.4.0", "0.5.0"), ctype("^0.0.3", "0.0.4"), ctype("^0", "0.0.1"), ctype("^0.4.0", "0.4.1"), ctype("^0.0.3", "0.0.3.1")], [major, major, major, patch, patch])
+    check("#1943 C1 composer_update_type: what cannot be compared is unknown",
+          [ctype(w, t) for w, t in ((">=7.1", "7.2.0"), ("^6 || ^7", "7.2.0"), ("7.*", "7.2.0"), ("^7.1@beta", "7.2.0"), ("^7.2", "7.2.0"), ("^7.2", "7.1.0"), ("^7.1", 7.2))]
+          + [composer_update_type("a/b", "7.2.0", t) for t in ("{", "[]", "{}", None, '{"require": {"a/b": "^7.1"}, "require-dev": {"a/b": "^7.1"}}')], [""] * 12)
+    dbare = dcommit(minor)
+    dbare["commit"]["message"] = drow(minor).replace(f"update-type: {minor}", "dependency-version: 7.54.0").replace("name: a", "name: a/b")
+    check("#1943 C1 dependabot_update: a bump with no type is read from the base's manifest, unknown with none",
+          [dependabot_update([dbare], dhead, [dpush()], m)[0] for m in (lambda path: '{"require": {"a/b": "^7.53.0"}}', lambda path: {}[path], None)], [minor, "", ""])
     ddec = lambda t=minor, files=("package.json",), reasons=(), second=None, p=dpol, widening=(): dependabot_decide(
         p, t, list(files), list(widening), [], [], "false", "true", list(reasons), second, "", required_checks=["CI"], head_sha=dhead)
     check("#1467 C1 dependabot_decide: a minor or a patch with nothing held merges", (ddec()[:2], ddec(patch)[:2]), ((True, True), (True, True)))
@@ -25157,8 +25221,12 @@ def main(argv):
     if argv[:1] == ["dependabot-decide"]:
         # #1467, for auto-merge.yml.
         read_lines = lambda k: [l.strip() for l in open(os.environ[k], encoding="utf-8") if l.strip()] if os.environ.get(k) else []
+        base = os.environ.get("BASE", "")
+        # #1943: read at the base commit, never at the head the pull request
+        # writes; with no base, no reader (an empty ref is the default branch).
+        at_base = lambda path: gh("api", f"repos/{repo}/contents/{path}?ref={base}", "-H", "Accept: application/vnd.github.raw")
         update_type, update_why = dependabot_update(read_json_lines(os.environ.get("COMMITS") or ""), os.environ.get("HEAD", ""),
-                                                      read_json_lines(os.environ.get("PUSHES") or ""))
+                                                      read_json_lines(os.environ.get("PUSHES") or ""), at_base if base else None)
         checks = check_evidence(os.environ, repo)
         handled, ok, why = dependabot_decide(
             pol, update_type, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else ["unknown"], read_lines("PR_LABELS"),
