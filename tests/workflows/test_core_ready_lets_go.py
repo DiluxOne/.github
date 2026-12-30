@@ -117,3 +117,23 @@ def test_c2_a_private_blocker_is_never_named_in_the_log(monkeypatch, capsys, tmp
     w = World(monkeypatch, capsys, tmp_path, [ready()], {ISSUE: [blocker("o/hidden#9", name=private)]})
     busy, log = w.waits_for()
     assert busy == "" and private in log and "hidden" not in log, log
+
+
+def test_c3_a_ready_one_with_neither_holds_its_parts(monkeypatch, capsys, tmp_path):
+    w = World(monkeypatch, capsys, tmp_path, [ready()])
+    busy, log = w.waits_for()
+    assert busy == str(READY) and w.written == [] and "lets go" not in log, log
+
+
+def test_c3_a_blocker_that_is_no_open_issue_does_not_let_it_go(monkeypatch, capsys, tmp_path):
+    # `blockers()` lists what is not done, closed issues too: one closed as
+    # not planned, one whose change waits for its merge or its release, a
+    # relation changed since it was accepted. None is an open issue.
+    for why in ("not planned", "pull request", "release", "changed"):
+        w = World(monkeypatch, capsys, tmp_path, [ready()], {ISSUE: [blocker("o/r#1742", why)]})
+        busy, log = w.waits_for()
+        assert busy == str(READY) and w.written == [] and "lets go" not in log, (why, log)
+    # A reopened one is open again ("reverted", depends.py `judge`).
+    w = World(monkeypatch, capsys, tmp_path, [ready()], {ISSUE: [blocker("o/r#1742", "not planned"), blocker("o/r#1743", "reverted")]})
+    busy, log = w.waits_for()
+    assert busy == "" and "#1743" in log and "#1742" not in log, log

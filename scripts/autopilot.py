@@ -19424,7 +19424,8 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
     nothing: it lets go of the core, keeps its branch, and `core_released`
     goes on its issue's board once, so it waits its turn after the others
     when it can move again. So does a ready one whose issue is blocked by an
-    open issue (#1770), whatever its issue's labels. One labelled `needs-human` (#1486 C2), draft
+    open issue (#1770), whatever its issue's labels; a blocker closed but
+    not done, or unread, does not let a ready one go. One labelled `needs-human` (#1486 C2), draft
     or ready, holds nothing and writes nothing, so it keeps its place once
     a person answers. A pull request whose issue is closed, draft or
     ready, holds nothing and writes nothing on that board (#1812). A read
@@ -19474,6 +19475,11 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
                         blocked = blocked_of(repo, issue)
                     except (RuntimeError, ValueError, OSError):
                         blocked = None
+                    if not draft:
+                        # #1770: `blockers` lists what is not done, closed or
+                        # unread issues too; only an open one (reopened or
+                        # undone, "reverted") lets a ready one go.
+                        blocked = [b for b in blocked or [] if b.get("why") in ("open", "reverted")]
                     holds = core_can_move(draft, labels, lanes, blocked, own_labels)
                     if draft or not holds:
                         released = bool(board_of(repo, issue)[0].get("core_released"))
@@ -19485,7 +19491,7 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
                             print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
                                   file=sys.stderr)
                     if not draft and not holds:
-                        names = ", ".join(str(b.get("name") or "") if isinstance(b, dict) else f"#{b}" for b in blocked)
+                        names = ", ".join(str(b.get("name") or "") for b in blocked)
                         print(f"{repo}#{n}: its ready pull request lets go of the core (#{issue} is blocked by an open issue {names}); its branch is kept.",
                               file=sys.stderr)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
