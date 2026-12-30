@@ -693,6 +693,19 @@ jobs:
               REPRO_OUTCOME=${REPRO_RUN:-not run}
             fi
           fi
+          # #1763: in DiluxOne/.github, a reproduced bug's fix whose report
+          # someone who decides accepted is decided as a person's issue
+          # (decide's report_ok): its widening is read as theirs, and no
+          # `accepted` is asked. One that could not be read asks nobody for it.
+          REPORT_ACCEPTED="" DECIDED_LANE=$LANE
+          if [ "$LANE" = bugfix-reproduced ] && [ "$GITHUB_REPOSITORY" = DiluxOne/.github ]; then
+            rc=0; of=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" repro-report-accepted) || rc=$?
+            case $rc in
+              0) REPORT_ACCEPTED=$of DECIDED_LANE=human-issue; echo "Its report #$of is accepted: it carries this fix." ;;
+              2) person "whether the report it fixes is accepted could not be read" ;;
+            esac
+          fi
+          export REPORT_ACCEPTED
           # Escalation (#193): what the change adds to its kind's public
           # surface (scripts/surface.py, read from git objects only), and the
           # issue's Type; only a Feature carries new surface in on its own.
@@ -749,7 +762,7 @@ jobs:
           if [ "$LANE" = bugfix-reproduced ] || [ "$LANE" = human-issue ] || [ "$LANE" = delegated ]; then
             if [ -d "$RUNNER_TEMP/repo/.git" ] || dx_retry git clone -q --filter=blob:none --no-checkout "https://x-access-token:$GH_TOKEN@github.com/$GITHUB_REPOSITORY" "$RUNNER_TEMP/repo"; then
               if git -C "$RUNNER_TEMP/repo" fetch -q origin "$BASE" "$HEAD"; then
-                rc=0; (cd "$RUNNER_TEMP/repo" && python3 "$RUNNER_TEMP/central/scripts/no-widening.py" check "$BASE" "$HEAD" "$LANE") > "$RUNNER_TEMP/widening" || rc=$?
+                rc=0; (cd "$RUNNER_TEMP/repo" && LANE=$DECIDED_LANE && python3 "$RUNNER_TEMP/central/scripts/no-widening.py" check "$BASE" "$HEAD" "$LANE") > "$RUNNER_TEMP/widening" || rc=$?
                 case $rc in
                   0) : > "$RUNNER_TEMP/widening" ;;
                   1) [ -s "$RUNNER_TEMP/widening" ] || echo unknown > "$RUNNER_TEMP/widening" ;;
@@ -762,6 +775,8 @@ jobs:
           # The issue's labels: one the policy lists in person-merges
           # (security, #194) leaves the merge to a person.
           gh api "repos/$GITHUB_REPOSITORY/issues/$issue" --jq '.labels[].name' > "$RUNNER_TEMP/issue-labels"
+          # #1763: and those of the accepted report that carries it, the asking issue.
+          [ -z "$REPORT_ACCEPTED" ] || gh api "repos/$GITHUB_REPOSITORY/issues/$REPORT_ACCEPTED" --jq '.labels[].name' >> "$RUNNER_TEMP/issue-labels"
           # #1344: and the pull request's, for a person's issue (Security);
           # a read that fails stops the step, so nothing merges.
           gh api "repos/$GITHUB_REPOSITORY/issues/$PR" --jq '.labels[].name' > "$RUNNER_TEMP/pr-labels"
@@ -814,6 +829,7 @@ jobs:
           # that check by dilux-gate's id (main's org.yml), and otherwise
           # waits "decided from main".
           if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide); then
+            LANE=$DECIDED_LANE # #1763: the lane whose rule it was decided by
             # The decision on the receipts first (#804): a write that fails
             # enables nothing.
             DECIDED=policy HEAD="$HEAD" RULE="policy/autonomy.yml#lanes.$LANE.merge" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null

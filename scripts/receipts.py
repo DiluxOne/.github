@@ -588,6 +588,11 @@ def graphql_board(item, bots, read_all=None):
 # (the release and the head the hourly sweep last decided its stop for), and
 # what came of it: `stop_confirmed_ref`, it still holds under that release, or
 # `stop_redecide_ref`, its gate was asked again (stop_row).
+# And on an accepted reproduced report's board (#1763): `repro_waits` and
+# `repro_takes` (the pull request, or the issue, of its lane's fix that the
+# autopilot's start on it waits for, and the criteria it takes then),
+# `repro_started` (when the sweep started it, once that fix ended) and
+# `repro_unmet` (the criteria no test on the default branch covers yet).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
@@ -1133,6 +1138,23 @@ def nightly_row(n):
     return f"| Also failing | {tests}{more}, not named in the PRD" + (f" ({run})" if run else "") + " |"
 
 
+def repro_fix_row(state):
+    """The Report's fix row (#1763), of an accepted report whose
+    reproduction has a fix of its own: what the autopilot's start on the
+    report waits for and the criteria it takes then (`repro_waits`,
+    `repro_takes`, autopilot.py repro_wait), and, once that fix ended, those
+    no test covers yet (`repro_unmet`, sweep_repro_reports). Only a number
+    and the criteria's ids are shown; none when there is neither."""
+    ids = lambda key: ", ".join(i for i in state.get(key) or [] if isinstance(i, str) and re.fullmatch(r"C\d{1,3}", i)) if isinstance(state.get(key), list) else ""
+    said, waits = [], state.get("repro_waits")
+    if isinstance(waits, int) and not isinstance(waits, bool) and waits > 0:
+        takes = ids("repro_takes")
+        said.append(f"Waits for #{waits}" + (f"; then takes {takes}" if takes else ""))
+    if ids("repro_unmet"):
+        said.append(f"Not met yet: {ids('repro_unmet')}")
+    return f"| The report's fix | {'. '.join(said)} |" if said else None
+
+
 def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held="", state=None, intact=True, raw_state="", lane=None):
     rows = ["| Gate | State |", "| --- | --- |"]
     rows.append(f"| G1 Issue ready | {'✓ the PRD follows the schema' if ready else '✗ see the G1 comment'} |")
@@ -1147,6 +1169,9 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
     # Where the reproduction stands (#801), from the state, never from a
     # state edited by hand.
     row = repro_row((state or {}).get("repro")) if intact else None
+    if row:
+        rows.append(row)
+    row = repro_fix_row(state or {}) if intact else None
     if row:
         rows.append(row)
     row = nightly_row((state or {}).get("nightly")) if intact else None

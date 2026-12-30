@@ -47,7 +47,18 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    and the reproduction's facts, never the report's words, with that test,
    its SHA-256 and its branch as the specification; the lane accepts it from
    GitHub's history, the workflow seals its PRD as accepted by the policy,
-   and the autopilot starts. A report the triage reads as a request is
+   and the autopilot starts. When someone who decides accepted the report,
+   that `accepted` is the only one (#1763): it carries the lane's fix too
+   while the report's title and text stay as they were accepted
+   (`scripts/autopilot.py` `report_accepted`), the second review reads the
+   report as the asking issue, and a fix that needs an `accepted` nobody gave
+   asks for it once, on the report. The lane fixes what its test exercises;
+   the autopilot's own run on the report takes the criteria no test covers
+   yet, once the lane's pull request merges or closes, with nobody adding
+   anything. The report's board says what it waits for and what is not met,
+   and the report closes once nothing is left and no fix of it is open. A
+   report nobody accepted closes with its lane's fix. A report the triage
+   reads as a request is
    retyped Feature instead and waits for a person; one that does not
    reproduce gets what was tried and what would settle it, and waits. The
    issue's **Type** (GitHub's own field: the organisation's Feature, Bug,

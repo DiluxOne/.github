@@ -15,7 +15,8 @@ BOT = "dilux-bot[bot]"
 HEAD = "h" * 40
 # Each fake records [script, args..., WHY=…, GH_TOKEN=…]; `decide` prints
 # FAKE_WHY and exits 1; any other subcommand exits FAKE_EXIT_<SUB> (its
-# dashes as underscores, upper case), 1 when unset.
+# dashes as underscores, upper case), 1 when unset, and prints
+# FAKE_OUT_<SUB> when it is set.
 FAKE = """import json, os, sys
 with open(os.environ["DX_CALLS"], "a") as f:
     f.write(json.dumps([os.path.basename(__file__), *sys.argv[1:], "WHY=" + os.environ.get("WHY", ""),
@@ -28,6 +29,8 @@ if os.path.basename(__file__) == "autopilot.py":
     if sub == "lane":
         print(os.environ.get("FAKE_LANE", "x"))
         sys.exit(0)
+    if "FAKE_OUT_" + sub.replace("-", "_").upper() in os.environ:
+        print(os.environ["FAKE_OUT_" + sub.replace("-", "_").upper()])
     sys.exit(int(os.environ.get("FAKE_EXIT_" + sub.replace("-", "_").upper(), "1")))
 """
 

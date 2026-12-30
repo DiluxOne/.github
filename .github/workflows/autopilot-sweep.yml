@@ -116,6 +116,11 @@ name: Autopilot in step with main
 # issue's board once the limit reset) gets its
 # `autopilot:continue` once that reset passed (scripts/autopilot.py sweep
 # rate-limited); the run it starts clears the key.
+# An accepted report whose reproduction the `bugfix-reproduced` lane fixes
+# (#1763) waits for that fix's pull request, and is started once it merges
+# or closes on the criteria no test on the default branch covers, or closed
+# when none is left and no fix of it is open (scripts/autopilot.py sweep
+# repro-reports, the step "Go on with a reproduced report").
 # A job the model refused for its usage limit (#1330: the review's verdict
 # step or the run's end wrote `model_limited` on the board of an open
 # autopilot pull request or an accepted issue) runs again once its reset
@@ -1117,6 +1122,26 @@ jobs:
           grep -q '^def close_unlinked(' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref close no such issue."; exit 0; }
           GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep close-unlinked \
             || { echo "::error::$REPO: an issue its merge left open could not be closed; the next sweep tries again."; exit 1; }
+
+      # #1763: an accepted report whose reproduction the `bugfix-reproduced`
+      # lane fixes has criteria that fix does not cover. Its own start waits
+      # for the lane's pull request (`repro_waits` and `repro_takes` on its
+      # board, autopilot.py taken), and once that one merges or closes it is
+      # started here on what is left, once, with no label by a person: ahead
+      # of the missed starts, which ask again for a start the engine lost.
+      # Only a report someone who decides accepted as it stands
+      # (report_accepted), and nobody holds.
+      - name: Go on with a reproduced report
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          # Scripts older than #1763 have no such pass.
+          grep -q '^def sweep_repro_reports(' .dx-central/scripts/autopilot.py || { echo "The scripts at this ref follow no reproduced report."; exit 0; }
+          GITHUB_REPOSITORY="$REPO" python3 .dx-central/scripts/autopilot.py sweep repro-reports \
+            || { echo "::error::$REPO: a reproduced report could not be followed; the next sweep tries again."; exit 1; }
 
       # #1392 C8: a red Dependabot pull request of a product (any
       # repository but DiluxOne/.github; the `dependabot-red` lane,

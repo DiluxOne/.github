@@ -67,6 +67,12 @@ name: Merge verdict
 # G7 decides with goes out whole in the verdict (SECOND). An ask an earlier
 # head answered `yes`, whose file has no diff since and whose sealed issue
 # did not change, is kept (second-review.py kept), never over a block.
+#
+# #1763: a reproduced bug's fix closes dilux-bot's own issue, which nobody
+# accepts. When someone who decides accepted the report it was opened for,
+# and the report did not change since, that acceptance carries it
+# (autopilot.py report_accepted): no `accepted` is asked, and the second
+# review reads the report after the lane's PRD, as the asking issue.
 
 on:
   workflow_run:
@@ -194,6 +200,11 @@ jobs:
           if [ -n "$ISSUE" ]; then
             gh issue view "$ISSUE" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/issue.md"
             sealed=$(NUMBER="$ISSUE" BODY="$RUNNER_TEMP/issue.md" python3 scripts/receipts.py verify-prd || true)
+            # #1763: a reproduction lane's own issue whose report someone who
+            # decides accepted: the second review reads that report too, the
+            # asking issue, after the lane's PRD, checked above.
+            rc=0; of=$(NUMBER="$ISSUE" APPEND="$RUNNER_TEMP/issue.md" python3 scripts/autopilot.py repro-report-accepted) || rc=$?
+            echo "The report it fixes, accepted: $of (exit $rc)"
           fi
           { echo "moved=false"; echo "sealed=$sealed"; } >> "$GITHUB_OUTPUT"
 
