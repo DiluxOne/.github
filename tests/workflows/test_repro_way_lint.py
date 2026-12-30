@@ -247,3 +247,29 @@ def test_c3_a_second_refusal_ends_it_naming_the_command_and_its_output(tmp_path)
 def test_c3_a_label_someone_else_added_is_no_second_try(tmp_path):
     got = Attempt(tmp_path, REFUSED, event={**RETRY, "github.event.sender.login": "a-person"})
     assert got.labelled("repro:retry") and not got.labelled("repro:broken"), got.calls
+
+
+def test_c4_a_way_with_no_lint_runs_every_test_as_ever(tmp_path):
+    # Even one the repository's rule would refuse: nothing asks it.
+    got = Attempt(tmp_path / "fails", REFUSED, lint=None)
+    assert got.way["lint"] == "" and got.ran and got.outcome == "reproduced", got.log
+    assert got.pushed and got.handoff == "true" and got.labelled("bug:confirmed"), got.calls
+    assert "lint" not in got.log and "stop-commands" not in got.log
+    # A test that passes is still reported as such.
+    passes = Attempt(tmp_path / "passes", "# CUTS\n", lint=None)
+    assert passes.outcome == "passed" and passes.labelled("needs-info") and passes.pushed, passes.calls
+    # And one that does not run still gets its retry with its own error.
+    broken = Attempt(tmp_path / "broken", FAILING, lint=None, files={"tools/run.py": "raise SystemExit('no such module')\n"})
+    assert broken.outcome == "broken" and broken.labelled("repro:retry") and not broken.pushed, broken.calls
+    assert "did not run" in broken.comment and "no such module" in broken.comment
+
+
+def test_c4_each_kind_of_way_runs_its_own_steps_unless_its_lint_refused():
+    steps = [s for s in workflow("issue-repro.yml")["jobs"]["run"]["steps"] if "sandbox" in s.get("if", "")]
+
+    def runs(sandbox, outcome):
+        values = {"needs.write.outputs.sandbox": sandbox, "steps.waylint.outputs.outcome": outcome}
+        return [s["name"] for s in steps if evaluate(s["if"], values)]
+    assert runs("", "") == ["Run (the repository's way)"]
+    assert runs("php-unit", "") == ["The unit suite's tools", "Run"]
+    assert runs("", "refused") == runs("php-unit", "refused") == []
