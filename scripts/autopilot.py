@@ -55,7 +55,9 @@
   autopilot.py reaccepted    on a new acceptance (#696): `needs-human` off
                              the issue and its open autopilot pull request
                              after a stop or a silent end there; prints the
-                             pull request it freed, which the bot continues
+                             pull request it freed, or the one whose board
+                             waited for `accepted` (#1785), which the bot
+                             continues
   autopilot.py settled       what those who decide (DECIDERS) settled in
                              the comments (COMMENTS) since SINCE, the first
                              acceptance, for the prompts (#696)
@@ -8201,8 +8203,9 @@ def frees_on_accept(labels, end):
 def reaccept(repo, number, run=None):
     """On a new acceptance (#696): `needs-human` off the issue and off its
     open `autopilot` pull request where `frees_on_accept` says so. Returns
-    (what came off, as `issue N` / `pr N`; the pull request freed, or "",
-    which the autopilot then continues)."""
+    (what came off, as `issue N` / `pr N`; the pull request the autopilot
+    then continues, or ""): the one freed, else one with no `needs-human`
+    whose board waited for this acceptance (#1785, waited_for_accept)."""
     run = run or gh
     view = json.loads(run("issue", "view", str(number), "--repo", repo, "--json", "labels,comments,closedByPullRequestsReferences") or "{}")
     names = lambda v: [l.get("name") for l in v.get("labels") or []]
@@ -8221,7 +8224,22 @@ def reaccept(repo, number, run=None):
             run("api", "-X", "DELETE", f"repos/{repo}/issues/{n}/labels/needs-human")
             freed.append(f"pr {n}")
             back = str(n)
+        elif not back and "needs-human" not in names(pr) and waited_for_accept(repo, n, number):
+            back = str(n)
     return freed, back
+
+
+def waited_for_accept(repo, pr, issue):
+    """Whether pull request PR's board, intact, waits for the `accepted` its
+    ISSUE just got (#1785). Not while ISSUE's board has a hold (`held`,
+    #1189): the start spends it and adds the continue itself. A board that
+    cannot be read is a warning and False: the start goes on as before."""
+    try:
+        state, intact = board_state(repo, pr, "pr")
+        return intact and asks_accepted(state.get("waits")) and not board_state(repo, issue)[0].get("held")
+    except RuntimeError as err:
+        print(f"::warning::{err}", file=sys.stderr)
+        return False
 
 
 def settled(comments, deciders, since):
@@ -15633,6 +15651,32 @@ Clamp the value in Sum::add.
     pr696 = {"number": 9, "labels": ["autopilot", "needs-human"], "comments": [stop696, board696]}
     check("#696 C1 reaccepted: the draft's stop: needs-human comes off it, and it names the pull request to continue",
           reaccept_cmd(["accepted"], [g2], [pr696]), (0, "9", ["repos/o/r/issues/9/labels/needs-human"]))
+    # #1785: a ready pull request whose board waits for `accepted` is named
+    # too, nothing taken off; the freed one goes first, a hold is the
+    # start's to spend, and a board that cannot be read names nothing.
+    ask1785 = {"waits": {"step": "an acceptance@1784", "what": "Add `accepted`"}}
+    pr1785 = {"number": 8, "labels": ["autopilot"], "comments": []}
+    def reaccept1785(boards, *prs):
+        def fake_board(repo, number, item="issue"):
+            got = boards.get(int(number), ({}, True))
+            if isinstance(got, Exception):
+                raise got
+            return got
+        saved, globals()["board_state"] = globals()["board_state"], fake_board
+        try:
+            return reaccept_cmd(["accepted"], [], prs)
+        finally:
+            globals()["board_state"] = saved
+    check("#1785 C1 reaccepted: a pull request that waits for `accepted`, by an acceptance or a refused round, is named",
+          (reaccept1785({8: (ask1785, True)}, pr1785),
+           reaccept1785({8: ({"waits": {"step": "no-round@1", "what": "a maintainer adds `accepted` again"}}, True)}, pr1785)), ((0, "8", []), (0, "8", [])))
+    check("#1785 C1 reaccepted: one that waits for something else, edited by hand, unread, under needs-human or a hold is not",
+          (reaccept1785({8: ({"waits": {"step": "a review@1"}}, True)}, pr1785), reaccept1785({8: (ask1785, False)}, pr1785),
+           reaccept1785({8: RuntimeError("503")}, pr1785), reaccept1785({8: (ask1785, True)}, {**pr1785, "labels": ["autopilot", "needs-human"]}),
+           reaccept1785({8: (ask1785, True), 7: ({"held": "2026-11-08T10:00:00Z"}, True)}, pr1785)), ((0, "", []),) * 5)
+    check("#1785 C1 reaccepted: the pull request freed after a stop goes before one that waited, in either order",
+          (reaccept1785({8: (ask1785, True)}, pr1785, pr696), reaccept1785({8: (ask1785, True)}, pr696, pr1785)),
+          ((0, "9", ["repos/o/r/issues/9/labels/needs-human"]),) * 2)
     def iss1189(*labels, parent=None):
         return {"labels": {"nodes": [{"name": n} for n in labels]}, **({"parent": parent} if parent else {})}
     check("#1189 C1 unaccepted: an issue without `accepted` is held, one with it or a lane's own issue is not",
@@ -23977,10 +24021,13 @@ def main(argv):
     if argv[:1] == ["reaccepted"]:
         # #696: on a new acceptance, needs-human off the issue and its open
         # autopilot pull request after a stop; prints that pull request's
-        # number when one was freed (the autopilot continues it).
+        # number when one was freed, or waited for `accepted` (#1785): the
+        # autopilot continues it.
         freed, back = reaccept(repo, number)
         for what in freed:
             print(f"needs-human came off {what}: accepted again after the autopilot's stop.", file=sys.stderr)
+        if back and f"pr {back}" not in freed:
+            print(f"#{back} waited for `accepted`, which #{number} has now: the autopilot continues it.", file=sys.stderr)
         print(back)
         return 0
     if argv[:1] == ["cap-comment"]:
