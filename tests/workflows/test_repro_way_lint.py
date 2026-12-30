@@ -7,10 +7,12 @@ steps run in order, each under its own `if:`, with the real scripts, and the
 `report` job's step runs with stand-ins for `gh` and the scripts that write
 to GitHub. Nothing is asserted on the workflow's text."""
 import hashlib
+import importlib.util
 import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import yaml
@@ -308,3 +310,26 @@ def test_c5_this_repositorys_ways_refuse_a_test_that_cuts_text(tmp_path):
             assert tail.exists() is (outcome == "refused")
             assert outcome is None or f"{got['test']}:3 (test_the_path_is_asked) cuts text between literals" in tail.read_text(), tail.read_text()
         assert not (work / "tests").exists()
+
+
+def test_c6_a_lint_that_cannot_run_is_said_and_the_test_is_judged_as_ever(tmp_path):
+    # No such command, one that breaks (exit 2), one a signal ends.
+    for i, (lint, why) in enumerate((("no-such-linter {test}", "exit 127"), ("echo a crash; exit 2 # {test}", "exit 2: a crash"),
+                                     ("kill -9 $$ # {test}", "signal 9"))):
+        got = Attempt(tmp_path / str(i), REFUSED, lint=lint)
+        said = [line for line in got.log.splitlines() if line.startswith("::warning::")]
+        assert len(said) == 1 and said[0].startswith("::warning::lint command could not run: ") and why in said[0], got.log
+        assert got.ran and got.outcome == "reproduced" and got.pushed and got.handoff == "true", got.calls
+        assert not got.labelled("repro:retry")
+
+
+def test_c6_a_lint_past_its_time_ends_with_all_it_started(tmp_path):
+    spec = importlib.util.spec_from_file_location("repro_ways", WAYS)
+    ways = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ways)
+    (tmp_path / "src").write_text("")
+    late = tmp_path / "late"
+    result = ways.way_lint(f"(sleep 3; touch {late}) & sleep 30 # {TEST}", TEST, str(tmp_path / "src"), str(tmp_path), seconds=1)
+    assert result == ("unknown", "it took longer than 1 seconds", "")
+    time.sleep(3)
+    assert not late.exists() and not (tmp_path / "tests").exists()

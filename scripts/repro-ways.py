@@ -109,7 +109,8 @@ LEVEL=pr): the pack's, then the repository's.
                           SRC, put at TEST while it runs (#1974): when it
                           refuses it, outcome=refused (also to
                           $GITHUB_OUTPUT) and its output, cut at LINT_BYTES,
-                          in DIR/output-tail.txt; nothing when it accepts it
+                          in DIR/output-tail.txt; nothing when it accepts it;
+                          a warning with the reason when it could not run
   repro-ways.py failures JUNIT
                           what each failed or errored test case of a JUnit
                           report says (#1098): its name, then its message and
@@ -1410,6 +1411,11 @@ def self_test():
             check("#1974 way_lint: exit 1 refuses with the command's output, exit 0 accepts, and the test is out of the tree after",
                   ([way_lint(c, "t/r/7.py", src, tree) for c in ("cat t/r/7.py; exit 1", "cat t/r/7.py")], os.path.exists(os.path.join(tree, "t"))),
                   ([("refused", "", "the test"), ("accepted", "", "the test")], False))
+            check("#1974 way_lint: another exit, a signal, a time that ran out or no test at all is a lint that could not run, with why in one line",
+                  [way_lint(c, "t/7.py", f, tree, 1)[:2] for c, f in (("printf 'a\\nb\\t c\\n\\n'; exit 2", src), ("kill -9 $$", src), ("sleep 9", src), ("true", src + ".none"))]
+                  + [way_lint("true", "../7.py", src, tree)[0]],
+                  [("unknown", "exit 2: b c"), ("unknown", "signal 9 ended it"), ("unknown", "it took longer than 1 seconds"),
+                   ("unknown", f"[Errno 2] No such file or directory: '{src}.none'"), "unknown"])
             check("#1974 way_lint: no more than LINT_BYTES of its output",
                   len(way_lint("yes | head -c 9999; exit 1 # t/7.py", "t/7.py", src, tree)[2]), LINT_BYTES)
         said = quoted("::error::x").splitlines()
@@ -1707,6 +1713,8 @@ def main():
             with open(os.path.join(args[2], "output-tail.txt"), "w", encoding="utf-8") as fh:
                 fh.write(text)
             emit({"outcome": "refused"})
+        elif result == "unknown":
+            print("::warning::lint command could not run: " + why.replace("%", "%25"))
         return 0
     if len(args) == 2 and args[0] == "failures":
         for line in failures(args[1]):
