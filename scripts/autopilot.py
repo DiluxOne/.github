@@ -21716,10 +21716,13 @@ def main(argv):
             return 0
         line = capacity_wait(n, False, values)
         if not line:
-            # It starts: a wait of an earlier start comes off its board.
+            # It starts: a wait of an earlier start comes off its board. The
+            # board's own line goes to stderr: autopilot.yml reads anything
+            # on stdout as the reason to wait (#1923).
             try:
                 if board_state(repo, number)[0].get("capacity_wait"):
-                    set_board(repo, number, capacity_wait=None)
+                    with contextlib.redirect_stdout(sys.stderr):
+                        set_board(repo, number, capacity_wait=None)
             except RuntimeError as err:
                 print(f"::warning::#{number}'s board: its earlier wait could not be cleared ({str(err)[:200]}).", file=sys.stderr)
         if line:
