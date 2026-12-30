@@ -416,3 +416,45 @@ def test_c3_the_two_jobs_run_on_the_retry_alone():
         assert prs == {"${{ needs.apply.outputs.pr || needs.prep.outputs.pr }}"}, name
     # A review that failed or was skipped never stops the push's own check.
     assert "always()" in jobs["workflows"]["if"]
+
+
+# --- C4: a file the issue does not name: refused as today, no review paid ----
+
+def refused_unasked(r):
+    assert r.ask() == {"ask": "false"}, "no second review is paid"
+    assert not r.brief.exists()
+    # Not even with a yes in hand.
+    yes = json.dumps(r.ap.workflows_said(json.dumps(YES), r.sha, r.base, [FILE]))
+    o = r.judge(yes)
+    assert o.get("go") != "true" and r.pushed == []
+    st = board(r.fx, 8)
+    assert "workflows" not in st and "workflows_asked" not in st and "workflows_review_retry" not in st
+    assert LINE in st["workflows_refused"]["lines"] and "never pushes on its own" in st["workflows_redo"]["why"]
+    assert "autopilot:continue" in r.labels["7"]
+    r.nobody_called()
+
+
+def test_c4_a_file_the_issue_does_not_name_is_refused_and_no_review_is_asked(tmp_path, monkeypatch):
+    unnamed = PRD.replace("`nightly.yml`", "the job")
+    for name, body in (("unnamed", unnamed), ("spec", unnamed + f"\n### Spec: files\n\n{FILE}\n"), ("out", unnamed.replace("Nothing else.", f"`{FILE}`."))):
+        (tmp_path / name).mkdir()
+        refused_unasked(Reviewed(tmp_path / name, monkeypatch, body=body))
+
+
+def test_c4_another_refusal_beside_it_asks_no_review(tmp_path, monkeypatch):
+    # An unpinned action, and an owner no workflow there uses yet.
+    for name, use in (("unpinned", "actions/setup-node@v4"), ("stranger", "attacker/x@" + "d" * 40)):
+        (tmp_path / name).mkdir()
+        refused_unasked(Reviewed(tmp_path / name, monkeypatch, after=CHANGED + f"      - uses: {use}\n"))
+
+
+def test_c4_only_a_product_s_issue_accepted_by_a_person(tmp_path, monkeypatch):
+    for name, label in (("lane", "lane:platform"), ("security", "security")):
+        (tmp_path / name).mkdir()
+        refused_unasked(Reviewed(tmp_path / name, monkeypatch, labels=("accepted", label)))
+    (tmp_path / "engine").mkdir()
+    r = Reviewed(tmp_path / "engine", monkeypatch)
+    autonomy = r.ap.autonomy
+    engine = autonomy.merge(autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {}, "DiluxOne/.github")
+    monkeypatch.setattr(autonomy, "policy_in_force", lambda: engine)
+    refused_unasked(r)

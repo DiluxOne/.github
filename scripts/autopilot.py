@@ -2904,6 +2904,21 @@ def workflows_runs_named(lines, prd):
     return files if all(named(f) or named(f[len(WF_DIR):]) for f in files) else []
 
 
+def workflows_to_review(repo, number, lines, prd):
+    """workflows_runs_named of the accepted issue NUMBER's PRD, or [] when
+    the issue is labelled `security`, whose patches stay refused (#1786), or
+    its labels cannot be read."""
+    files = workflows_runs_named(lines, prd)
+    if not files:
+        return []
+    try:
+        issue = json.loads(gh("issue", "view", str(number), "--repo", repo, "--json", "labels") or "{}")
+        labels = [str(l["name"]).lower() for l in issue["labels"]]
+    except (RuntimeError, ValueError, KeyError, TypeError):
+        return []
+    return [] if "security" in labels else files
+
+
 def workflows_brief(repo, pr, head, files, lines, patch, shown, prd):
     """The one file the second review of a workflow patch reads (#1786):
     the two questions for each of FILES, LINES (why the engine does not push
@@ -2980,7 +2995,7 @@ def workflows_ask(repo, pr, number, policy, workdir, path, brief):
         return None
     lines, rc = workflows_widening(workdir, head, workflows_commit(workdir, patch, pr))
     body = workflows_prd(repo, number, policy) if rc == 1 else ""
-    files = workflows_runs_named(lines, body)
+    files = workflows_to_review(repo, number, lines, body)
     if not files:
         return None
     shown = []
@@ -23641,7 +23656,7 @@ def main(argv):
             # what it runs, in files that issue names: pushed only on the
             # second review's word about this very patch at this head
             # (VERDICT, the `workflows-review` job's output, nowhere else).
-            files = workflows_runs_named(lines, prd)
+            files = workflows_to_review(repo, os.environ.get("NUMBER", ""), lines, prd)
             if files:
                 said, why, review = workflows_second(os.environ.get("VERDICT", ""), hashlib.sha256(patch.encode("utf-8")).hexdigest(), head, files)
                 if said == "again":
