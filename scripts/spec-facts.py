@@ -53,7 +53,11 @@ LINE = 1000
 IN_WORDS = ("E-CONTROL", "E-WRITERS", "writer-missing")
 # #1881: a line of the section that is no fact's, `key: value`. The checker
 # skips it; one indented under a fact it refuses as a key it does not know.
-EXTRA_LINE = re.compile(r"^[ \t]*(writes):[ \t]*(.*?)[ \t]*$", re.I)
+EXTRA_LINE = re.compile(r"^[ \t]*(writes|revert|stays|put right):[ \t]*(.*?)[ \t]*$", re.I)
+# What `stays:` or `put right:` holds when it says nothing.
+SAYS_NOTHING = ("", "none", "nothing", "n/a", "-")
+# The codes of extra_errors: no code of the checker's, none in its schema.
+EXTRA_CODES = ("writer-missing", "revert-missing", "revert-incomplete")
 
 
 def _load(name, path):
@@ -136,11 +140,34 @@ def writer_errors(named, facts, refused, checkout, commit, checker):
     return errors
 
 
+def revert_errors(said):
+    """#1881: what SAID ({key: its values}, the section's lines beside the
+    facts) lacks about a revert: `revert:` once, `yes` when a revert does not
+    undo the change whole, with what `stays:` and how it is `put right:`, or
+    `no`, with neither. Pure."""
+    def value(text):
+        return text.strip("` \t.").lower()
+    answers = [value(v) for v in said.get("revert", [])]
+    if answers not in (["yes"], ["no"]):
+        return [{"code": "revert-missing", "id": None,
+                 "why": "the section says once, on a line of its own, `revert: yes` (a revert does not undo the change whole) "
+                        "or `revert: no` (a revert undoes all of it)"}]
+    meant = {"stays": "what stays behind", "put right": "how it is put right"}
+    told = [k for k in meant if any(value(v) not in SAYS_NOTHING for v in said.get(k, []))]
+    if answers == ["no"]:
+        why = f"`revert: no` says a revert undoes all of the change, and {' and '.join(f'`{k}:`' for k in told)} says it does not: one of them is wrong"
+        return [{"code": "revert-incomplete", "id": None, "why": why}] if told else []
+    lacks = [f"`{k}:` ({meant[k]})" for k in meant if k not in told]
+    why = f"`revert: yes` says a revert does not undo the change whole, and the section does not say {' nor '.join(lacks)}"
+    return [{"code": "revert-incomplete", "id": None, "why": why}] if lacks else []
+
+
 def extra_errors(spec_text, checkout, commit):
     """#1881: what SPEC_TEXT's `Spec: facts` section says beside its facts,
     checked against COMMIT, the HEAD of CHECKOUT: [{code, id, why}], with
     `writer-missing` for a file that writes what a `writes:` line names and is
-    not in its fact's list. The section and its facts are read with the pinned
+    not in its fact's list, and `revert-missing` or `revert-incomplete` for
+    what it does not say of a revert, with no ID. The section and its facts are read with the pinned
     checker's own functions, and a problem of theirs is the checker's to
     refuse. OSError, ValueError or SubprocessError when the commit's files
     cannot be read: the caller refuses, never passes."""
@@ -157,7 +184,7 @@ def extra_errors(spec_text, checkout, commit):
     form = checker.Report()
     facts, _ = checker.parse(body, form)
     named = [name for value in said.get("writes", []) for name in checker.parse_list(value)]
-    return writer_errors(named, facts, {e["id"] for e in form.errors if e["id"]}, checkout, commit, checker)
+    return writer_errors(named, facts, {e["id"] for e in form.errors if e["id"]}, checkout, commit, checker) + revert_errors(said)
 
 
 def check(spec_text, checkout, commit):
@@ -258,7 +285,7 @@ def _test():
             section = args.removeprefix("--section ") if args else "Facts about the code"
             got = run_checker((case / "text.md").read_text(encoding="utf-8"), dest, section)
             same(f"example {case.name}", got, json.loads((case / "expected.json").read_text(encoding="utf-8").replace("<HEAD>", head)))
-        fact = "### Spec: facts\n\n- FACT-01 quote supports: C1\n  file: app/main.py\n  line: 6\n  text: `def main(argv=None):`\n"
+        fact = "### Spec: facts\n\n- FACT-01 quote supports: C1\n  file: app/main.py\n  line: 6\n  text: `def main(argv=None):`\n\nrevert: no\n"
         got = check(fact, dest, head)
         same("a fact that holds", (got["ok"], exit_code(got), lines(got)), (True, 0, []))
         got = check(fact.replace("def main", "def other"), dest, head)
@@ -269,12 +296,14 @@ def _test():
             (more / "repo" / name).write_text("save(1)\n", encoding="utf-8")
         at = Path(tmp) / "more-repo"
         sha = make_repo(more, at)
-        writes = "### Spec: facts\n\n- FACT-01 writers supports: C1\n  search: `save(`\n  in: {}\n  files: {}\n\nwrites: FACT-01\n"
+        writes = "### Spec: facts\n\n- FACT-01 writers supports: C1\n  search: `save(`\n  in: {}\n  files: {}\n\nwrites: FACT-01\nrevert: no\n"
         got = check(writes.format("app/", "app/main.py"), at, sha)
         same("a file its search does not reach is named (#1881)", (exit_code(got), [(e["code"], e["id"]) for e in got["errors"]], lines(got)[0].endswith(": tool.py")),
              (1, [("writer-missing", "FACT-01")], True))
         got = check(writes.format("app/, tool.py", "app/main.py, tool.py"), at, sha)
         same("with every file listed, it holds", (got["ok"], lines(got)), (True, []))
+        got = check(fact.replace("revert: no\n", ""), dest, head)
+        same("a section that says nothing of a revert is refused", (exit_code(got), [e["code"] for e in got["errors"]]), (1, ["revert-missing"]))
         got = check(fact, dest, "0" * 40)
         same("another commit is not checked", (got["ok"], exit_code(got), lines(got)),
              (False, 2, ["Spec: facts: E-PATH: the checkout is not at the commit the facts are checked against"]))
@@ -285,6 +314,10 @@ def _test():
             fh.write("\n")
         (copy / "extra.py").write_text("", encoding="utf-8")
         same("a tampered copy is named", [line.split(":")[0] for line in verify(copy)], ["check_facts.py", "extra.py"])
+    said = {"revert": ["yes"], "stays": ["the files"], "put right": ["None."]}
+    same("a revert that does not undo it says what stays and how it is put right",
+         [[e["code"] for e in revert_errors(s)] for s in (said, {**said, "put right": ["by hand"]}, {**said, "revert": ["no"]}, {"revert": ["no"]}, {"revert": ["yes", "no"]})],
+         [["revert-incomplete"], [], ["revert-incomplete"], [], ["revert-missing"]])
     many = {"facts": [{"id": "FACT-01", "found": [{"file": "a\nb.py", "line": n} for n in range(1, PLACES + 3)]}],
             "errors": [{"code": "E-FOUND", "id": "FACT-01", "message": "FACT-01: x"}, {"code": "E-CONTROL", "id": "FACT-01", "message": "FACT-01: nothing"},
                        {"code": "A-FALSE", "id": "ASSUME-01", "message": "ASSUME-01: written as false"}]}

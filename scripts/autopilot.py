@@ -11115,7 +11115,12 @@ SPEC_FACTS_FORMAT = """The format of `### Spec: facts`. Each fact is a bullet wi
 
 `writes:`, on a line of its own that starts with it, never a bullet, when the change puts a rule on a setting or on any other stored value (what it may hold, its default, who changes it): the IDs, separated by commas, of the `writers` facts whose `search` is the words that write that value, not only its name, with one fact for each way it is written. Every file of the repository that holds the search must be in that fact's `files`: add one outside `in` to both. With no such rule, leave the line out.
 
+`revert:`, on a line of its own too, always and once: `revert: yes` when reverting the change does not undo it whole (what it wrote, moved, deleted or sent stays as it left it), `revert: no` when a revert undoes all of it. With `yes`, `stays:` says what stays behind and `put right:` how it is put right, one line each; with `no`, neither is written.
+
 writes: FACT-03
+revert: yes
+stays: the reports already written in the new form
+put right: write each one again from the stored data
 
 What you could not check is an assumption, never a fact: `unverified`, or `confirmed` with the fact that shows it.
 

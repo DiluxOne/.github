@@ -201,3 +201,84 @@ def test_c3_files_that_cannot_be_read_are_never_a_pass(repo, monkeypatch):
 def test_c3_the_prompt_teaches_the_line():
     assert "\nwrites: FACT-03\n" in ap.SPEC_FACTS_FORMAT
     assert "`writes:`" in ap.SPEC_FACTS_FORMAT and "puts a rule on a setting" in ap.SPEC_FACTS_FORMAT
+
+
+# --- C7: what a revert of the change leaves behind -----------------------------
+
+FACT = "- FACT-01 quote supports: C1\n  file: app/read.py\n  line: 1\n  text: `def limit():`\n\n"
+STAYS, RIGHT = "stays: the limits already saved\n", "put right: save each one again\n"
+MISSING, INCOMPLETE = "Spec: facts: revert-missing: ", "Spec: facts: revert-incomplete: "
+
+
+def test_c7_a_spec_that_says_nothing_of_a_revert_is_refused_until_it_says_yes_or_no(repo):
+    got = g3(repo, FACT)
+    assert len(got) == 1 and got[0].startswith(MISSING) and "`revert: yes`" in got[0] and "`revert: no`" in got[0], got
+    assert g3(repo, FACT + "revert: no\n") == []
+    assert g3(repo, FACT + "revert: yes\n" + STAYS + RIGHT) == []
+
+
+def test_c7_said_twice_or_with_another_value_is_not_said(repo):
+    for said in ("revert: no\nrevert: no\n", "revert: yes\nrevert: no\n" + STAYS + RIGHT, "revert:\n", "revert: maybe\n", "revert: no, it is small\n"):
+        got = g3(repo, FACT + said)
+        assert len(got) == 1 and got[0].startswith(MISSING), (said, got)
+    assert "maybe" not in g3(repo, FACT + "revert: maybe\n")[0]
+
+
+def test_c7_a_change_a_revert_does_not_undo_says_what_stays_and_how_it_is_put_right(repo):
+    for said, lacks, has in ((RIGHT, "`stays:`", "`put right:`"), (STAYS, "`put right:`", "`stays:`")):
+        got = g3(repo, FACT + "revert: yes\n" + said)
+        assert len(got) == 1 and got[0].startswith(INCOMPLETE) and lacks in got[0] and has not in got[0], got
+    got = g3(repo, FACT + "revert: yes\n")
+    assert len(got) == 1 and got[0].startswith(INCOMPLETE) and "`stays:`" in got[0] and "`put right:`" in got[0], got
+
+
+@pytest.mark.parametrize("word", ["", "none", "None.", "nothing", "n/a", "N/A", "-", "`none`."])
+def test_c7_a_placeholder_says_nothing(repo, word):
+    got = g3(repo, f"{FACT}revert: yes\nstays: {word}\n{RIGHT}")
+    assert len(got) == 1 and got[0].startswith(INCOMPLETE) and "`stays:`" in got[0], got
+    got = g3(repo, f"{FACT}revert: yes\n{STAYS}put right: {word}\n")
+    assert len(got) == 1 and got[0].startswith(INCOMPLETE) and "`put right:`" in got[0], got
+
+
+def test_c7_a_revert_that_undoes_it_whole_leaves_nothing_to_say(repo):
+    for said in (STAYS, RIGHT, STAYS + RIGHT):
+        got = g3(repo, FACT + "revert: no\n" + said)
+        assert len(got) == 1 and got[0].startswith(INCOMPLETE), (said, got)
+
+
+def test_c7_the_contract_gives_the_section_no_fact_id(repo):
+    assert [(set(e), e["code"], e["id"]) for e in extra(repo, FACT)] == [({"code", "id", "why"}, "revert-missing", None)]
+    assert [(e["code"], e["id"]) for e in extra(repo, FACT + "revert: yes\n")] == [("revert-incomplete", None)]
+    got = extra(repo, writers() + "\nwrites: FACT-01\nrevert: yes\n")
+    assert [e["code"] for e in got] == ["writer-missing", "revert-incomplete"], "both are said at once"
+
+
+def test_c7_its_author_is_told_the_form_and_answers_in_the_same_run(helper):
+    code, said, queued = helper(FACT)
+    assert (code, queued) == (1, []) and MISSING in said and ap.SPEC_FACTS_FORMAT in said, said
+    code, said, queued = helper(FACT + "revert: yes\n")
+    assert (code, queued) == (1, []) and INCOMPLETE in said, said
+    code, said, queued = helper(FACT + "revert: yes\n" + STAYS + RIGHT)
+    assert (code, queued) == (0, ["spec"]), said
+
+
+def test_c7_where_no_facts_are_asked_neither_is_the_line(repo):
+    assert g3(repo, FACT, "Docs") == [] and g3(repo, FACT, "Task") == []
+    assert [e.startswith(MISSING) for e in g3(repo, FACT)] == [True], "a Bug is asked"
+    got = g3(repo, FACT + "revert: yes\n", "Docs")
+    assert len(got) == 1 and got[0].startswith(INCOMPLETE), "what is written is checked either way"
+
+
+def test_c7_an_assumption_alone_is_still_no_fact(repo):
+    guess = "- ASSUME-01 unverified supports: C1\n  text: `the limit is a number`\n\n"
+    got = g3(repo, guess)
+    assert [e.split(": ")[2] for e in got] == ["E-SECTION", "revert-missing"], got
+    assert [e.split(": ")[2] for e in g3(repo, guess + NO)] == ["E-SECTION"]
+
+
+def test_c7_the_prompt_teaches_the_lines_as_they_are_read(repo):
+    form = ap.SPEC_FACTS_FORMAT
+    for line in ("\nrevert: yes\n", "\nstays: ", "\nput right: ", "`revert: no`"):
+        assert line in form, line
+    assert form in ap.prompt_spec("o/r", 7, PRD, issue_type="Bug")
+    assert [e for e in extra(repo, form) if e["code"] != "writer-missing"] == []
