@@ -208,7 +208,7 @@ def test_c1_the_command_sees_no_environment_and_a_lint_with_no_test_is_not_valid
     subprocess.run([sys.executable, str(WAYS), "way-lint", str(tmp_path / "src"), str(tmp_path / "out")], env=env, check=False, capture_output=True)
     kept = tmp_path / "out" / "output-tail.txt"
     assert kept.exists(), "the lint said nothing"
-    names = {line.partition("=")[0] for line in kept.read_text().splitlines()}
+    names = set(outputs(kept.read_text()))
     # What bash sets on its own is no environment of ours.
     assert names - {"PWD", "SHLVL", "_", "OLDPWD"} == {"PATH", "CI", "HOME"}
     for i, wrong in enumerate(("bash tools/lint.sh", ["x {test}"], "")):
@@ -216,3 +216,17 @@ def test_c1_the_command_sees_no_environment_and_a_lint_with_no_test_is_not_valid
         repository(work, wrong)
         got = resolve(work)
         assert got["ready"] == "no" and "repro.ways.check.lint: a command with {test}" in got["why"], (wrong, got)
+
+
+def test_c2_a_second_test_the_lint_accepts_is_run_and_sealed_as_ever(tmp_path):
+    first = Attempt(tmp_path / "first", REFUSED)
+    assert first.outcome == "refused" and not first.pushed and first.labelled("repro:retry"), first.log
+    got = Attempt(tmp_path / "second", FAILING, event=RETRY)
+    assert got.ran and got.outcome == "reproduced", got.log
+    # The very test, on its branch, and handed to the lane that seals it.
+    assert [c[1:3] for c in got.pushed] == [["push", "test/repro-issue-7"]]
+    assert (tmp_path / "second" / "report" / "work" / TEST).read_text() == FAILING
+    assert got.handoff == "true" and got.labelled("bug:confirmed"), got.calls
+    assert got.states[-1]["step"] == "confirmed" and "stop-commands" not in got.log
+    # What the lane seals says nothing of the lint: a sealed test never meets it.
+    assert "lint" not in json.loads(got.way["spec"])
