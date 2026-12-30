@@ -167,10 +167,10 @@ def extra_errors(spec_text, checkout, commit):
     checked against COMMIT, the HEAD of CHECKOUT: [{code, id, why}], with
     `writer-missing` for a file that writes what a `writes:` line names and is
     not in its fact's list, and `revert-missing` or `revert-incomplete` for
-    what it does not say of a revert, with no ID. The section and its facts are read with the pinned
-    checker's own functions, and a problem of theirs is the checker's to
-    refuse. OSError, ValueError or SubprocessError when the commit's files
-    cannot be read: the caller refuses, never passes."""
+    what it does not say of a revert, with no ID. The section and its facts
+    are read with the pinned checker's own functions, and a problem of theirs
+    is the checker's to refuse. OSError, ValueError or SubprocessError when
+    the commit's files cannot be read: the caller refuses, never passes."""
     checker = _load("dx_check_facts", CHECKER)
     # The line ends as the checker's own reading of the file takes them.
     body, _ = checker.find_section(re.sub(r"\r\n?", "\n", spec_text or "").split("\n"), SECTION)
