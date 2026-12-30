@@ -140,8 +140,10 @@ name: Claude review
 # those keys. GitHub's 5xx, given up after its tries, ends the same way
 # (DX_SERVER_NOTE=1), and only a review that failed sets the output. So does
 # a review whose model's action the limit itself cut before its verdict
-# (#1981: its log says so, gh-wait.sh `--note-limited`): the verdict step
-# notes the reset and fails, with no label and no comment.
+# (#1981: its log says so, gh-wait.sh `--note-limited`; #1980: the action
+# failed before its model ran, so there is no log, and the step `cut` found
+# the App's limit spent, `--spent-reset`): the verdict step notes the reset
+# and fails, with no label and no comment.
 #
 # The job's own token (#1631): `head`, `review` and `second-review` pass
 # github.token to the waiting gh's `--install` step (DX_JOB_TOKEN), so their
@@ -1474,6 +1476,34 @@ jobs:
             --permission-mode dontAsk
             --json-schema '{"type":"object","additionalProperties":false,"required":["risk","complexity","blocking","type","description_matches","summary","findings","lessons","resolved_threads","examined","reasons"],"properties":{"risk":{"type":"string","enum":["low","medium","high"]},"type":{"type":"string","enum":["breaking","feat","fix","perf","refactor","style","docs","test","ci","build","chore","revert"]},"description_matches":{"type":"boolean"},"complexity":{"type":"string","enum":["low","medium","high"]},"blocking":{"type":"boolean"},"summary":{"type":"string","maxLength":1500},"findings":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["severity","file","title"],"properties":{"severity":{"type":"string","enum":["blocker","major","minor"]},"file":{"type":"string"},"line":{"type":"integer"},"title":{"type":"string","maxLength":200},"pre_existing":{"type":"boolean"},"earlier":{"type":"boolean"},"detail":{"type":"string","maxLength":1500}}}},"lessons":{"type":"array","items":{"type":"string","maxLength":300}},"resolved_threads":{"type":"array","items":{"type":"string"}},"examined":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["file","checked"],"properties":{"file":{"type":"string"},"checked":{"type":"string","maxLength":300}}}},"criteria":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["id","met","evidence"],"properties":{"id":{"type":"string","pattern":"^C[0-9]+$"},"met":{"type":"boolean"},"evidence":{"type":"string","maxLength":300}}}},"reasons":{"type":"object","additionalProperties":false,"required":["security","access","rules","no-way-back"],"properties":{"security":{"type":"object","additionalProperties":false,"required":["answer","file","line","why"],"properties":{"answer":{"type":"string","enum":["yes","no","unsure"]},"file":{"type":"string"},"line":{"type":"integer"},"why":{"type":"string","maxLength":300}}},"access":{"type":"object","additionalProperties":false,"required":["answer","file","line","why"],"properties":{"answer":{"type":"string","enum":["yes","no","unsure"]},"file":{"type":"string"},"line":{"type":"integer"},"why":{"type":"string","maxLength":300}}},"rules":{"type":"object","additionalProperties":false,"required":["answer","file","line","why"],"properties":{"answer":{"type":"string","enum":["yes","no","unsure"]},"file":{"type":"string"},"line":{"type":"integer"},"why":{"type":"string","maxLength":300}}},"no-way-back":{"type":"object","additionalProperties":false,"required":["answer","file","line","why"],"properties":{"answer":{"type":"string","enum":["yes","no","unsure"]},"file":{"type":"string"},"line":{"type":"integer"},"why":{"type":"string","maxLength":300}}}}}}}'
 
+      # #1980: the action calls GitHub's API before it starts its model, and
+      # a refusal there fails it with no execution file that says so. Such a
+      # failure (no conclusion, and no file of the review's own) reads here
+      # whether the limit of the action's token is spent, before a later
+      # step's gh waits the reset out. Only GitHub's answer and the steps'
+      # outcomes are read, never a text of the model's or the pull request's.
+      # It notes nothing: the verdict does, when the review gave none.
+      - name: Whether GitHub's API rate limit cut the action (#1980)
+        id: cut
+        if: >-
+          (steps.claude.outcome == 'failure' && steps.claude.outputs.conclusion == '' && steps.claude.outputs.execution_file == '') ||
+          (steps.more1.outcome == 'failure' && steps.more1.outputs.conclusion == '') ||
+          (steps.more2.outcome == 'failure' && steps.more2.outputs.conclusion == '') ||
+          (steps.more3.outcome == 'failure' && steps.more3.outputs.conclusion == '')
+        continue-on-error: true # not read: the review did not finish, as before
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          set -uo pipefail
+          # A `central-ref` older than the option: as before.
+          grep -qs -e '--spent-reset)' .dx-central/scripts/gh-wait.sh || exit 0
+          reset=$(bash .dx-central/scripts/gh-wait.sh --spent-reset 2>/dev/null) || reset=""
+          case $reset in
+            ''|*[!0-9]*|?????????????*) echo "The review's action failed, and GitHub's API rate limit is not spent, or could not be read." ;;
+            *) echo "The review's action failed with GitHub's API rate limit spent, until $(date -u -d "@$reset" '+%Y-%m-%d %H:%M UTC')."
+               echo "reset=$reset" >> "$GITHUB_OUTPUT" ;;
+          esac
+
       # #986: the answers of the review and its continuations, folded into
       # one verdict (scripts/review-examined.py merge), with the total of
       # their cost and turns. The steps after it read this one first.
@@ -1518,10 +1548,11 @@ jobs:
       # One it rejects stays in the summary as a minor marked not confirmed,
       # and in the record; one it confirms is posted inline by the verdict.
       # No answer rejects nothing (scripts/review-verify.py).
-      # Kept for an automatic re-run of this run (#694).
+      # Kept for an automatic re-run of this run (#694), but not the partial
+      # one of a continuation the limit cut (#1980): that re-run reviews it whole.
       - name: Keep the review's answer for an automatic re-run
         id: keep
-        if: steps.cached.outputs.key != '' && (steps.whole.outputs.answer != '' || (steps.claude-next.outputs.structured_output || steps.claude.outputs.structured_output) != '')
+        if: steps.cached.outputs.key != '' && (steps.whole.outputs.answer != '' || (steps.claude-next.outputs.structured_output || steps.claude.outputs.structured_output) != '') && steps.cut.outputs.reset == ''
         continue-on-error: true
         env:
           ANSWER: ${{ steps.whole.outputs.answer || (steps.claude-next.outputs.structured_output || steps.claude.outputs.structured_output) }}
@@ -1732,6 +1763,8 @@ jobs:
           MORE2_EXECUTION_FILE: ${{ steps.more2-next.outputs.execution_file || steps.more2.outputs.execution_file }}
           MORE3_EXECUTION_FILE: ${{ steps.more3-next.outputs.execution_file || steps.more3.outputs.execution_file }}
           CONTINUATIONS: ${{ steps.whole.outputs.continuations }}
+          # #1980: the reset of the limit that cut the action itself.
+          LIMIT_CUT: ${{ steps.cut.outputs.reset }}
           VERIFY_EXECUTION_FILE: ${{ steps.verify-next.outputs.execution_file || steps.verify.outputs.execution_file }}
           FLOOR: ${{ steps.policy.outputs.floor }}
           REASONS: ${{ steps.policy.outputs.reasons }}
@@ -1922,25 +1955,39 @@ jobs:
             exit 1
           fi
 
+          # #1980: the reset the `cut` step read, noted (DX_RATE_NOTE) and
+          # printed; nothing when the limit did not cut the action, or with
+          # scripts older than the option. Only a review with no verdict asks.
+          note_cut() {
+            if [ -n "${LIMIT_CUT:-}" ] && grep -qs -e '--note)' .dx-central/scripts/gh-wait.sh; then
+              bash .dx-central/scripts/gh-wait.sh --note "$LIMIT_CUT" 2>/dev/null || true
+            fi
+          }
+          # The end of a review GitHub's API rate limit cut, whose reset ($1)
+          # is noted: the `rate` step gives it to the callers, which start no
+          # fix round, and the sweep runs the review again after it. No label
+          # and no comment: the limit is spent. The step still fails, so
+          # nothing merges on it.
+          left_to_the_limit() {
+            { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
+            echo "::error::GitHub's API rate limit cut the review before its verdict: it runs again after the reset, $(date -u -d "@$1" '+%Y-%m-%d %H:%M UTC')."
+            exit 1
+          }
+
           if ! printf '%s' "$OUT" | jq -e . >/dev/null 2>&1; then
             # #1981: GitHub's API rate limit cut the model's action (L0, a
-            # continuation or the verifier), which its log says: no review
-            # that did not finish. The reset is noted (DX_RATE_NOTE) for the
-            # `rate` step, so the callers start no fix round and the sweep
-            # runs the review again after it. No label and no comment: the
-            # limit is spent. The step still fails, so nothing merges on it.
-            # Scripts older than the option go on as before.
+            # continuation or the verifier), which its log says, or before
+            # its model ran, which the `cut` step read (#1980): no review
+            # that did not finish. Scripts older than the option go on as
+            # before.
             limited=""
             if grep -qs -e '--note-limited)' .dx-central/scripts/gh-wait.sh; then
               limited=$(bash .dx-central/scripts/gh-wait.sh --note-limited "${EXECUTION_FILE:-}" "${MORE1_EXECUTION_FILE:-}" "${MORE2_EXECUTION_FILE:-}" \
                 "${MORE3_EXECUTION_FILE:-}" "${VERIFY_EXECUTION_FILE:-}" 2>/dev/null) || limited=""
             fi
+            [ -n "$limited" ] || limited=$(note_cut)
             case $limited in ''|*[!0-9]*) limited="" ;; esac
-            if [ -n "$limited" ]; then
-              { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
-              echo "::error::GitHub's API rate limit cut the review before its verdict: it runs again after the reset, $(date -u -d "@$limited" '+%Y-%m-%d %H:%M UTC')."
-              exit 1
-            fi
+            if [ -n "$limited" ]; then left_to_the_limit "$limited"; fi
             echo "::error::The reviewer returned no structured verdict."
             { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
             labels high high || echo "::warning::The risk:high and complexity:high labels could not be set."
@@ -1962,6 +2009,9 @@ jobs:
             printf '%s' "$OUT" > "$RUNNER_TEMP/review-examined.json"
             left=$(python3 .dx-central/scripts/review-examined.py missing "$RUNNER_TEMP/review-examined.json" "$shown") && got=0 || got=$?
             if [ "$got" -eq 1 ]; then
+              # #1980: a continuation the limit cut left them out.
+              limited=$(note_cut)
+              if [ -n "$limited" ]; then left_to_the_limit "$limited"; fi
               n=$(grep -c . <<<"$left" || true)
               echo "::error::The reviewer did not examine $n of the changed files: the review did not finish."
               { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"

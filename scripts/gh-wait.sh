@@ -78,6 +78,17 @@
 #       the reset noted and exits 0. Anything else (a tool's output, a text
 #       that only mentions the limit, the model's own limit, no file it can
 #       read, no note it can write) notes nothing and exits 1.
+#   gh-wait.sh --spent-reset      for a job whose model's action failed before
+#       its model ran, so it left no execution file (#1980): reads
+#       `gh api rate_limit` (free) with the step's token and, when `core` or
+#       `graphql` has nothing remaining, prints the latest reset of those and
+#       exits 0. Otherwise (`search` alone spent, a limit it cannot read) it
+#       prints nothing and exits 1. It never waits, and notes nothing.
+#   gh-wait.sh --note RESET       notes RESET (epoch seconds, 12 digits at
+#       most), such a reset read earlier in the job, in DX_RATE_NOTE, prints
+#       what the note holds (a later reset noted before stays) and exits 0;
+#       exits 1, with nothing noted, on anything else or with no note it can
+#       write.
 #   gh-wait.sh --spent            the job's last step (#1200, `if: always()`):
 #       reads `gh api rate_limit` again and writes to the job's summary the
 #       calls this job ran through gh, the App's budget left (core and
@@ -416,6 +427,40 @@ note_reset() {
   [ "$was" -ge "$at" ] || echo "$at" > "$DX_RATE_NOTE" 2>/dev/null || true
 }
 
+# Notes AT, then prints what the note holds: a later reset noted before
+# stays. A note that could not be written is no limit noted: exit 1.
+noted_reset() {
+  local at=$1
+  [ -n "${DX_RATE_NOTE:-}" ] || return 1
+  note_reset "$at"
+  at=$(cat "$DX_RATE_NOTE" 2>/dev/null) || return 1
+  case $at in ''|*[!0-9]*) return 1 ;; esac
+  echo "$at"
+}
+
+# A reset the job read before (#1980): a number of 12 digits at most.
+note_given() {
+  case ${1:-} in ''|*[!0-9]*|?????????????*) return 1 ;; esac
+  noted_reset "$1"
+}
+
+# The latest reset of the App's spent limits, core and GraphQL's alone
+# (#1980: `search` and the others are no limit of the App's budget).
+spent_reset() {
+  local gh
+  gh=$(real_gh) || return 1
+  "$gh" api rate_limit 2>/dev/null | python3 -c '
+import json, sys
+try:
+    res = json.load(sys.stdin)["resources"]
+    out = [int(res[k]["reset"]) for k in ("core", "graphql") if k in res and res[k]["remaining"] == 0]
+except (ValueError, TypeError, KeyError):
+    sys.exit(1)
+if not out or max(out) <= 0:
+    sys.exit(1)
+print(max(out))'
+}
+
 # "primary" or "secondary" when one of the execution files shows that
 # GitHub's API rate limit cut the model's action (#1981), or nothing: only a
 # `result` event marked `is_error` whose whole text is GitHub's refusal, one
@@ -465,12 +510,7 @@ note_limited() {
   case $back in ''|*[!0-9]*) back=60 ;; esac
   now=$(date +%s)
   [ -n "$reset" ] && [ "$reset" -gt "$now" ] || reset=$((now + back))
-  note_reset "$reset"
-  # What the note holds: a later reset noted before stays. A note that could
-  # not be written is no limit noted.
-  reset=$(cat "$DX_RATE_NOTE" 2>/dev/null) || return 1
-  case $reset in ''|*[!0-9]*) return 1 ;; esac
-  echo "$reset"
+  noted_reset "$reset"
 }
 
 give_up() {
@@ -908,6 +948,32 @@ FAKE
   rc=0; out=$("${base[@]}" RESET="$ahead" DX_RATE_NOTE="$t/no/dir/note" bash "$SELF" --note-limited "$t/log" 2>/dev/null) || rc=$?
   check "$rc $out" "1 " "--note-limited: a note it cannot write is no limit noted"
   rm -f "$t/note"
+  # #1980: the App's limit spent, read when the action left no log, and the
+  # reset it gave noted later in the job.
+  mkdir -p "$t/rl"
+  # shellcheck disable=SC2016 # the fake's own variable.
+  printf '#!/usr/bin/env bash\n[ -n "$ANSWER" ] || exit 1\necho "$ANSWER"\n' > "$t/rl/gh"; chmod 755 "$t/rl/gh"
+  for said in "0 900|{\"resources\": {\"core\": {\"remaining\": 0, \"reset\": 900}, \"graphql\": {\"remaining\": 7, \"reset\": 950}}}|core spent" \
+              "0 950|{\"resources\": {\"core\": {\"remaining\": 0, \"reset\": 900}, \"graphql\": {\"remaining\": 0, \"reset\": 950}, \"search\": {\"remaining\": 0, \"reset\": 999}}}|both spent, the later reset" \
+              "1 |{\"resources\": {\"core\": {\"remaining\": 7, \"reset\": 900}, \"search\": {\"remaining\": 0, \"reset\": 999}}}|only search spent" \
+              "1 |{\"resources\": {\"core\": {\"remaining\": 0, \"reset\": null}}}|no reset given" "1 |{\"message\": \"Bad credentials\"}|no limits in the answer" \
+              "1 |[]|not an object" "1 |not json|no JSON" "1 ||gh failed"; do
+    IFS='|' read -r want c said <<<"$said"
+    rm -f "$t/note"
+    rc=0; out=$(env PATH="$t/rl:$PATH" ANSWER="$c" DX_RATE_NOTE="$t/note" bash "$SELF" --spent-reset 2>/dev/null) || rc=$?
+    check "$rc $out$(cat "$t/note" 2>/dev/null)" "$want" "--spent-reset: $said"
+  done
+  for said in "0 900 900||900" "0 950 950|950|900" "0 900 900|800|900" "1  |||" "1  ||soon" "1  ||9 9" "1  ||1234567890123" "1  ||-5"; do
+    IFS='|' read -r want c out <<<"$said"
+    rm -f "$t/note"; [ -z "$c" ] || echo "$c" > "$t/note"
+    rc=0; said=$(DX_RATE_NOTE="$t/note" bash "$SELF" --note "$out" 2>/dev/null) || rc=$?
+    check "$rc $said $(cat "$t/note" 2>/dev/null)" "$want" "--note: [$out], with [$c] noted before"
+  done
+  rc=0; out=$(DX_RATE_NOTE="$t/no/dir/note" bash "$SELF" --note 900 2>/dev/null) || rc=$?
+  check "$rc $out" "1 " "--note: a note it cannot write is no limit noted"
+  rc=0; out=$(bash "$SELF" --note 900 2>/dev/null) || rc=$?
+  check "$rc $out" "1 " "--note: no DX_RATE_NOTE"
+  rm -f "$t/note"
   # #1631: what a call targets, and which reads the job's token makes.
   for c in "o/r|issues|5|issue view 5 --repo o/r" "o/r|pulls|5|pr diff https://github.com/o/r/pull/5" \
            "o/r|pulls|5|api /repos/o/r/pulls/5/files?per_page=9" "o/r|issues||api repos/o/r/issues/comments/7" \
@@ -971,6 +1037,8 @@ case "${1:-}" in
   --install) shift; install "$@" ;;
   --until) shift; until_reset "$@" ;;
   --note-limited) shift; note_limited "$@"; exit $? ;;
+  --spent-reset) spent_reset; exit $? ;;
+  --note) shift; note_given "$@"; exit $? ;;
   --spent) spent ;;
   --test) self_test ;;
   *) run "$@"; exit $? ;;
