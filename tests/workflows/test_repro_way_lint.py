@@ -230,3 +230,20 @@ def test_c2_a_second_test_the_lint_accepts_is_run_and_sealed_as_ever(tmp_path):
     assert got.states[-1]["step"] == "confirmed" and "stop-commands" not in got.log
     # What the lane seals says nothing of the lint: a sealed test never meets it.
     assert "lint" not in json.loads(got.way["spec"])
+
+
+def test_c3_a_second_refusal_ends_it_naming_the_command_and_its_output(tmp_path):
+    got = Attempt(tmp_path, REFUSED, event=RETRY)
+    assert got.outcome == "refused" and not got.ran, got.log
+    assert not got.pushed and not got.opened and not got.handoff, got.calls
+    assert not got.labelled("repro:retry") and not got.labelled("bug:confirmed"), got.calls
+    # It stops as a second broken test does: its label, and the board's step.
+    assert f"bash tools/lint.sh {TEST}" in got.comment and "2:# CUTS" in got.comment and "never cut text" in got.comment
+    assert "@someone" not in got.comment and "dx-repro-retry" not in got.comment
+    assert got.labelled("repro:broken"), got.calls
+    assert got.states[-1]["step"] == "broken" and "tools/lint.sh" in got.states[-1]["reason"], got.states
+
+
+def test_c3_a_label_someone_else_added_is_no_second_try(tmp_path):
+    got = Attempt(tmp_path, REFUSED, event={**RETRY, "github.event.sender.login": "a-person"})
+    assert got.labelled("repro:retry") and not got.labelled("repro:broken"), got.calls

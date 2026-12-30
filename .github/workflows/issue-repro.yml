@@ -77,7 +77,9 @@ name: Issue reproduction
 #                      rule of the repository's own: it is not run, not
 #                      pushed and not sealed. The same one more attempt as a
 #                      test written wrong (one for both), with the command's
-#                      output. A lint that could not run changes nothing.
+#                      output; then `repro:broken`, the comment naming the
+#                      command and what it said. A lint that could not run
+#                      changes nothing.
 #   no verdict for the environment (`limit`, #352) -> a way's setup failed,
 #                      a way with `relay:` (browser, browser-network) wrote no report
 #                      (its run could not reach wp-env, #1047; any other
@@ -1219,7 +1221,13 @@ jobs:
               gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label repro:retry >/dev/null
               echo "The way's lint refused the test; retrying once."; exit 0
             fi
-            echo "The way's lint refused the test again; no further attempt."; exit 0
+            # The one retry is spent, on a test refused or broken before: it
+            # ends as a second broken test does, and repro:again tries again.
+            gh label create "repro:broken" --repo "$GITHUB_REPOSITORY" --color FBCA04 --force --description "The reproduction test did not run (not a verdict); repro:again tries once more" >/dev/null 2>&1 || true
+            gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --add-label repro:broken >/dev/null
+            repro_state broken "the second attempt's test breaks a rule of this repository, so it was not run (not a verdict): $cmd refuses it"
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf 'The %s of my second attempt breaks a rule of this repository, so it was not run and nothing of it is kept: %s refuses it. There is no verdict, and the report stays unconfirmed; %s tries once more.\n\n%s\n%s\n%s\n\n%s' "$noun" "$cmd" "$code_again" "$fence" "${err:-no output}" "$fence" "$sign")" >/dev/null
+            echo "The way's lint refused the second attempt's test; no further attempt."; exit 0
           fi
           if [ "$OUTCOME" = limit ]; then
             reason=$(head -c 600 "$RUNNER_TEMP/output/reason.txt" 2>/dev/null | tr -d '`' || true)
