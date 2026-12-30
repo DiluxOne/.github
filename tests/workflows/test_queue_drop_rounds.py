@@ -42,11 +42,12 @@ def ran_of(n):
     return [{"n": i, "free": False} for i in range(1, n + 1)]
 
 
-def gate(tmp_path, queue=True, mode="fix", swept=False, **keys):
+def gate(tmp_path, queue=True, mode="fix", swept=False, checks=False, **keys):
     """The step `may` for the next round of #9, KEYS on its board: a drop of
-    the merge queue on a failed check, or (QUEUE false) a blocking review."""
+    the merge queue on a failed check, or (QUEUE false) a blocking review or,
+    with CHECKS, a check that failed at its head."""
     write(tmp_path, **keys)
-    engine = helper("autopilot.py", {"lane": ("human-issue", 0), "checks-failed": ("", 1), "superseded": ("no newer run", 1),
+    engine = helper("autopilot.py", {"lane": ("human-issue", 0), "checks-failed": ("", 0 if checks else 1), "superseded": ("no newer run", 1),
                                      "main-red": ("not on main", 1), "queue-step": ('{"action": "queue", "as": "fix"}', 0),
                                      "queue-failed": ("Plugin tests (u)", 0)}, real=("queue-round", "rounds-spent"))
     files = {
@@ -179,3 +180,14 @@ def test_c3_the_board_says_the_rounds_for_the_drops_are_spent_too():
     assert "merge queue" not in waits({**spent, "queue_rounds": 1}, "needs-human")
     # A stop for something else, whatever its rounds.
     assert "merge queue" not in waits({**spent, "stop_kind": "agent", "queue_rounds": 2}, "needs-human")
+
+
+@pytest.mark.parametrize("failed", ["its review", "a check at its head"])
+def test_c4_a_round_left_for_the_drops_is_none_for_anything_else(tmp_path, failed):
+    """Beside test_autopilot_rounds.py's test_no_sixth_round, kept as it was:
+    the same stop, with the board's two rounds for the drops not used."""
+    ran = gate(tmp_path, queue=False, checks=failed != "its review", rounds=rounds(), queue_rounds=0, runs=ran_of(1))
+    assert ran.output["go"] == "false" and needs_human(ran)
+    [said] = comments(ran)
+    assert ("its checks still fail" if failed != "its review" else "the review still blocks") in said, said
+    assert ["queue-round"] not in ran.of("autopilot.py")
