@@ -467,10 +467,10 @@ def fix_check(name, repo=None):
     return any(name.startswith(p) if p.endswith(" /") else name == p for p in gates)
 
 
-def rounds_cap():
-    """policy/autonomy.yml's autopilot-rounds."""
+def rounds_cap(key="autopilot-rounds", default=3):
+    """policy/autonomy.yml's autopilot-rounds, or its KEY."""
     import autonomy  # noqa: E402  only for a pull request of the autopilot's
-    return int(autonomy.load(os.path.join(HERE, "..", "policy", "autonomy.yml")).get("autopilot-rounds", 3))
+    return int(autonomy.load(os.path.join(HERE, "..", "policy", "autonomy.yml")).get(key, default))
 
 
 _RECEIPTS = []
@@ -1088,13 +1088,25 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        for note in (verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item),
+        for note in (queue_rounds_note(item, what), verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item),
                      optional_red_note(item)):
             if note:
                 out["what"] += f"; {note}"
     if logins:
         out["who"] = logins
     return out
+
+
+def queue_rounds_note(item, what):
+    """#1736: on a pull request the rounds cap stopped (WHAT: its rounds are
+    spent, or `needs-human` for a stop of that kind), that its rounds for the
+    merge queue's drops (`queue_rounds` on its board, autopilot-queue-rounds)
+    are spent as well; "" when they are not. Pure but for the policy."""
+    board = board_of(item)[0]
+    done = board.get("queue_rounds")
+    if not isinstance(done, int) or done < 1 or not (what == ROUNDS_SPENT or (what == "needs-human" and board.get("stop_kind") == "rounds")):
+        return ""
+    return f"its {done} rounds for the merge queue's drops are spent as well" if done >= rounds_cap("autopilot-queue-rounds", 2) else ""
 
 
 def verdict_refused_note(item):

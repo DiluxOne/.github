@@ -142,3 +142,40 @@ def test_c2_the_third_drop_takes_a_fix_round_while_one_is_left(tmp_path):
 def test_c2_a_round_for_a_review_counts_as_a_fix_round(tmp_path):
     after = count(tmp_path, queue=False, rounds=3, runs=ran_of(1))
     assert after["rounds"] == 4 and "queue_rounds" not in after, after
+
+
+def test_c3_with_both_spent_no_round_starts_and_the_stop_says_so(tmp_path):
+    ran = gate(tmp_path, rounds=rounds(), queue_rounds=2, runs=ran_of(1))
+    assert ran.output["go"] == "false" and needs_human(ran)
+    [said] = comments(ran)
+    assert said.startswith("<!-- dx-autopilot-cap -->\nThe autopilot spent its 5 rounds"), said
+    assert "its 2 rounds for the merge queue's drops" in said and "its checks still fail" in said, said
+    assert "/autopilot more" in said
+    assert ["stop-record", "rounds"] in ran.of("autopilot.py")
+
+
+def test_c3_a_stop_for_a_review_or_with_one_left_says_nothing_of_the_drops(tmp_path):
+    [said] = comments(gate(tmp_path / "review", queue=False, rounds=rounds(), queue_rounds=2, runs=ran_of(1)))
+    assert "merge queue" not in said and "the review still blocks" in said, said
+    # Its runs are what is spent: a round for a drop was left.
+    [said] = comments(gate(tmp_path / "runs", rounds=rounds(), queue_rounds=1, runs=ran_of(5)))
+    assert "merge queue" not in said, said
+
+
+def waits(state, *labels):
+    receipts = autopilot._receipts()
+    text = receipts.BOARD + receipts.state_block(state)
+    pr = {"__typename": "PullRequest", "number": 9, "url": "https://github.com/o/r/pull/9", "author": {"login": "dilux-bot"},
+          "labels": {"nodes": [{"name": n} for n in ("autopilot", *labels)]}, "repository": {"nameWithOwner": "o/r"},
+          "comments": {"totalCount": 1, "nodes": [{"author": {"login": "dilux-bot"}, "body": text}]},
+          "commits": {"nodes": [{"commit": {"oid": "a" * 40, "statusCheckRollup": {"state": "SUCCESS", "contexts": {"nodes": []}}}}]}}
+    return waiting.waits_of(pr, ["boss"])["what"]
+
+
+def test_c3_the_board_says_the_rounds_for_the_drops_are_spent_too():
+    said = "its 2 rounds for the merge queue's drops are spent as well"
+    spent = {"rounds": rounds(), "stop_kind": "rounds"}
+    assert said in waits({**spent, "queue_rounds": 2}, "needs-human")
+    assert "merge queue" not in waits({**spent, "queue_rounds": 1}, "needs-human")
+    # A stop for something else, whatever its rounds.
+    assert "merge queue" not in waits({**spent, "stop_kind": "agent", "queue_rounds": 2}, "needs-human")

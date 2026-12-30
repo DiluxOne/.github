@@ -282,7 +282,8 @@
                              waits for the newer run's review), 1 (not
                              superseded), 2 when unread
   autopilot.py rounds-spent  the comment at the rounds cap (MAX; CHECKS
-                             `true` on a check round, #741)
+                             `true` on a check round, #741; QUEUE `true` on
+                             a drop of the merge queue, #1736)
   autopilot.py reply ID TEXT reply in a review thread of the pull request (the
                              agent runs it; only to one of the review's own)
   autopilot.py spec FILE     the Spec the agent wrote (the agent runs it):
@@ -6846,7 +6847,9 @@ def next_step(state):
                     "why": f"the merge queue dropped it on {bug[0]} more than {QUEUE_REQUEUE_CAP} times: no fix round; a bug for the check, which it waits on"}
         # #1736: a round that answers a drop counts apart while one is left.
         if not queue_round({"rounds": rnd - 1, "queue_rounds": pr.get("queue_rounds")}, rounds, state.get("queue_cap") or 0, runs, cap):
-            return wait("claim", "anyone", f"the merge queue dropped it and the autopilot spent its {rounds} rounds")
+            drops = queue_rounds_spent(pr, state.get("queue_cap") or 0)
+            return wait("claim", "anyone", f"the merge queue dropped it and the autopilot spent its {rounds} rounds"
+                        + (f" and its {drops} for the queue's drops" if drops else ""))
         return {"action": "queue", "as": "fix", "why": "the merge queue dropped it on a failed check: one round from the failed jobs' log"}
     if pr.get("checks_failed"):
         # #741: a gate of the pipeline failed at its head, or the review
@@ -11570,6 +11573,13 @@ def queue_round(board, rounds_cap, queue_cap, runs, runs_cap):
     return "fix" if rounds_left(board, rounds_cap) else None
 
 
+def queue_rounds_spent(board, queue_cap):
+    """The rounds a pull request had for drops of the merge queue (#1736)
+    once its board's `queue_rounds` reached QUEUE_CAP, 0 before that. Pure."""
+    done = (board or {}).get("queue_rounds")
+    return done if isinstance(done, int) and done >= int(queue_cap) else 0
+
+
 def queue_round_now(repo, pr):
     """(queue_round's answer, the board's state) for pull request PR, from
     its board and the policy in force. Raises RuntimeError when the board
@@ -12242,16 +12252,18 @@ def checks_log_text(pr, logs):
                            "the change made it fail: fix it in the change (its code or its tests), never by weakening or skipping the check.", logs)
 
 
-def rounds_spent(max_rounds, checks=False, more=True):
+def rounds_spent(max_rounds, checks=False, more=True, drops=0):
     """The comment of a fix round past `autopilot-rounds` (#741), which hands
     the pull request to a person: its checks still fail, or its review still
     blocks. While it has extensions left (`more`, #1642), the way past it
-    names `/autopilot more` too; past the last, only taking it over. A cap
-    end (#696: CAP, first). Pure."""
+    names `/autopilot more` too; past the last, only taking it over. DROPS,
+    how many rounds it also spent on drops of the merge queue (#1736), 0
+    when that is not what stopped it. A cap end (#696: CAP, first). Pure."""
     way = (f" Or a maintainer who decides comments `{MORE} <hint>` on the issue: one more round, which reads the hint "
            f"(at most {MAX_EXTENSIONS} extensions).") if more else ""
     if checks:
-        return stop_body(f"The autopilot spent its {max_rounds} rounds and its checks still fail: a person takes it from here.", "",
+        spent = f", and its {drops} rounds for the merge queue's drops," if drops else ""
+        return stop_body(f"The autopilot spent its {max_rounds} rounds{spent} and its checks still fail: a person takes it from here.", "",
                          f"Fix what the failed checks at its head say and push, or take the pull request over.{way}", mark=CAP, lead="")
     return stop_body(f"The autopilot spent its {max_rounds} rounds and the review still blocks: a person takes it from here.", "",
                      f"Settle the review's open threads (a fix pushed, or an answer on each), or take the pull request over.{way}", mark=CAP, lead="")
@@ -13876,6 +13888,10 @@ A class on html.
           [queue_round(b, 5, q, r, 5) for b, q, r in (({}, 2, 0), ({"rounds": 5, "queue_rounds": 1}, 2, 4), ({"rounds": 4, "queue_rounds": 2}, 2, 1),
                                                       ({"rounds": 5, "queue_rounds": 2}, 2, 1), ({"rounds": 5}, 2, 5), ({"rounds": 4}, 2, 5), ({}, 0, 0), ({}, 2, None))],
           ["queue", "queue", "fix", None, None, "fix", "fix", None])
+    check("#1736 the stop names the rounds for the merge queue's drops once they are spent, and only on a check round",
+          (queue_rounds_spent({"queue_rounds": 2}, 2), queue_rounds_spent({"queue_rounds": 1}, 2), queue_rounds_spent({}, 0),
+           "spent its 5 rounds, and its 2 rounds for the merge queue's drops, and its checks still fail" in rounds_spent(5, True, drops=2),
+           "merge queue" in rounds_spent(5, True), "merge queue" in rounds_spent(5)), (2, 0, 0, True, False, False))
     check("#741 C3: a check that fails again past `autopilot-rounds` waits on a person, and says its checks still fail; within the rounds, one round",
           (past["action"], past["for"], past["who"], "its checks still fail" in past["why"], "spent its 3 rounds" in past["why"],
            ns(pr={**rpr, "checks_failed": True}, round=3)["action"], ns(pr={**rpr, "checks_failed": True, "labels": ["autopilot", "needs-human"]})["for"]),
@@ -21359,14 +21375,18 @@ def main(argv):
         # whose board says whether extensions are left (#1642): a board
         # edited by hand reads as none left, one that cannot be read leaves
         # the way in, as cap-comment does.
-        more = True
+        # QUEUE, true on a round for a drop of the merge queue: its rounds
+        # for the drops, when the board says they are spent too (#1736).
+        more, drops = True, 0
         if pr:
             try:
                 st, intact = board_state(repo, pr, "pr")
                 more = intact and len(extensions(st)) < MAX_EXTENSIONS
+                if intact and os.environ.get("QUEUE") == "true":
+                    drops = queue_rounds_spent(st, autonomy.policy_in_force().get("autopilot-queue-rounds", 2))
             except RuntimeError as err:
                 print(f"::warning::{err}", file=sys.stderr)
-        print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true", more))
+        print(rounds_spent(os.environ.get("MAX", "3"), os.environ.get("CHECKS") == "true", more, drops))
         return 0
     if argv[:1] == ["next-run"]:
         # PR (#479, #802): from its board, `runs=` the next run's number,
