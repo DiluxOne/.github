@@ -158,6 +158,14 @@ def test_c1_a_check_that_runs_out_of_time_is_never_a_pass(repo, monkeypatch):
     assert got["ok"] is False and facts.lines(got)[0].startswith("Spec: facts: E-PATH: ")
 
 
+def test_c1_a_check_that_breaks_is_never_a_pass(repo, tmp_path, monkeypatch):
+    schema = load("issue-schema")
+    assert hasattr(schema, "facts_errors"), "issue-schema.py checks the facts"
+    monkeypatch.setattr(schema, "HERE", str(tmp_path))
+    got = schema.facts_errors(spec_text(quote()), {"checkout": str(repo[0]), "commit": repo[1]}, "cause", True)
+    assert len(got) == 1 and got[0].startswith("Spec: facts: E-PATH: "), got
+
+
 def test_c1_without_a_checkout_g3_answers_as_it_did():
     ran = subprocess.run([sys.executable, str(SCHEMA), "check", "--stage", "spec", "--type", "Bug"],
                          input=PRD + "\n" + spec_text(quote(file="app/gone.py")), capture_output=True, text=True, timeout=120)

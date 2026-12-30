@@ -514,15 +514,19 @@ def facts_errors(body, facts, need, written):
     commit of FACTS ({"checkout", "commit"}) by scripts/spec-facts.py: its
     refusal lines, `<fact id>: <code>: <found>`. NEED is facts_required's
     answer: a section not WRITTEN, or with no fact, is refused only when
-    facts are asked for; one that is written is checked either way."""
+    facts are asked for; one that is written is checked either way, and a
+    check that breaks refuses it, never passes it."""
     if not written:
         return [] if need == "none" else [NO_FACT + "the Spec has no `### Spec: facts` section, or an empty one, and this issue needs it"]
     import importlib.util
-    spec = importlib.util.spec_from_file_location("spec_facts", os.path.join(HERE, "spec-facts.py"))
-    checker = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(checker)
-    report = checker.check(body, facts["checkout"], facts["commit"])
-    lines = checker.lines(report)
+    try:
+        spec = importlib.util.spec_from_file_location("spec_facts", os.path.join(HERE, "spec-facts.py"))
+        checker = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(checker)
+        report = checker.check(body, facts["checkout"], facts["commit"])
+        lines = checker.lines(report)
+    except Exception as err:  # noqa: BLE001  whatever broke, it was no pass
+        return [f"Spec: facts: E-PATH: the facts could not be checked ({type(err).__name__})"]
     if need == "none":
         return [l for l in lines if not l.startswith(NO_FACT)]
     if not lines and not report["facts"]:

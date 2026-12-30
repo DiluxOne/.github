@@ -177,3 +177,14 @@ def test_c6_the_threats_rule_still_asks_first_and_names_the_facts_too(repo, tmp_
     assert "Spec: facts: E-SECTION: " in said and ap.SPEC_FACTS_FORMAT in said
     code, said, queued = helper(tmp_path, "Docs", spec_text(FACT, "### Spec: threats\n\n- None.\n", touchy))
     assert (code, queued) == (0, ["spec"]), said
+
+
+def test_c6_a_run_that_ends_after_both_refusals_stops_for_the_later_one(repo, tmp_path):
+    assert hasattr(ap, "SPEC_FACTS_FORMAT"), "autopilot.SPEC_FACTS_FORMAT"
+    touchy = "Name the page that shows the password bubble."
+    helper(tmp_path, "Docs", spec_text(FACT, approach=touchy))
+    code, said, queued = helper(tmp_path, "Docs", spec_text(FACT.replace("old", "new"), "### Spec: threats\n\n- None.\n", touchy))
+    assert code == 1 and queued == [], said
+    assert ap.threats_left(str(tmp_path / "io")) is True
+    stop = ap.read_outbox(str(tmp_path / "io" / "outbox.jsonl"))[0][-1]
+    assert stop["kind"] == "stop" and "FACT-01: E-NO-TEXT: " in stop["text"]
