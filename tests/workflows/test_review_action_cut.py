@@ -162,3 +162,38 @@ def test_a_central_ref_without_the_options_does_as_before(tmp_path):
     old.write_text("#!/bin/sh\necho 1900000000\n")
     ran = run(cut_step(), tmp_path, stubs={"gh": GH}, env={"GH_TOKEN": "x", "LIMITS": limits(core=RESET)}, central=False)
     assert ran.code == 0 and ran.output == {} and ran.calls == []
+
+
+# --- C2 -------------------------------------------------------------------
+
+class Failed(dict):
+    """The context of a pipeline's guard after a review that failed on an
+    autopilot's pull request: a path not named is ''."""
+
+    def __init__(self, limited, repo):
+        super().__init__({
+            "github.event_name": "pull_request", "github.repository": repo, "github.event.pull_request.draft": False,
+            "github.event.pull_request.labels.*.name": ["autopilot"], "github.event.pull_request.user.login": "dilux-bot[bot]",
+            "vars.DX_BOT_LOGIN": "dilux-bot[bot]", "github.event.action": "synchronize", "needs.review.result": "failure",
+            "needs.review.outputs.blocking": "true", "needs.review.outputs.current": "true", "needs.read.outputs.go": "true",
+            "needs.read.outputs.kind": "push", "needs.read.outputs.autopilot": "true", "needs.read.outputs.draft": "false",
+            "needs.review.outputs.rate-limited": limited})
+
+    def __contains__(self, key):
+        return True
+
+    def __missing__(self, key):
+        return ""
+
+
+@pytest.mark.parametrize("caller, repo", [("org-pull-request.yml", "o/r"), ("pull-request-engine.yml", "DiluxOne/.github")])
+def test_no_fix_round_starts_and_nobody_is_asked(tmp_path, caller, repo):
+    review = Review(tmp_path, {"claude": REFUSED})
+    assert review.limited == str(RESET)
+    jobs = workflow(caller)["jobs"]
+    started = {limited: {name: bool(evaluate(jobs[name]["if"], Failed(limited, repo))) for name in ("autopilot-fix", "auto-merge")}
+               for limited in ("", review.limited)}
+    assert started[""] == {"autopilot-fix": True, "auto-merge": True}, "a review that failed for anything else, as before"
+    assert started[review.limited] == {"autopilot-fix": False, "auto-merge": False}
+    said = review.said()
+    assert "needs-human" not in said and "label" not in said and "comment" not in said, said
