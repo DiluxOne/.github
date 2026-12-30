@@ -275,7 +275,8 @@ name: Autopilot
 # decision, a ticked box, the credits, ready, a question, a stop, a reply to
 # a review thread, the Spec) as intents in its outbox, through the same helper
 # commands (scripts/autopilot.py). The jobs that hold dilux-bot's key
-# (`prep`, `draft`, `apply`, `workflows`) run no agent and none of the repository's code,
+# (`prep`, `draft`, `apply`, `workflows`) run no agent and none of the repository's code
+# (`workflows-review`, #1786, runs a model that only reads, below),
 # on GitHub's fresh runners: they decide whether it may run, write what the
 # agent reads (the Spec, the pull request's body, the review's own words,
 # never anyone else's; who opened the issue and who commented, as logins
@@ -285,10 +286,21 @@ name: Autopilot
 # repository, #498, where a person merges them; anywhere else a change to
 # one is kept as a patch on the pull request's board, #1045, which the
 # `workflows` job checks with `no-widening.py workflow-patch` and pushes
-# itself when it widens nothing, #1304, but a change to a caller the
+# itself when it widens nothing, #1304, or, in a product, only what the
+# accepted issue asks for by name, #1544, but a change to a caller the
 # organisation's sync writes, dropped and said, #1202), and apply each intent through the same
 # checks a person's run uses. What the helpers check in the agent's job is
 # only feedback to the agent.
+#
+# A workflow patch that changes what a job holding a secret or a write
+# permission runs (#1786) is pushed, in a product, only when the accepted
+# issue names the file (its Problem, Scope or Acceptance criteria) and the
+# second review's model approves the patch before the push: the
+# `workflows-review` job asks it, with the Claude keys and an App token that
+# only reads, on a model whose tools only read, and `workflows` pushes only
+# on that verdict, bound to the patch's SHA-256 and the head. A no goes back
+# to the next round with its reason; no answer is asked again with no round
+# (`prep`'s `review`), three tries in all.
 #
 # A person holds the issue (#488, scripts/autopilot.py holder): it is
 # `claimed`, kept as a `good first issue`, assigned to a person (not the one
@@ -4626,9 +4638,12 @@ jobs:
   # patch with git alone and runs the engine's own check, `no-widening.py
   # workflow-patch` (a permission raised, a new secret, a new trigger, an
   # unpinned action or one of an unknown owner, a change to what a job that
-  # holds a secret or a write permission runs). Only when it finds nothing does it mint the token that
+  # holds a secret or a write permission runs). Only when it finds nothing,
+  # or, in a product, only what the accepted issue asks for by name (#1544)
+  # and what the `workflows-review` job's verdict approves for this very
+  # patch and head (#1786), does it mint the token that
   # may write workflows, for this repository alone, push the patch and
-  # continue the autopilot. A widening is not pushed: it goes on the board,
+  # continue the autopilot. Any other widening is not pushed: it goes on the board,
   # and the next round's agent gets it to fix; never `needs-human`, and no
   # person is asked for it.
   workflows:
