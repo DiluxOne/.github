@@ -5,7 +5,8 @@ runs it concluded success at the head.
 Which check runs a test is the `test-first:` declaration's data: an entry
 of `tests` may name its `check:`; one that names none is run by "test-first
 / Test first", for a `fix` or `feat` pull request and (#1847) for the
-autopilot's of any other type."""
+autopilot's of any other type. For a `fix` or `feat` "Test first" is also
+the proof of a test whose own check is not required (#1899)."""
 import importlib.util
 import json
 import sys
@@ -136,9 +137,9 @@ def test_no_declaration_proves_nothing():
 POLICY = {"autopilot": True, "lanes": {ap.LANE: {"enabled": True, "merge": {"max-risk": "high", "max-complexity": "high"}}}}
 
 
-def decide(checks, required=REQUIRED):
+def decide(checks, required=REQUIRED, pr_type="fix"):
     return ap.decide(POLICY, SPEC, "low", "low", "false", "true", sorted(HEAD), sorted(HEAD), "",
-                     head_checks=checks, required_checks=required, decl=DECL, pr_type="fix", head_sha=SHA)
+                     head_checks=checks, required_checks=required, decl=DECL, pr_type=pr_type, head_sha=SHA)
 
 
 def test_g7_merges_only_on_the_check_that_passed_and_says_which_one_did_not():
@@ -147,7 +148,21 @@ def test_g7_merges_only_on_the_check_that_passed_and_says_which_one_did_not():
     assert ok is False and f"C1: `{SCRIPTS}` is pending at {SHA}" in why
     ok, why = decide({SCRIPTS: "failure"})
     assert ok is False and f"C1: `{SCRIPTS}` concluded failure at {SHA}" in why
-    ok, why = decide({SCRIPTS: "success"}, required=[TEST_FIRST])
+    ok, why = decide({SCRIPTS: "success"}, required=["lint"])
+    assert ok is False and f"C1: `{SCRIPTS}` is not a required check" in why
+
+
+@pytest.mark.parametrize("kind", ["fix", "feat"])
+def test_g7_takes_test_first_for_a_fix_or_a_feature_whose_tests_own_check_is_not_required(kind):
+    # #1899: there "Test first" runs every test the pull request changes.
+    assert decide({TEST_FIRST: "success"}, required=[TEST_FIRST], pr_type=kind)[0] is True
+    ok, why = decide({SCRIPTS: "success"}, required=[TEST_FIRST], pr_type=kind)
+    assert ok is False and f"C1: `{TEST}` did not pass in `{TEST_FIRST}` (did not run at {SHA})" in why
+
+
+def test_g7_never_takes_test_first_for_another_type_whose_tests_own_check_is_not_required():
+    # #1899: there "Test first" runs only the tests whose entry names no check.
+    ok, why = decide({SCRIPTS: "success", TEST_FIRST: "success"}, required=[TEST_FIRST], pr_type="chore")
     assert ok is False and f"C1: `{SCRIPTS}` is not a required check" in why
 
 

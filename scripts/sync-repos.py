@@ -3709,9 +3709,9 @@ def pack_checks_unrequired(decl, required):
     """The `check:` names of a `test-first:` declaration DECL (its pack's,
     repos.yml's and the repository's) that are not one of REQUIRED, the
     repository's required checks (#1391 C9): a test such a check runs
-    cannot meet G7. An entry whose `check:` lists alternatives (#1545) is
-    reported, by its first name, only when none of them is required, as
-    autopilot.py's check_names resolves it. Sorted, each once. Pure."""
+    meets G7 only by "Test first", in a `fix` or `feat` (#1899). An entry
+    whose `check:` lists alternatives (#1545) is reported, by its first
+    name, only when none of them is required. Sorted, each once. Pure."""
     ap = autopilot_mod()
     required = sorted(set(required or []))
     want = set()
@@ -3778,7 +3778,7 @@ def report_pack_checks(full, name, mine):
         return
     required = {c for r in mine if r.get("enforcement") == "active" for c in required_checks(r)}
     for check in pack_checks_unrequired(decl, required):
-        print(f"  the pack's test check \"{check}\" is not a required check of {name}: a test it runs cannot meet G7")
+        print(f"  the pack's test check \"{check}\" is not a required check of {name}: a test it runs meets G7 only by \"Test first\", in a `fix` or `feat`")
 
 
 def sync_own_checks(repo, dry):
@@ -4885,7 +4885,7 @@ def drift(repo, conf, labels, block, current=0):
             lacking = integration_checks_missing(mine, texts)
             if lacking:
                 found.append(f"its \"{OWN}\" ruleset does not require {', '.join(lacking)}: a criterion its integration tests prove "
-                             "cannot meet G7 (`sync-repos.py own-checks` adds them)")
+                             "meets G7 only by \"Test first\", in a `fix` or `feat` (`sync-repos.py own-checks` adds them)")
         for _, rname in superseded(repo["name"], mine or [], org, pipeline_jobs()):
             found.append(f"the ruleset \"{rname}\" is covered by the organisation's (`sync-repos.py own-checks` deletes it)")
         # #562 C3: a merge queue it is to have waits for every check its
