@@ -173,11 +173,12 @@ def overlay(engine_file, org_file, rel=None, conf=None):
 # Where the engine's code and data are (#568 C3): none of it may name the
 # organisation that runs it. The organisation's own files (org.yml,
 # repos.yml, labels.yml), the docs and the tests are not searched, nor
-# scripts/families/, an upstream's copy pinned file by file by its sha256
-# (#1367): never edited here, it names its upstream, and
-# `scripts/families.py verify` fails on any change to it.
+# scripts/families/ (#1367) and scripts/spec-facts/ (#1880), an upstream's
+# copies pinned file by file by their sha256: never edited here, they name
+# their upstream, and `scripts/families.py verify` and
+# `scripts/spec-facts.py verify` fail on any change to them.
 SEARCHED = ("kinds", ".github/workflows", "workflow-templates", "scripts", "review-profiles", "policy")
-NOT_SEARCHED = ("scripts/fixtures/", "scripts/families/")
+NOT_SEARCHED = ("scripts/fixtures/", "scripts/families/", "scripts/spec-facts/")
 
 
 def identity_values(root):
