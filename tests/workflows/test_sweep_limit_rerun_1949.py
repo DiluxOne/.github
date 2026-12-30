@@ -222,3 +222,134 @@ def test_a_log_that_cannot_be_read_waits_for_the_next_sweep(tmp_path, monkeypatc
     w.env("LATEST_REF", NEWER)
     w.log_error = "gh: Gone (HTTP 410)"
     assert w.sweep() == []
+
+
+# C4 -------------------------------------------------------------------------
+
+def runs_nothing(w, code=0):
+    """Nothing asked and nothing written, however many sweeps pass."""
+    return w.sweep(code) == [] and w.sweep(code) == [] and not w.board().get("limit_rerun_head")
+
+
+@pytest.mark.parametrize("more", [
+    ("review / Claude review", "FAILURE"), ("tests / E2E", "CANCELLED"), ("auto-merge / Auto-merge decision", "TIMED_OUT")])
+def test_any_other_failed_check_runs_nothing_again(tmp_path, monkeypatch, more):
+    w = World(tmp_path, monkeypatch, node=pr(checks(more=[more])))
+    assert runs_nothing(w)
+    # Not even its log is read.
+    assert w.read == []
+    w.node = pr()
+    assert w.sweep() == AGAIN_ONCE, "that check alone held it"
+
+
+def test_a_red_status_or_a_check_still_running_runs_nothing_again(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, node=pr([*checks(), {"__typename": "StatusContext", "context": "ci/y", "state": "FAILURE"}]))
+    assert runs_nothing(w)
+    w.node = pr([*checks(), {"__typename": "CheckRun", "name": "tests / E2E", "status": "IN_PROGRESS", "conclusion": None}])
+    assert runs_nothing(w)
+    w.node = pr()
+    assert w.sweep() == AGAIN_ONCE
+
+
+def test_another_failed_job_of_that_run_runs_nothing_again(tmp_path, monkeypatch):
+    # Red in the run though the head's checks do not list it: a re-run of
+    # the run's failed jobs would run it too.
+    w = World(tmp_path, monkeypatch)
+    w.jobs[PIPELINE].append({"id": 990, "name": "review / Claude review", "conclusion": "failure"})
+    assert runs_nothing(w)
+    w.jobs[PIPELINE].pop()
+    assert w.sweep() == AGAIN_ONCE
+
+
+@pytest.mark.parametrize("results, unreached", [
+    # Ran and failed at the head, beside the one that could not run.
+    ([LIMIT, (B, "reproduced", "reproduced")], ()),
+    # The same test: it could not run at the base, and failed at the head.
+    ([(A, "limit", "reproduced")], ()),
+    # `broken`, at the head or beside a `limit`.
+    ([LIMIT, (B, "reproduced", "broken")], ()),
+    ([(A, "broken", "limit")], ()),
+    # Did not run at all.
+    ([LIMIT], (B,)),
+    # No `limit`: a fix whose test does not show the bug.
+    ([(A, "passed", "passed")], ()),
+], ids=["another-failed", "failed-at-the-head", "another-broken", "broken-beside", "did-not-run", "no-limit"])
+def test_a_test_that_ran_and_failed_runs_nothing_again(tmp_path, monkeypatch, results, unreached):
+    log = gathered(tmp_path, results, unreached)
+    assert f"| `{results[0][0]}` | {results[0][1]} | {results[0][2]} |" in log, "the table is there"
+    w = World(tmp_path, monkeypatch, log=log)
+    assert runs_nothing(w)
+    assert any("/jobs?" in path for path in w.read), "the verdict's own table decided it"
+
+
+def test_every_kind_of_limit_beside_tests_that_passed_runs_again(tmp_path, monkeypatch):
+    # What the cases above are not: a `limit` at either side or both, beside
+    # tests that passed at the head whatever they gave at the base.
+    for i, results in enumerate(([(A, "limit", "limit")], [(A, "reproduced", "limit")], [LIMIT, (B, "broken", "passed")],
+                                 [(A, "skipped", "limit"), (B, "skipped", "passed")])):
+        folder = tmp_path / str(i)
+        folder.mkdir()
+        assert World(folder, monkeypatch, log=gathered(folder, results)).sweep() == AGAIN_ONCE, results
+
+
+ROWS = ["| Test | At the base | At the head |", "| --- | --- | --- |", f"| `{A}` | limit | passed |"]
+
+
+@pytest.mark.parametrize("lines", [
+    ROWS, ["```", *ROWS, "```"], ["```", "``````", *ROWS],
+    # A line that looks like a step's start cuts the log inside the fence.
+    ["##[group]Run x", "##[endgroup]", *ROWS], ["##[group]Run x", "##[endgroup]", *ROWS, "```", "x", "````", "y"]],
+    ids=["plain", "fenced", "longer-fence", "a-step", "a-step-and-fences"])
+def test_a_table_the_tests_own_output_imitates_is_never_read(tmp_path, monkeypatch, lines):
+    log = gathered(tmp_path, [LIMIT, (B, "limit", "reproduced")], lines=lines)
+    w = World(tmp_path, monkeypatch, log=log)
+    assert runs_nothing(w)
+
+
+def test_a_failed_plan_or_no_table_runs_nothing_again(tmp_path, monkeypatch):
+    # The verdict failed for its plan: no job gathered any result.
+    w = World(tmp_path, monkeypatch)
+    w.jobs[PIPELINE] = [{"id": 1, "name": f"{VERDICT} (plan)", "conclusion": "failure"}, {"id": 2, "name": GATHER, "conclusion": "skipped"},
+                        {"id": 3, "name": VERDICT, "conclusion": "failure"}]
+    assert runs_nothing(w)
+    # A run at the same head, newer, whose plan failed, decides over an older.
+    w.jobs[PIPELINE], w.jobs[OTHER] = World.listed(FAILED), w.jobs[PIPELINE]
+    assert runs_nothing(w)
+    w.jobs[OTHER] = []
+    w.log = "2026-12-30T10:00:00.1234567Z ##[error]The central scripts could not be fetched from DiluxOne/.github; nothing of this job ran."
+    assert runs_nothing(w)
+
+
+def test_a_head_the_sweep_never_ran_again_runs_nothing(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, board={"decision_rerun_head": "e" * 40, "decision_rerun_ref": RELEASE})
+    assert runs_nothing(w)
+    for board in ({}, {"decision_rerun_head": HEAD}, {"rereview_ran": f"{HEAD}:abc"}, {"stop_swept_head": HEAD, "stop_swept_ref": RELEASE}):
+        assert w.ap.limit_rerun(pr(), board, ["autopilot", "needs-human"], RELEASE)[0] == "", board
+    assert w.ap.limit_rerun(pr(), DECIDED, ["autopilot", "needs-human"], RELEASE)[0] == "rerun"
+    assert w.ap.limit_rerun(pr(), DECIDED, ["autopilot", "needs-human"], "")[0] == "", "the latest release could not be read"
+
+
+def test_what_a_person_holds_runs_nothing_again(tmp_path, monkeypatch, capsys):
+    w = World(tmp_path, monkeypatch)
+    # A person's own needs-human, another's pull request, a claimed one, a
+    # fork's, one no longer stopped.
+    w.labelled_by = "someone"
+    assert runs_nothing(w)
+    w.labelled_by = "dilux-bot[bot]"
+    for node in (pr(author="someone"), pr(labels=("autopilot", "needs-human", "claimed")), dict(pr(), isCrossRepository=True), pr(labels=("autopilot",))):
+        w.node = node
+        assert runs_nothing(w)
+    w.node = pr()
+    # Its issue no longer accepted, or its run in progress.
+    w.accepted = (False, "nobody accepted it")
+    assert runs_nothing(w)
+    assert "#8: held: its issue #7 is not accepted (nobody accepted it)" in capsys.readouterr().out
+    w.accepted, w.busy = (True, "a person's `accepted`"), [123]
+    assert runs_nothing(w)
+    # A board edited by hand.
+    w.busy = []
+    with monkeypatch.context() as m:
+        real = w.ap.board_state
+        m.setattr(w.ap, "board_state", lambda *a: (real(*a)[0], False))
+        assert w.sweep() == []
+    assert w.sweep() == AGAIN_ONCE, "each of them alone held it"
