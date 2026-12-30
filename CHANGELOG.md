@@ -2,11 +2,22 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.69.2](https://github.com/DiluxOne/.github/releases/tag/v7.69.2) · 2026-12-30
+
+### Fixes
+
+- a reproduced bug asks for accepted twice and fixes only part of it ([#1926](https://github.com/DiluxOne/.github/pull/1926))
+- the bug reproduced from #1922 ([#1924](https://github.com/DiluxOne/.github/pull/1924))
+
 ## [7.69.1](https://github.com/DiluxOne/.github/releases/tag/v7.69.1) · 2026-12-30
 
 ### Fixes
 
 - a merge queue drop gets no round once the fix rounds are spent ([#1918](https://github.com/DiluxOne/.github/pull/1918))
+
+### Maintenance
+
+- release v7.69.1 ([#1925](https://github.com/DiluxOne/.github/pull/1925))
 
 ## [7.69.0](https://github.com/DiluxOne/.github/releases/tag/v7.69.0) · 2026-12-30
 
