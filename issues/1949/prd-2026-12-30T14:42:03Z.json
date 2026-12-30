@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1949,
+  "prd_sha256": "c2402a3d57e452b6a6c055ad31d13e226e53f1a13f8c916a2b8c8b810c1b03fb",
+  "prd": "### Problem\n\nThe fix for a stop turns into another stop, by chance, and there is no way out of it but a person's. It holds a product's pull request that is finished and approved.\n\n### Scope\n\n- `Test first`: one more try, in the same run, of a test whose set-up gave no verdict at the base or at the head.\n- The hourly sweep: the failed jobs of a head the engine ran again, when the only failure is that `limit`.\n\n### Out of scope\n\n- A test that ran and failed, or that is `broken`: as today.\n- The minutes each way has.\n- The number of rounds and extensions.\n\n### Acceptance criteria\n\nC1: Given a test whose set-up takes longer than its way's minutes at the base, when `Test first` runs, then that test runs once more in the same run, and its second result is the one the check reads.\nC2: Given that second try also ends in `limit`, when the check reports, then it fails and says so, as today, with no third try.\nC3: Given an open pull request with `needs-human` whose head the sweep ran again for a newer release, and whose only failed checks are `Test first` for a `limit`, when the hourly sweep passes, then those failed jobs run again, once per head and release.\nC4: Given that same pull request with any other check failed, or with a test that ran and failed, when the hourly sweep passes, then nothing runs again.\nC5: Given those failed jobs ran again and `Test first` passed, when that run ends, then the merge decision, which depends on it, was taken again in that same run.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T14:42:03Z",
+  "policy": "DiluxOne/.github@026d9cf0bb7d",
+  "blocked_by": []
+}
