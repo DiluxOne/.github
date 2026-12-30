@@ -273,3 +273,38 @@ def test_c4_each_kind_of_way_runs_its_own_steps_unless_its_lint_refused():
     assert runs("", "") == ["Run (the repository's way)"]
     assert runs("php-unit", "") == ["The unit suite's tools", "Run"]
     assert runs("", "refused") == runs("php-unit", "refused") == []
+
+
+CUTTING = '''def test_the_path_is_asked():
+    path = "/repos/o/r?per_page=1"
+    assert path.split("?")[0] == "/repos/o/q"
+'''
+
+
+def test_c5_this_repositorys_ways_refuse_a_test_that_cuts_text(tmp_path):
+    policy = yaml.safe_load((ROOT / ".github/review-policy.yml").read_text(encoding="utf-8"))
+    ways = {name: way for name, way in policy["repro"]["ways"].items() if way["test"].endswith(".py")}
+    assert ways, "no way here writes a Python test"
+    for name, way in ways.items():
+        # A checkout of this repository, whose tree the case may write.
+        work = tmp_path / name
+        (work / "scripts").mkdir(parents=True)
+        for script in ("literal-slices.py", "repro-ways.py"):
+            (work / "scripts" / script).write_bytes((ROOT / "scripts" / script).read_bytes())
+        layer = way["layer"] if isinstance(way["layer"], str) else way["layer"][0]
+        env = {**os.environ, "DIR": str(ROOT), "CENTRAL": str(ROOT), "LAYER": layer, "NUMBER": "7", "REPO": "DiluxOne/.github"}
+        env.pop("GITHUB_OUTPUT", None)
+        got = outputs(subprocess.run([sys.executable, str(WAYS), "resolve"], env=env, capture_output=True, text=True).stdout)
+        assert got["way"] == name and got.get("lint"), f"the `{name}` way declares no lint"
+        for text, outcome in ((CUTTING, "refused"), ("def test_x():\n    assert 1 == 2\n", None)):
+            exprs = {"needs.write.outputs.lint": got["lint"], "needs.write.outputs.test": got["test"]}
+            case = tmp_path / f"{name}-{outcome}"
+            (case / "temp" / "handover").mkdir(parents=True)
+            (case / "temp" / "handover" / "test").write_text(text, encoding="utf-8")
+            (case / "work").symlink_to(work)
+            ran = run(step("issue-repro.yml", "waylint", "run"), case, exprs=exprs)
+            assert ran.code == 0 and ran.output.get("outcome") == outcome, ran.stdout + ran.stderr
+            tail = case / "temp" / "handover" / "output-tail.txt"
+            assert tail.exists() is (outcome == "refused")
+            assert outcome is None or f"{got['test']}:3 (test_the_path_is_asked) cuts text between literals" in tail.read_text(), tail.read_text()
+        assert not (work / "tests").exists()
