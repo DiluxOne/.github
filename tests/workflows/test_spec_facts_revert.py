@@ -208,6 +208,7 @@ def test_c3_the_prompt_teaches_the_line():
 FACT = "- FACT-01 quote supports: C1\n  file: app/read.py\n  line: 1\n  text: `def limit():`\n\n"
 STAYS, RIGHT = "stays: the limits already saved\n", "put right: save each one again\n"
 MISSING, INCOMPLETE = "Spec: facts: revert-missing: ", "Spec: facts: revert-incomplete: "
+NO_FACT = "Spec: facts: E-SECTION: "
 
 
 def test_c7_a_spec_that_says_nothing_of_a_revert_is_refused_until_it_says_yes_or_no(repo):
@@ -272,8 +273,9 @@ def test_c7_where_no_facts_are_asked_neither_is_the_line(repo):
 def test_c7_an_assumption_alone_is_still_no_fact(repo):
     guess = "- ASSUME-01 unverified supports: C1\n  text: `the limit is a number`\n\n"
     got = g3(repo, guess)
-    assert [e.split(": ")[2] for e in got] == ["E-SECTION", "revert-missing"], got
-    assert [e.split(": ")[2] for e in g3(repo, guess + NO)] == ["E-SECTION"]
+    assert len(got) == 2 and got[0].startswith(NO_FACT) and got[1].startswith(MISSING), got
+    got = g3(repo, guess + NO)
+    assert len(got) == 1 and got[0].startswith(NO_FACT), got
 
 
 def test_c7_the_prompt_teaches_the_lines_as_they_are_read(repo):
