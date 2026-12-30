@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1934,
+  "prd_sha256": "706009321cc723a44f8166d79730218238d25679da68a50bf56d418c32b025cb",
+  "prd": "### Problem\n\nA pull request whose failure the merge queue already showed waits for hours, for a workflow nobody requires, before the autopilot is given the failure to fix. Its board only says that checks are running.\n\n### Scope\n\n- The hourly sweep's step for a ready autopilot pull request that the merge queue dropped at its head, with nothing that answered the drop, while a re-run it wants cannot be asked for.\n\n### Out of scope\n\n- Which checks a repository requires, and how long its workflows take.\n- How many rounds a pull request gets, and how the round of a drop works.\n- A re-run that can be asked for: it goes first, as today.\n\n### Acceptance criteria\n\nC1: Given a ready autopilot pull request the merge queue dropped at its head on failed checks, with nothing that answered the drop, and a red job at that head whose workflow run is still in progress, when the hourly sweep reads it, then the drop is answered: its round is asked for, once.\nC2: Given that same pull request with the drop already answered at that head, when the sweep reads it, then no second round is asked for.\nC3: Given a ready autopilot pull request with a red job whose run is still in progress and which the merge queue never dropped at that head, when the sweep reads it, then nothing starts, as today.\nC4: Given a dropped pull request whose red job belongs to a run that has ended and has a re-run left, when the sweep reads it, then the job is run again first, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T14:42:03Z",
+  "policy": "DiluxOne/.github@026d9cf0bb7d",
+  "blocked_by": []
+}
