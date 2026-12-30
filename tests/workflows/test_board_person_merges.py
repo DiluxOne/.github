@@ -43,6 +43,8 @@ def test_person_mode_writes_the_reason_at_the_head(monkeypatch, capsys):
     assert written == [("o/r", "8", (f"person_merges={json.dumps(WHY)}", f"person_merges_head={json.dumps(HEAD)}", "description_mismatch_head=",
                                      f"person_merges_policy={json.dumps(mm.policy_digest())}", 'decision="person"',
                                      f"decision_ref={json.dumps(mm.engine_ref())}",
+                                     # #1855: and at which head.
+                                     f"decision_head={json.dumps(HEAD)}",
                                      # #1533: a decision clears a rate limit an earlier run met.
                                      "rate_limited=", "rate_limited_head=", "rate_limited_job=", "rate_limited_rerun="))], written
 

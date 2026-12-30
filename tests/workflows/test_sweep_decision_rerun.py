@@ -389,7 +389,7 @@ def test_every_end_of_the_decision_names_its_outcome_and_engine(monkeypatch):
         monkeypatch.setenv(k, v)
     written.clear()
     assert mm.merge() == 0
-    assert written == [('decision="merge"', f"decision_ref={json.dumps(LATEST)}")], written
+    assert written == [('decision="merge"', f"decision_ref={json.dumps(LATEST)}", f"decision_head={json.dumps(HEAD)}")], written
     # With a failure on the board, the clear goes in the same write.
     monkeypatch.setattr(mm, "board_has_failure", lambda repo, pr: True)
     written.clear()

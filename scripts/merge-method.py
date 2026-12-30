@@ -77,10 +77,12 @@ it" or "not accepted") and exit 1. `merge` and `person` clear the
 `rate_limited*` keys with the board's other failure keys.
 
 Every end of the decision (#1477) writes `decision` (`person`, `failed`,
-`wait` (#1623), or `merge` once auto-merge is on) and `decision_ref` (the engine's commit it
-ended under, engine_ref) on the board, in the same write: the hourly sweep
-decides again, once per head and release, a decision that asked a person
-under an engine older than the latest release (autopilot.py decision_rerun).
+`wait` (#1623), or `merge` once auto-merge is on), `decision_ref` (the engine's commit it
+ended under, engine_ref) and `decision_head` (HEAD, #1855) on the board, in
+the same write: the hourly sweep decides again, once per head and release, a
+decision that asked a person under an engine older than the latest release,
+or one that ran at a head the board records no outcome for (autopilot.py
+decision_rerun).
 
 Environment: GH_TOKEN, GITHUB_REPOSITORY (owner/name), BASE_REF (the base
 branch's name), PR, HEAD, BODY, WHY (person: why a person merges it),
@@ -193,12 +195,14 @@ def engine_ref():
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def decision_pairs(outcome):
+def decision_pairs(outcome, head):
     """The board's pairs of how the merge decision ended (#1477): `decision`
-    = OUTCOME (person, failed or merge) and `decision_ref` = the engine's
+    = OUTCOME (person, failed, wait or merge), `decision_ref` = the engine's
     commit it ended under (engine_ref, "" when it cannot be told), which
-    the hourly sweep compares with the latest release."""
-    return f"decision={json.dumps(outcome)}", f"decision_ref={json.dumps(engine_ref())}"
+    the hourly sweep compares with the latest release, and `decision_head`
+    = HEAD, the head it decided (#1855): a `merge` leaves no other key that
+    names it, and a head with no outcome is decided again."""
+    return f"decision={json.dumps(outcome)}", f"decision_ref={json.dumps(engine_ref())}", f"decision_head={json.dumps(head)}"
 
 
 # #1533: the board's keys of a job GitHub's API rate limit stopped.
@@ -259,7 +263,7 @@ def failed(repo, pr, head, text):
     if rate_held(pr):
         return 1
     ok, said = board(repo, pr, f"merge_failed={json.dumps(text)}", f"merge_failed_head={json.dumps(head)}",
-                     f"merge_failed_ref={json.dumps(engine_ref())}", *decision_pairs("failed"))
+                     f"merge_failed_ref={json.dumps(engine_ref())}", *decision_pairs("failed", head))
     if not ok:
         print(f"::error::#{pr}'s board could not be written ({said}): {text}")
     return 1
@@ -360,7 +364,7 @@ def merge():
     clear = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=",
              "description_mismatch_head=", "merge_held_head=", "check_wait=", "check_wait_head=",
              *(f"{k}=" for k in RATE_KEYS)) if board_has_failure(repo, pr) else ()
-    ok, said = board(repo, pr, *clear, *decision_pairs("merge"))
+    ok, said = board(repo, pr, *clear, *decision_pairs("merge", head))
     # #1546: the stop on G7 the hourly sweep asked again no longer holds.
     if (read_board(repo, pr)[0] or {}).get("stop_redecide_ref"):
         stop_clear(repo, pr)
@@ -415,7 +419,7 @@ def person(repo, pr, head, why):
     # #1477: and the engine that decided, so the sweep decides it again
     # once a newer release is out.
     ok, said = board(repo, pr, f"person_merges={json.dumps(why)}", f"person_merges_head={json.dumps(head)}", f"description_mismatch_head={mismatch}",
-                     f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"), *(f"{k}=" for k in RATE_KEYS))
+                     f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person", head), *(f"{k}=" for k in RATE_KEYS))
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
@@ -471,7 +475,7 @@ def wait(repo, pr, head, why):
     shown = ", ".join(f"`{n}`" for n in names)
     print(f"The merge waits for {shown} at {head}: the hourly sweep decides it again once it finishes.")
     ok, said = board(repo, pr, f"check_wait={json.dumps(names)}", f"check_wait_head={json.dumps(head)}", "person_merges=", "person_merges_head=",
-                     *decision_pairs("wait"))
+                     *decision_pairs("wait", head))
     if not ok:
         print(f"::warning::#{pr}'s board could not be written ({said}); it may still say it waits on the checks.")
     return 0
@@ -528,7 +532,7 @@ def self_test():
     globals()["board"] = lambda repo, pr, *pairs: (said.append(pairs), (True, ""))[1]
     globals()["read_board"] = lambda repo, pr: ({}, True)
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
-          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person"),
+          (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person", "abc"),
                 *(f"{k}=" for k in RATE_KEYS))]))
     said.clear()
     os.environ["DESCRIPTION_MISMATCH"] = "true"
@@ -537,7 +541,11 @@ def self_test():
     finally:
         os.environ.pop("DESCRIPTION_MISMATCH")
     check("#1318 a mismatch writes its head too", said[0][2], 'description_mismatch_head="abc"')
-    check("#1477 person names the decision and its engine", said[0][-2 - len(RATE_KEYS):len(said[0]) - len(RATE_KEYS)], ('decision="person"', f"decision_ref={json.dumps(engine_ref())}"))
+    check("#1477, #1855 person names the decision, its engine and its head", said[0][-3 - len(RATE_KEYS):len(said[0]) - len(RATE_KEYS)],
+          ('decision="person"', f"decision_ref={json.dumps(engine_ref())}", 'decision_head="abc"'))
+    said.clear()
+    globals()["failed"]("o/r", 8, "abc", "x")
+    check("#1855 a failed merge names its head", said[0][-3:], ('decision="failed"', f"decision_ref={json.dumps(engine_ref())}", 'decision_head="abc"'))
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     # #1623: only pending checks are a wait, named; anything else is not.
     check("#1623 pending parts give their checks", pending_names("C1: `a` is pending at h; C2: `b` is pending at h (G6)"), ["a", "b"])
@@ -550,8 +558,8 @@ def self_test():
     check("#1873 with not_run, a failed part is still no wait", pending_names("C1: `a` did not run at h; C2: `b` concluded failure at h (G6)", not_run=True), None)
     said.clear()
     check("#1623 wait names the checks, clears a person's merge, asks nobody",
-          (wait("o/r", 8, "abc", f"{CHECK_WAIT}`a`, `b` at abc"), said[0][:4], said[0][-2]),
-          (0, ('check_wait=["a", "b"]', 'check_wait_head="abc"', "person_merges=", "person_merges_head="), 'decision="wait"'))
+          (wait("o/r", 8, "abc", f"{CHECK_WAIT}`a`, `b` at abc"), said[0][:4], said[0][-3], said[0][-1]),
+          (0, ('check_wait=["a", "b"]', 'check_wait_head="abc"', "person_merges=", "person_merges_head="), 'decision="wait"', 'decision_head="abc"'))
     # #1377: a round under way holds both the merge and the ask.
     said.clear()
     globals()["read_board"] = lambda repo, pr: ({"round_running": {"url": "u", "at": now().strftime("%Y-%m-%dT%H:%M:%SZ")}}, True)
