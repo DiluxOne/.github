@@ -2,7 +2,7 @@
 single site skipped some of its cases, and gives it one outcome from both
 runs: the plan adds that run only for a repository whose integration targets
 at the BASE have a network, and the run starts it only when a case was
-skipped and the job's time holds it.
+skipped. Both runs keep to the way's minutes together (#1965).
 
 Real commits in a `wordpress-plugin` repository in `tmp_path`, test-first.py's
 `plan` and `run_reaching`, with `npx` and `npm` stubbed on PATH as a wp-env
@@ -37,7 +37,7 @@ TF = load("test-first")
 # PHPUnit's report comes from CASES: a line per site and code (`single buggy`,
 # `network fixed`), the state of the case only a network can run.
 STUB = r"""#!/usr/bin/env python3
-import os, re, sys
+import os, re, sys, time
 from pathlib import Path
 said, state = " ".join(sys.argv[1:]), Path("@TMP@/network")
 with open("@TMP@/calls", "a") as fh:
@@ -49,6 +49,8 @@ elif "core is-installed --network" in said:
 elif "core multisite-convert" in said:
     if Path("@TMP@/no-network").exists():
         print("Error: the network could not be made"); sys.exit(1)
+    if Path("@TMP@/slow").exists():
+        time.sleep(30)
     state.touch()
 elif "phpunit" in said:
     site = "network" if state.exists() else "single"
@@ -165,6 +167,7 @@ def test_a_bug_only_a_network_shows_is_reproduced_at_the_base_and_passed_at_the_
     done = world.run(world.plan(), ("skipped", "failed", "skipped", "ran"))
     assert outcome(done) == ("reproduced", "passed")
     assert done[0], done[1]
+    assert f"`{TEST}` fails at the base and passes at the head" in done[1]
     assert len(world.calls("phpunit")) == 4
     assert len(world.calls("multisite-convert")) == 2
 
@@ -172,15 +175,22 @@ def test_a_bug_only_a_network_shows_is_reproduced_at_the_base_and_passed_at_the_
 def test_a_file_that_skips_nothing_runs_once_a_side(world):
     done = world.run(world.plan(), ("failed", "failed", "ran", "ran"))
     assert outcome(done) == ("reproduced", "passed")
-    assert len(world.calls("phpunit")) == 2 and not world.calls("multisite-convert")
+    assert len(world.calls("phpunit")) == 2
+    assert not world.calls("multisite-convert") and not world.calls("--network")
 
 
-def test_a_case_skipped_on_both_sites_or_with_no_network_target_is_broken(world):
-    tests = world.plan()
-    assert outcome(world.run(tests, ("skipped",) * 4)) == ("broken", "broken")
-    [test] = tests
-    alone = {k: v for k, v in test.items() if k != "skipped"}
-    assert outcome(world.run([alone], ("skipped", "ran", "skipped", "ran"))) == ("broken", "broken")
+def test_a_case_skipped_on_both_sites_is_broken(world):
+    done = world.run(world.plan(), ("skipped",) * 4)
+    assert outcome(done) == ("broken", "broken")
+    assert not done[0]
+    assert len(world.calls("phpunit")) == 4
+
+
+def test_a_skipped_case_with_no_network_target_is_broken_and_runs_once_a_side(world):
+    done = world.run(world.plan('["single"]'), ("skipped", "failed", "skipped", "ran"))
+    assert outcome(done) == ("broken", "broken")
+    assert not done[0]
+    assert len(world.calls("phpunit")) == 2 and not world.calls("--network")
 
 
 @pytest.mark.parametrize("case, want", [("failed", "reproduced"), ("errored", "broken"), ("none", "limit")])
@@ -188,6 +198,7 @@ def test_what_the_network_run_says_wins_over_the_single_sites_pass(world, case, 
     done = world.run(world.plan(), ("skipped", "failed", "skipped", case))
     assert outcome(done) == ("reproduced", want)
     assert not done[0]
+    assert ("could not run at the head" if want == "limit" else f"does not pass at the head ({want})") in done[1]
 
 
 def test_a_network_that_cannot_be_made_could_not_run_with_its_own_reason(world):
@@ -206,28 +217,55 @@ def test_the_autopilots_head_only_run_has_the_second_run_too(world):
     assert done[0], done[1]
 
 
-# The time: past a job's first test, the second run starts only when it fits.
+# The time: a side's two runs keep to the way's minutes together.
 
-@pytest.mark.parametrize("minutes, reached", [(125, False), (165, True)])
-def test_a_second_run_that_no_longer_fits_leaves_the_test_unreached(world, monkeypatch, minutes, reached):
-    # Each run takes its way's 20 minutes: the first test 4 of them, 80. With
-    # 125 the second test starts (its two sides fit), but not its run on the
-    # network at the base; with 165 all of it fits.
-    clock, way = [0], TF.run_way
-    monkeypatch.setattr(TF, "time", SimpleNamespace(time=lambda: clock[0] * 60))
-    monkeypatch.setattr(TF, "run_way", lambda *a: clock.__setitem__(0, clock[0] + 20) or way(*a))
-    tests, saved = world.plan(tests=(TEST, OTHER)), world.tmp / "results.json"
-    ok, message, results, unreached = world.run(tests, ("skipped", "failed", "skipped", "ran"), saved=str(saved), deadline=minutes * 60)
-    assert [r["test"] for r in results] == ([TEST, OTHER] if reached else [TEST])
-    assert unreached == ([] if reached else [OTHER])
-    assert ok is reached and (f"`{OTHER}` did not run" in message) is not reached
-    assert json.loads(saved.read_text(encoding="utf-8"))["unreached"] == unreached
+@pytest.fixture
+def clock(monkeypatch):
+    """test-first.py's clock: the real one, `ahead` seconds forward."""
+    clock = SimpleNamespace(ahead=0)
+    clock.time = lambda: time.time() + clock.ahead
+    monkeypatch.setattr(TF, "time", clock)
+    return clock
 
 
-def test_at_the_base_the_second_run_leaves_room_for_the_heads(world, monkeypatch):
-    asked = []
-    monkeypatch.setattr(TF, "run_one", lambda *a, start_by=None, **k: asked.append(start_by) or "passed")
-    tests = world.plan(tests=(TEST, OTHER))
-    deadline = time.time() + 60 * 60
-    world.run(tests, ("ran",) * 4, deadline=deadline)
-    assert asked == [None, None, deadline - 40 * 60, deadline - 20 * 60]
+def test_the_second_run_ends_when_the_ways_minutes_from_the_firsts_start_do(world, clock, monkeypatch):
+    # Each run takes 5 minutes; an end somebody else set never reaches the first.
+    monkeypatch.setenv("RUN_BY", "1")
+    way, runs = TF.run_way, []
+
+    def five_minutes(cmd, root, env):
+        runs.append((clock.time(), env.get("RUN_BY")))
+        found = way(cmd, root, env)
+        clock.ahead += 5 * 60
+        return found
+    monkeypatch.setattr(TF, "run_way", five_minutes)
+    done = world.run(world.plan(), ("skipped", "failed", "skipped", "ran"))
+    assert [by is not None for _, by in runs] == [False, True, False, True]
+    for (started, _), (_, by) in (runs[:2], runs[2:]):
+        assert started + 20 * 60 - 5 < int(by) <= started + 20 * 60
+    assert outcome(done) == ("reproduced", "passed")
+    assert done[0], done[1]
+
+
+def test_a_second_run_with_none_of_the_ways_minutes_left_could_not_run(world, clock):
+    # The runs read the real clock: the side began 20 minutes before it, so
+    # the network's set-up, 30 seconds here, is cut.
+    clock.ahead = -20 * 60
+    (world.tmp / "slow").touch()
+    done = world.run(world.plan(), ("skipped", "failed", "skipped", "ran"))
+    assert outcome(done) == ("limit", "limit")
+    assert "longer than the way's 20 minutes" in done[2][0]["why"]["head"]["reason"], done[2]
+    assert not done[0] and "could not run at the head" in done[1]
+
+
+def test_a_second_test_whose_two_sides_fit_the_jobs_time_runs_whole(world, clock, monkeypatch):
+    # Each run takes 10 minutes, a side 20: the first test 40, the second 40.
+    way = TF.run_way
+    monkeypatch.setattr(TF, "run_way", lambda *a: (way(*a), setattr(clock, "ahead", clock.ahead + 10 * 60))[0])
+    saved = world.tmp / "results.json"
+    ok, message, results, unreached = world.run(world.plan(tests=(TEST, OTHER)), ("skipped", "failed", "skipped", "ran"),
+                                                saved=str(saved), deadline=time.time() + 82 * 60)
+    assert unreached == [] and json.loads(saved.read_text(encoding="utf-8"))["unreached"] == []
+    assert [(r["test"], r["base"], r["head"]) for r in results] == [(t, "reproduced", "passed") for t in (TEST, OTHER)]
+    assert ok, message
+    assert len(world.calls("multisite-convert")) == 4
