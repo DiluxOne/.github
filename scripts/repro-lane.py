@@ -171,7 +171,7 @@ Reproduction test: `{test}`, SHA-256 `{sha256}`, on the branch `{branch(report)}
 ### Out of scope
 
 - Changing, moving, skipping or deleting the reproduction test: it is the evidence, and gate G7 checks its SHA-256.
-- Any other behaviour the report mentions that the test does not exercise: a new issue.
+- Any other behaviour the report mentions that the test does not exercise: the autopilot's run on the report #{report} takes it.
 
 ### Acceptance criteria
 
