@@ -177,10 +177,15 @@ def test_a_file_that_skips_nothing_runs_once_a_side(world):
     assert len(world.calls("phpunit")) == 2 and not world.calls("multisite-convert")
 
 
-def test_a_case_skipped_on_both_sites_or_with_no_network_target_is_broken(world):
-    tests = world.plan()
-    assert outcome(world.run(tests, ("skipped",) * 4)) == ("broken", "broken")
-    [test] = tests
+def test_a_case_skipped_on_both_sites_is_broken(world):
+    done = world.run(world.plan(), ("skipped",) * 4)
+    assert outcome(done) == ("broken", "broken")
+    assert not done[0]
+    assert len(world.calls("phpunit")) == 4
+
+
+def test_a_skipped_case_with_no_network_target_is_broken(world):
+    [test] = world.plan()
     alone = {k: v for k, v in test.items() if k != "skipped"}
     assert outcome(world.run([alone], ("skipped", "ran", "skipped", "ran"))) == ("broken", "broken")
 
