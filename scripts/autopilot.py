@@ -129,7 +129,9 @@
                              (`runs=` and `round=`, for GITHUB_OUTPUT)
   autopilot.py count         run RUNS (or, MODE fix, round ROUND) counted on
                              PR's board, free when the issue's board says
-                             `answered` or `catchup`, which it clears
+                             `answered` or `catchup`, which it clears;
+                             QUEUE true, a round that answers a drop of the
+                             merge queue, apart from the fix rounds (#1736)
   autopilot.py work-log      the path of the agent's execution log for the
                              work, found wherever it is (WORK_LOG: the
                              action's output; else the file it writes; else
@@ -21377,7 +21379,8 @@ def main(argv):
         return 0
     if argv[:1] == ["count"]:
         # Before the agent runs (#479, #802): MODE fix counts round ROUND on
-        # the pull request's board; any other counts run RUNS, free when
+        # the pull request's board (QUEUE true, a round that answers a drop
+        # of the merge queue, as queue_round says); any other counts run RUNS, free when
         # the issue's board says a maintainer answered the question
         # (`answered`) or the sweep's continue only catches up with another
         # merge (`catchup`, #563), which it then clears: read once. `swept`
@@ -21387,8 +21390,15 @@ def main(argv):
         # its anchor (SINCE) for the round that makes it up.
         running = round_running_entry(os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("RUN_URL", ""),
                                       datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), os.environ.get("SINCE", ""))
+        rounds = {"rounds": int(os.environ.get("ROUND") or 1)}
+        if os.environ.get("QUEUE") == "true":
+            # #1736: a round that answers a drop of the merge queue counts
+            # apart (`queue_rounds`), and leaves the fix rounds as they were.
+            kind, st = queue_round_now(repo, pr)
+            if kind == "queue":
+                rounds = {"queue_rounds": (st.get("queue_rounds") or 0) + 1}
         if os.environ.get("MODE") == "fix":
-            set_board(repo, pr, "pr", rounds=int(os.environ.get("ROUND") or 1), round_running=running, **stop_over())
+            set_board(repo, pr, "pr", round_running=running, **rounds, **stop_over())
             return 0
         flags = {}
         if os.environ.get("MODE") == "continue" and number:

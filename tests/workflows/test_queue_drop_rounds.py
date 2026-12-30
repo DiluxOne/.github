@@ -101,3 +101,44 @@ def test_c1_the_policy_gives_two_rounds_beside_the_fix_rounds():
     assert autopilot.autonomy.problems({**policy, "autopilot-queue-rounds": 0}) == []
     for wrong in (-1, True, "2"):
         assert autopilot.autonomy.problems({**policy, "autopilot-queue-rounds": wrong}), wrong
+
+
+QUEUE_EXPR = "(github.event_name == 'pull_request' && github.event.action == 'dequeued') || steps.what.outputs.queue == 'true'"
+
+
+def count(tmp_path, queue=True, mode="fix", swept=False, **keys):
+    """The count step for the next round of #9, KEYS on its board: started by
+    the drop itself (`dequeued`), by the sweep's continue (SWEPT), or, with
+    QUEUE false, by a review that blocks. Returns the board after it."""
+    write(tmp_path, **keys)
+    ctx = {"github.event_name": "pull_request" if queue and not swept else "issues",
+           "github.event.action": "dequeued" if queue and not swept else "labeled", "steps.what.outputs.queue": "true" if queue and swept else ""}
+    exprs = {QUEUE_EXPR: str(bool(steps.evaluate(QUEUE_EXPR, ctx))).lower(), "inputs.mode": mode, "steps.what.outputs.issue": "7",
+             "steps.what.outputs.pr": "9", "steps.what.outputs.round": str(keys.get("rounds", 0) + 1),
+             "steps.what.outputs.runs": str(len(keys.get("runs", [])) + 1)}
+    ran = steps.run(steps.step("autopilot.yml", "Count the round or the run", job="prep"), tmp_path / "count", exprs=exprs,
+                    env={**BOT, "RECEIPTS_FIXTURE": str(tmp_path / "fx")})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    return board(tmp_path)
+
+
+def test_c2_the_round_that_answers_a_drop_leaves_the_fix_rounds_as_they_were(tmp_path):
+    after = count(tmp_path, rounds=3, runs=ran_of(1))
+    assert after["rounds"] == 3, after
+    assert after["queue_rounds"] == 1 and after["round_running"]
+
+
+def test_c2_a_second_drop_adds_to_the_first(tmp_path):
+    after = count(tmp_path, rounds=3, queue_rounds=1, runs=ran_of(1))
+    assert (after["rounds"], after["queue_rounds"]) == (3, 2), after
+
+
+def test_c2_the_third_drop_takes_a_fix_round_while_one_is_left(tmp_path):
+    assert gate(tmp_path, rounds=3, queue_rounds=2, runs=ran_of(1)).output["go"] == "true"
+    after = count(tmp_path, rounds=3, queue_rounds=2, runs=ran_of(1))
+    assert (after["rounds"], after["queue_rounds"]) == (4, 2), after
+
+
+def test_c2_a_round_for_a_review_counts_as_a_fix_round(tmp_path):
+    after = count(tmp_path, queue=False, rounds=3, runs=ran_of(1))
+    assert after["rounds"] == 4 and "queue_rounds" not in after, after

@@ -532,7 +532,8 @@ def graphql_board(item, bots, read_all=None):
 # The flow's counts and waits (#802), once labels: on a pull request's board,
 # `runs` ([{"n": N, "free": bool}], every run of the autopilot on it; those
 # not free count towards autopilot-runs) and `rounds` (the fix rounds
-# already run); on an issue's, `asked` (when the autopilot's question was
+# already run, but the ones that answered a drop of the merge queue, which
+# `queue_rounds` counts, #1736); on an issue's, `asked` (when the autopilot's question was
 # asked, while it waits for the answer), `answered` (a maintainer answered
 # it: the run that starts is free), `catchup` (the sweep's continue only
 # catches up with another merge: free too) and `core_wait` (the pull

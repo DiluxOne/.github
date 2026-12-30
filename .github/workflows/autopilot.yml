@@ -1674,6 +1674,9 @@ jobs:
           # #1377: `round_running` on the pull request's board, with the
           # anchor of what the round reads (SINCE), until its end.
           SINCE: ${{ steps.what.outputs.answered_at || steps.pending.outputs.answered_at }}
+          # #1736: a round that answers a drop of the merge queue, as in the
+          # steps above: `queue_rounds`, apart from the fix rounds.
+          QUEUE: ${{ (github.event_name == 'pull_request' && github.event.action == 'dequeued') || steps.what.outputs.queue == 'true' }}
           RUN_URL: ${{ format('{0}/{1}/actions/runs/{2}', github.server_url, github.repository, github.run_id) }}
         run: |
           set -euo pipefail
