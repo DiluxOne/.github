@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1958,
+  "prd_sha256": "32b435021ad9c6b3e00ddd5069bc48b00ec0679cc1210093cd414b245da9f435",
+  "prd": "### Problem\n\nParents whose work is on `main` look unfinished, and the issues that depend on them wait. The more the repository works, the longer it takes, since each round started before the next merge is attached to the same commit.\n\n### Scope\n\n- Which check runs decide, at the end of a split parent, whether a criterion or the whole flow's test holds on `main`.\n\n### Out of scope\n\n- How a parent is split and the order of its parts.\n- When the sweep runs.\n\n### Acceptance criteria\n\nC1: Given a merge commit whose push runs ended with success and a run started by an `issues` event still in progress at it, when the parent's end is decided, then its criteria count as met and the parent closes.\nC2: Given a merge commit whose push runs ended with success and a run started by an `issues` event that failed or was cancelled at it, when the parent's end is decided, then its criteria count as met and no part is opened.\nC3: Given a merge commit with a push run still in progress, when the parent's end is decided, then it waits, as today.\nC4: Given a merge commit with a push run that failed, when the parent's end is decided, then the criteria validated there count as not met, as today.\nC5: Given a merge commit whose only check runs come from `issues` events, when the parent's end is decided, then the checks at the pull request's head decide, as for a commit with no check runs.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T21:26:22Z",
+  "policy": "DiluxOne/.github@1c8b39ece2bc",
+  "blocked_by": []
+}
