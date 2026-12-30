@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1977,
+  "prd_sha256": "78b001432d90358942a008525315dec63bfcb7d40c259cf2c3b9e9a3130087fd",
+  "prd": "### Problem\n\nA passing failure of GitHub undoes the maintainer's decision, stops the issue, and sends them to add the same label again with a reason that is false. The same read decides who may answer, continue and claim, so an answer can be ignored the same way.\n\n### Scope\n\n- How `scripts/deciders.py` reads a person's role, for every action it decides.\n- What its callers do with exit 2 stays as it is: they refuse.\n\n### Out of scope\n\n- Who may decide, and the `who-decides` setting.\n- The rate limit's wait (#1200): as today.\n\n### Acceptance criteria\n\nC1: Given a permission read that fails with a 502 and then answers `admin`, when `deciders.py may accepted` runs, then it says the person may and exits 0.\nC2: Given a permission read that fails with a 502 on its 3 tries, when `deciders.py may accepted` runs, then it exits 2, says the role could not be read, and does not say the person has no access.\nC3: Given an answer with status 200 whose body is not JSON, or has no `role_name`, on the 3 tries, when `deciders.py may accepted` runs, then it exits 2.\nC4: Given an answer that says the role is `none` or `read`, or a 404 for that login, when `deciders.py may accepted` runs, then it exits 1 with no second try, as today.\nC5: Given a read that got the rate limit, when `deciders.py may accepted` runs, then it exits 3 at once, as today.\nC6: Given exit 2, when `accept-guard.sh` runs, then the issue is not accepted and its comment says that who may add the label could not be read, never that the person has no access.\nC7: Given `deciders.py list answer` with several logins and one whose role cannot be read on the 3 tries, when it runs, then it exits 2 and that login is not listed.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T23:28:53Z",
+  "policy": "DiluxOne/.github@22e84f554f93",
+  "blocked_by": []
+}
