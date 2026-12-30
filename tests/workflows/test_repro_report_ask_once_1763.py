@@ -58,7 +58,7 @@ class World:
 
     def gh(self, *args, input_text=None):
         if args[:2] == ("api", "graphql"):
-            n = next((int(a.split("=")[1]) for a in args if re.fullmatch(r"(number|i)=\d+", a)), 0)
+            n = next((int(m.group(1)) for a in args if (m := re.fullmatch(r"number=(\d+)", a))), 0)
             return json.dumps({"data": {"repository": {"issue": self.issues.get(n)}}})
         if args[:2] == ("issue", "view"):
             return json.dumps(self.issues[int(args[2])])

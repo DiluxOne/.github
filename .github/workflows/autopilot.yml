@@ -316,6 +316,11 @@ name: Autopilot
 # only): dilux-bot's open "The bug reproduced from #N" issue of the
 # `bugfix-reproduced` lane, or an open pull request that closes the issue,
 # and `prep` starts no second one; the issue is told once, with the links.
+# For a lane's issue the start is recorded as waiting (#1763: `repro_waits`
+# and `repro_takes` on the report's board, the criteria no test at the head
+# of the lane's pull request covers), and the sweep (autopilot-sweep.yml, "Go
+# on with a reproduced report") starts it once that pull request merges or
+# closes; its Spec is then told the reproduction test's path.
 # When it hands a pull request to a person at its cap, the issue says anyone
 # may `/claim` it.
 #
