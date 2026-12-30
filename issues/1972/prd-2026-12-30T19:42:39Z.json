@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 1972,
+  "prd_sha256": "116f92bce781f9871fba2aa44e2265b258c59cf19fa84e4b0f96084bdfff6004",
+  "prd": "### Problem\n\nA split parent can stay open, or ask for an extra part nobody needs, because of a run that has nothing to do with its code. Each new event would need another fix like #1960.\n\n### Scope\n\n- Which check runs at a part's merge commit, or at its head, validate a criterion of a split parent (`scripts/split.py`).\n- The rule is an allowlist: of the check runs that belong to a listed workflow run, only those whose run was started by `push`, `merge_group`, `pull_request` or `pull_request_target` count. A run of any other event, those named in the criteria and any not named, is left out.\n- A check run of another app, or whose workflow run is not listed, still counts.\n- A list of workflow runs that cannot be read whole decides nothing, and the parent waits, as today.\n- The same rule holds at the merge commit and at the part's head.\n- If nothing that counts is left at the merge commit, the head's checks are read; if nothing is left there either, the criterion is unchecked, as today.\n- #1960 merges first: this builds on its `check_runs` and replaces its list of events.\n\n### Out of scope\n\n- What a failed, skipped or pending check of the code means: as today.\n- The merge decision of a pull request (G7).\n\n### Acceptance criteria\n\nC1: Given a part's merge commit whose `push` checks all passed and a cancelled run started by `workflow_dispatch`, when the parent is validated, then the criterion is met.\nC2: Given that commit with a run started by `schedule` or `workflow_run` still in progress, when the parent is validated, then it does not wait for it.\nC3: Given a run started by `issues` or `issue_comment` that failed at that commit, when the parent is validated, then it does not count, as #1960 made it.\nC4: Given a failed check of a `push` or `merge_group` run at that commit, when the parent is validated, then the criterion is not met, as today.\nC5: Given a failed check run of another app, or one whose workflow run is not listed, when the parent is validated, then it counts, as today.\nC6: Given a merge commit with no check of the code, when the parent is validated, then the checks at the part's head are read, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T19:42:39Z",
+  "policy": "DiluxOne/.github@015abc235df5",
+  "blocked_by": [
+    "DiluxOne/.github#1959"
+  ]
+}
