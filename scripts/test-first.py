@@ -34,7 +34,15 @@ request cannot exempt itself:
              gate G7 reads (scripts/autopilot.py criteria_evidence): none,
              and it is this check, "test-first / Test first", for a `fix`
              or `feat` pull request and (#1847) for the autopilot's of any
-             other type, which runs these tests at the head
+             other type, which runs these tests at the head; `skipped:`
+             (#1966, optional, a command way's) `{target, setup}`: where a
+             file runs once more when some of its cases were skipped, on
+             another of the repository's integration targets (`target`,
+             scripts/pre-pr.py integration_targets, from its workflows at
+             the BASE; one that has no such target runs nothing more), with
+             the commands `setup` after the way's own, in a fresh tree; the
+             file has one verdict from both runs (scripts/repro-ways.py
+             verdict_of_runs)
   folder     {glob, pattern} (#1136): the root file whose name, without its
              extension, names the folder each tree runs in (a plugin's
              slug); left out, the checkout's own name
@@ -88,7 +96,8 @@ The verdict:
                          kept out of the base's tree too), STARTED (#1349:
                          the job's start, epoch seconds; past the first, a
                          test whose way's minutes no longer fit the job's
-                         budget is not started, and is unreached), GATHERED
+                         budget is not started, and is unreached, and so is
+                         one whose `skipped:` run no longer fits), GATHERED
                          (#1349: 1 for one job of several, which gives no
                          verdict and exits 0), AGAIN (#1949: 1 with GATHERED
                          for the job that runs a second time what could not
@@ -146,6 +155,10 @@ DEFAULT_MINUTES = 15
 # What a test's path may hold: it reaches a shell through the scripts.
 SAFE_PATH = re.compile(r"[A-Za-z0-9_@+.-]+(?:/[A-Za-z0-9_@+.-]+)*")
 OUTCOMES = ("reproduced", "passed", "broken", "limit")
+# #1966: what run_one gives when the time left does not hold a test's run on
+# the target its skipped cases need; and that run's folder, in the test's own.
+UNREACHED = "unreached"
+SECOND_RUN = "skipped"
 # A run that could not run (#1047): its reason, and its last error lines
 # (those that say an error, else its last lines), cut and scrubbed.
 ERROR_LINE = re.compile(r"error|Error|ERR_|failed")
@@ -210,8 +223,8 @@ def problems(decl, ways):
     if not decl["tests"]:
         out.append(f"{KEY}.tests: at least one `{{paths: [globs], way: <name>}}`")
     for i, entry in enumerate(decl["tests"]):
-        if not isinstance(entry, dict) or set(entry) - {"paths", "way", "check"}:
-            out.append(f"{KEY}.tests[{i}]: `paths`, `way` and `check`, nothing else")
+        if not isinstance(entry, dict) or set(entry) - {"paths", "way", "check", "skipped"}:
+            out.append(f"{KEY}.tests[{i}]: `paths`, `way`, `check` and `skipped`, nothing else")
             continue
         check = entry.get("check")
         # #1545: a name, or a non-empty list of alternatives (names or globs).
@@ -224,6 +237,8 @@ def problems(decl, ways):
             out.append(f"{KEY}.tests[{i}].paths: a list of relative globs")
         if entry.get("way") not in ways:
             out.append(f"{KEY}.tests[{i}].way: '{entry.get('way')}' is no way of its `repro:` ({', '.join(ways) or 'none'})")
+        if "skipped" in entry:
+            out += [f"{KEY}.tests[{i}].skipped: {why}" for why in skipped_problems(entry["skipped"], ways.get(entry.get("way")))]
     if not all(isinstance(g, str) and g for g in decl["not-tests"]):
         out.append(f"{KEY}.not-tests: a list of globs")
     jobs = decl.get("jobs")
@@ -233,6 +248,21 @@ def problems(decl, ways):
     if folder is not None and not (isinstance(folder, dict) and set(folder) == {"glob", "pattern"}
                                    and all(isinstance(folder[k], str) and folder[k] for k in folder)):
         out.append(f"{KEY}.folder: `{{glob, pattern}}`, the root file whose name the tree's folder takes")
+    return out
+
+
+def skipped_problems(skipped, way):
+    """What is wrong with an entry's `skipped:` (#1966), WAY being the
+    entry's reproduction way (None when it names none). Pure."""
+    out = []
+    if not (isinstance(skipped, dict) and set(skipped) == {"target", "setup"}
+            and isinstance(skipped["target"], str) and skipped["target"].strip()
+            and isinstance(skipped["setup"], list) and skipped["setup"]
+            and all(isinstance(c, str) and c.strip() for c in skipped["setup"])):
+        out.append("`{target, setup}`, the integration target that runs the file again when some of its cases were skipped, "
+                   "and the list of commands that make it, after the way's setup")
+    if isinstance(way, dict) and way.get("sandbox"):
+        out.append("a command way's, never a sandbox's")
     return out
 
 
@@ -364,6 +394,32 @@ def spec_of(way, path, number, central, kind):
     return spec
 
 
+def targets_at(root, base):
+    """The integration targets of the repository as its workflows committed
+    at BASE say them (#1966), read as `make pre-pr` reads them
+    (scripts/pre-pr.py integration_targets); none for inputs CI refuses, or
+    a workflow that cannot be read."""
+    with tempfile.TemporaryDirectory() as tmp:
+        listed = git(root, "ls-tree", "-z", "--name-only", base, "--", ".github/workflows/").stdout.split("\0")
+        for path in listed:
+            if path.endswith((".yml", ".yaml")):
+                at(root, base, path, os.path.join(tmp, path))
+        try:
+            return _load("pre_pr", "pre-pr.py").integration_targets(tmp)
+        except (ValueError, subprocess.CalledProcessError) as err:
+            print(f"Test first: the integration targets at the base could not be read: {err}", file=sys.stderr)
+            return []
+
+
+def second_run(entry, way, path, number, central, kind):
+    """The run of the test at PATH on the target its ENTRY's `skipped:`
+    names (#1966): {target, spec}, the WAY's spec with that key's commands
+    after its own setup."""
+    own = way.get("setup") or []
+    setup = [*([own] if isinstance(own, str) else own), *entry["skipped"]["setup"]]
+    return {"target": entry["skipped"]["target"], "spec": spec_of({**way, "setup": setup}, path, number, central, kind)}
+
+
 def missing_message(kind_of_pr, decl):
     where = ", ".join(f"`{g}`" for e in decl["tests"] for g in e["paths"])
     never = ", ".join(f"`{g}`" for g in decl["not-tests"])
@@ -433,14 +489,16 @@ def plan(root, central, title, base, head, name, number, at_base=False, autopilo
         out["reason"] = "path"
         out["message"] = f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it."
         return out
-    planned(out, tests, decl, repro, root, central, head, number, kind)
+    planned(out, tests, decl, repro, root, central, base, head, number, kind)
     out["message"] = ("Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"]) + " run at the base and at the head"
                       + (f", in {len(out['shards'])} jobs." if len(out["shards"]) > 1 else "."))
     return out
 
 
-def planned(out, tests, decl, repro, root, central, head, number, kind):
+def planned(out, tests, decl, repro, root, central, base, head, number, kind):
     """OUT, a plan, made to run TESTS ([(path, way)])."""
+    entries = {path: entry_of(decl, path) or {} for path, _ in tests}
+    targets = targets_at(root, base) if any("skipped" in e for e in entries.values()) else []
     for path, way_name in tests:
         way = repro["ways"][way_name]
         # The kind goes with the test: the sandbox runs that kind's unit
@@ -448,6 +506,9 @@ def planned(out, tests, decl, repro, root, central, head, number, kind):
         out["tests"].append({"test": path, "way": way_name, "sandbox": str(way.get("sandbox") or ""),
                              "spec": spec_of(way, path, number, central, kind), "kind": kind,
                              "folder": folder_of(root, head, decl.get("folder"))})
+        # #1966: where it runs again when some of its cases were skipped.
+        if (entries[path].get("skipped") or {}).get("target") in targets:
+            out["tests"][-1]["skipped"] = second_run(entries[path], way, path, number, central, kind)
     out["setup"] = decl["setup"]
     out["jobs"] = decl.get("jobs") or 1
     out["shards"] = shards(out["tests"], out["jobs"])
@@ -476,7 +537,7 @@ def head_only(out, root, central, base, head, name, number, at_base):
                    message=f"Test first: a test's path holds characters the check does not run: {', '.join(repr(p) for p in unsafe[:5])}; rename it.")
         return out
     out["type"] = HEAD_ONLY
-    planned(out, tests, decl, repro, root, central, head, number, kind)
+    planned(out, tests, decl, repro, root, central, base, head, number, kind)
     out["message"] = ("Test first: " + ", ".join(f"`{t['test']}` ({t['way']})" for t in out["tests"])
                       + " run at the head only: the autopilot's pull request changes tests no other required check runs "
                       "(their `test-first:` entry names no `check:`), so this check is their proof, and they must pass"
@@ -686,10 +747,29 @@ def support_files(files, test, tests=()):
             and SAFE_PATH.fullmatch(f) and ".." not in f and "//" not in f]
 
 
-def run_one(root, central, test, ref, test_ref, out_dir, support=()):
+def run_way(cmd, root, env):
+    """The outcome CMD, a run of a test through its way, ends with."""
+    got = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
+    sys.stderr.write(got.stdout + got.stderr)  # the whole run, setup groups included (#1260)
+    found = outcome_of(got.stdout)
+    return found if found in OUTCOMES else "limit"
+
+
+def why_folder(out_dir):
+    """The folder of the run that could not run (#1966): the one on the
+    target the skipped cases need, which starts only once the first gave a
+    result, else the test's own."""
+    second = os.path.join(out_dir, SECOND_RUN)
+    return second if os.path.isdir(second) else out_dir
+
+
+def run_one(root, central, test, ref, test_ref, out_dir, support=(), start_by=None):
     """The outcome of TEST (plan's entry) as committed at TEST_REF, run
     against REF's tree, with SUPPORT (paths) from TEST_REF over it, through
-    the way's sandbox or command."""
+    the way's sandbox or command. When the plan has another target for its
+    skipped cases (#1966) and the run skipped some, it runs once more there,
+    and the outcome is that of both; UNREACHED when that run would start
+    after START_BY (epoch seconds), too late to end in the job's time."""
     env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "TEST_SUPPORT")}
     env["TEST_REF"] = test_ref
     if support:
@@ -706,9 +786,19 @@ def run_one(root, central, test, ref, test_ref, out_dir, support=()):
         env["SPEC"] = json.dumps(test["spec"], separators=(",", ":"))
         env.pop("THEME", None)
         cmd = ["bash", os.path.join(central, "scripts", "repro-run.sh"), "run-ref", ref, test["test"], out_dir]
-    got = subprocess.run(cmd, cwd=root, env=env, capture_output=True, text=True)
-    sys.stderr.write(got.stdout + got.stderr)  # the whole run, setup groups included (#1260)
-    found = outcome_of(got.stdout)
+    found = run_way(cmd, root, env)
+    second = test.get("skipped")
+    name, junit = os.path.basename(test["test"]), os.path.join(out_dir, "junit.xml")
+    if not second or test["sandbox"] or found == "limit" or not ways_mod.has_skipped(junit, name):
+        return found
+    if start_by is not None and time.time() > start_by:
+        return UNREACHED
+    again = os.path.join(out_dir, SECOND_RUN)
+    sys.stderr.write(f"Test first: {test['test']} skipped some of its cases: it runs once more on the target {second['target']}.\n")
+    env["SPEC"] = json.dumps(second["spec"], separators=(",", ":"))
+    if run_way([*cmd[:-1], again], root, env) == "limit":
+        return "limit"
+    found = ways_mod.verdict_of_runs([junit, os.path.join(again, "junit.xml")], name, second["spec"].get("assertion"))
     return found if found in OUTCOMES else "limit"
 
 
@@ -723,8 +813,9 @@ def run_reaching(root, central, tests, kind_of_pr, base, head, others=(), deadli
     other tests (another job's, #1349), stay out of the base's tree as
     these do. DEADLINE (epoch seconds): a test past the job's first whose
     way's minutes, at the base and at the head, no longer fit is not
-    started, and is unreached. SAVED: a file the results so far are
-    written to after each test, the rest as unreached."""
+    started, and is unreached, and so is one whose run on another target
+    (#1966) no longer fits. SAVED: a file the results so far are written to
+    after each test, the rest as unreached."""
     results, unreached = [], []
     files = changed(root, base, head)
     every = {t["test"] for t in tests} | set(others or ())
@@ -746,13 +837,22 @@ def run_reaching(root, central, tests, kind_of_pr, base, head, others=(), deadli
                 unreached.append(test["test"])
                 keep()
                 continue
+            # #1966: past the first too, the latest a run on another target
+            # may start: its minutes left, and at the base the head's after it.
+            last = None if deadline is None or not results else deadline - 60 * minutes_of(test)
             # #1847: a head-only test needs no base, and its base is not run.
             at_base = "skipped" if kind_of_pr == HEAD_ONLY else run_one(
-                root, central, test, base, head, os.path.join(tmp, f"{i}-base"), support_files(files, test["test"], every))
-            at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
+                root, central, test, base, head, os.path.join(tmp, f"{i}-base"), support_files(files, test["test"], every),
+                start_by=None if last is None else last - 60 * minutes_of(test))
+            at_head = UNREACHED if at_base == UNREACHED else run_one(
+                root, central, test, head, head, os.path.join(tmp, f"{i}-head"), start_by=last)
+            if at_head == UNREACHED:
+                unreached.append(test["test"])
+                keep()
+                continue
             result = {"test": test["test"], "base": at_base, "head": at_head}
             # #1047: why a side could not run, read before its folder goes.
-            why = {side: unrunnable(os.path.join(tmp, f"{i}-{side}")) for side, _ in SIDES if result[side] == "limit"}
+            why = {side: unrunnable(why_folder(os.path.join(tmp, f"{i}-{side}"))) for side, _ in SIDES if result[side] == "limit"}
             why = {side: w for side, w in why.items() if w}
             if why:
                 result["why"] = why
@@ -811,6 +911,11 @@ def self_test():
                              {"paths": ["v/*.py"], "way": "unit", "check": ["a", " "]}]})
     check("#1545 a check may be a list of alternatives; an empty list or an empty name is refused",
           [p.split(":")[0] for p in problems(alts, {"unit": {}})], ["test-first.tests[1].check", "test-first.tests[2].check"])
+    second = {"target": "network", "setup": ["make it one"]}
+    check("#1966 an entry's `skipped` is a target and a list of commands, for a command way alone",
+          [[p.split(":")[0] for p in problems(merged({"tests": [{"paths": ["t/*.py"], "way": w, "skipped": s}]}), {"unit": {}, "box": {"sandbox": "php-unit"}})]
+           for w, s in (("unit", second), ("unit", {"target": "network"}), ("unit", {**second, "setup": []}), ("unit", {**second, "x": 1}), ("box", second))],
+          [[]] + [["test-first.tests[0].skipped"]] * 4)
     check("C4: a scenario, a fixture or an expected output is never a test",
           tests_of(decl, ["tests/fixtures/test_x.py", "tests/release/test_s.py", "tests/a/test_b.py", "src/x.py"]),
           [("tests/a/test_b.py", "unit")])

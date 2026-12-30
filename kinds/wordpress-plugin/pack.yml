@@ -598,10 +598,17 @@ test-first:
     # #1517: a PHPUnit test of the integration suite, on wp-env, through
     # the integration way; its check is the single-site job's, and
     # sync-repos.py own-checks requires it (and the network job's, where
-    # the caller declares one) on main.
+    # the caller declares one) on main. `skipped:` (#1966): a file some of
+    # whose cases the single site skips runs once more on a network, made
+    # as the browser-network way makes it, when the repository's
+    # integration targets have one, and is judged from both runs.
     - paths: ["tests/Integration/**/*Test.php"]
       way: integration
       check: "tests / Integration (single site)"
+      skipped:
+        target: network
+        setup:
+          - bash {kind}/network-setup.sh "${PWD##*/}"
     # Before the line below: the first entry that matches gives the way.
     - paths: ["tests/e2e/network/**/*.spec.ts", "tests/E2E/network/**/*.spec.ts"]
       way: browser-network

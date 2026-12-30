@@ -744,10 +744,17 @@ def verdict(junit, name, assertion=None):
     otherwise (no report, no test of NAME, an error that is not an
     assertion). A teardown that fails after the test failed an assertion,
     or passed, does not undo what the test showed."""
+    report = report_of(junit, name)
+    return report_verdict(*report, assertion=assertion) if report else "broken"
+
+
+def report_of(junit, name):
+    """(cases, mine) of a JUnit report: its every test case, and those of
+    the test NAME; None when it cannot be read."""
     try:
         root = ET.parse(junit).getroot()
     except (OSError, ET.ParseError):
-        return "broken"
+        return None
     cases = list(root.iter("testcase"))
     mine = [c for c in cases if name in " ".join(filter(None, (c.get("classname"), c.get("name"), c.get("file"))))]
     # node:test's junit reporter names no file: the title is `name` and
@@ -755,12 +762,62 @@ def verdict(junit, name, assertion=None):
     # file is the test's alone, as the reproduction runs it alone.
     if not mine and not any(c.get("file") or SOURCE_FILE.search(c.get("classname") or "") for c in cases):
         mine = cases
+    return cases, mine
+
+
+def report_verdict(cases, mine, assertion=None, left_out=()):
+    """`verdict` of a report's CASES, those of the test being MINE. LEFT_OUT
+    (#1966): the cases of MINE another run of the test answers for; "" when
+    that is all of them, so the report says nothing of the test."""
     others = [c for c in cases if c not in mine and (c.find("failure") is not None or c.find("error") is not None)]
     after = [c for c in others if "teardown" in " ".join(filter(None, (c.get("classname"), c.get("name"), c.get("file")))).lower()]
     if len(after) < len(others):
         return "environment"
-    own = mine_verdict(mine, assertion)
-    return "environment" if after and own == "broken" else own
+    kept = [c for c in mine if c not in left_out]
+    own = "" if mine and not kept else mine_verdict(kept, assertion)
+    return "environment" if after and own in ("broken", "") else own
+
+
+def is_skipped(case):
+    """Whether a test case was skipped and nothing else, as mine_verdict
+    reads it."""
+    return case.find("skipped") is not None and case.find("error") is None and case.find("failure") is None
+
+
+def case_key(case):
+    """What names a test case in two reports of the same test: its class
+    and its name."""
+    return case.get("classname") or case.get("class") or "", case.get("name") or ""
+
+
+def has_skipped(junit, name):
+    """Whether the report has a case of the test NAME that was skipped
+    (#1966); False for one that cannot be read."""
+    report = report_of(junit, name)
+    return report is not None and any(is_skipped(c) for c in report[1])
+
+
+def verdict_of_runs(junits, name, assertion=None):
+    """One verdict for the test NAME from the reports of several runs of it
+    (#1966: on a single site, then on a network). A case skipped in one
+    report is left out of it only when another report has the same case and
+    ran it; one that no run ran keeps the test broken, as in `verdict`. A
+    report left with no case says nothing. Of what the reports say, the
+    first of environment, broken, reproduced and passed."""
+    reports = [report_of(junit, name) for junit in junits]
+    ran = []
+    for _, mine in (r or ((), ()) for r in reports):
+        skipped = {case_key(c) for c in mine if is_skipped(c)}
+        ran.append({case_key(c) for c in mine} - skipped)
+    said = set()
+    for i, report in enumerate(reports):
+        if report is None:
+            said.add("broken")
+            continue
+        elsewhere = set().union(*(keys for j, keys in enumerate(ran) if j != i))
+        left_out = [c for c in report[1] if is_skipped(c) and case_key(c) in elsewhere]
+        said.add(report_verdict(*report, assertion=assertion, left_out=left_out))
+    return next((v for v in ("environment", "broken", "reproduced", "passed") if v in said), "broken")
 
 
 def mine_verdict(mine, assertion=None):
@@ -1467,6 +1524,30 @@ def self_test():
         open(rep, "w").write('<testsuites><testsuite><testcase name="ok" classname="a"/></testsuite></testsuites>')
         check("#1098 C1 nothing for a report with no failure, nor one that cannot be read",
               (failures(rep), failures(os.path.join(d, "none.xml"))), ([], []))
+        # #1966: one verdict from the runs of one test on two sites.
+        def report(file, **states):
+            tags = {"ran": "", "skipped": "<skipped/>", "failed": '<failure message="Failed asserting that 1 is 2."/>'}
+            path = os.path.join(d, file)
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("<testsuites><testsuite>" + "".join(f'<testcase class="T" file="T.php" name="{n}">{tags[s]}</testcase>'
+                                                             for n, s in states.items()) + "</testsuite></testsuites>")
+            return path
+
+        def both(one, two):
+            return verdict_of_runs([report("one.xml", **one), report("two.xml", **two)], "T.php")
+        check("#1966 a case one run skipped and the other ran is the other's, whichever ran it",
+              [both({"a": "ran", "b": "skipped"}, {"a": "ran", "b": "ran"}), both({"a": "ran", "b": "skipped"}, {"a": "skipped", "b": "ran"}),
+               both({"b": "skipped"}, {"b": "ran"})], ["passed"] * 3)
+        check("#1966 a failure in either run is reproduced", [both({"a": "ran", "b": "skipped"}, {"a": "ran", "b": "failed"}),
+                                                              both({"a": "failed", "b": "skipped"}, {"a": "ran", "b": "ran"})], ["reproduced"] * 2)
+        check("#1966 a case no run ran, one the other run has not, or a report that cannot be read, is broken",
+              [both({"a": "ran", "b": "skipped"}, {"a": "ran", "b": "skipped"}), both({"a": "ran", "b": "skipped"}, {"a": "ran"}),
+               verdict_of_runs([report("one.xml", a="ran", b="skipped"), os.path.join(d, "none.xml")], "T.php")], ["broken"] * 3)
+        check("#1966 a report has skipped cases of the test, or none, or cannot be read",
+              [has_skipped(report("one.xml", b="skipped"), "T.php"), has_skipped(report("one.xml", b="ran"), "T.php"),
+               has_skipped(report("one.xml", b="skipped"), "Other.php"), has_skipped(os.path.join(d, "none.xml"), "T.php")],
+              [True, False, False, False])
+        check("#1966 one report alone still counts a skipped case as broken", verdict(report("one.xml", a="ran", b="skipped"), "T.php"), "broken")
     print(f"{'all tests passed' if not failed else f'{failed} failed'}")
     return 1 if failed else 0
 
