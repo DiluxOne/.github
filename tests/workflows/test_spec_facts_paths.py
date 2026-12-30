@@ -84,7 +84,7 @@ def quote(file="app/main.py", line=4, text="def main(argv=None):", fid="FACT-01"
 
 
 def spec_text(facts=None):
-    middle = f"### Spec: facts\n\n{facts}\n" if facts is not None else ""
+    middle = f"### Spec: facts\n\n{facts}\nrevert: no\n\n" if facts is not None else ""
     return ("### Spec: approach\n\nWrite one file.\n\n### Spec: files\n\n- app/store.py\n\n"
             f"### Spec: tests\n\n- C1 → tests/test_store.py\n\n{middle}")
 

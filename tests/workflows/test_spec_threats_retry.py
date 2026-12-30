@@ -19,7 +19,7 @@ PRD = ("### Problem\n\nThe login form loses its value.\n\n### Scope\n\n- The for
        "### Acceptance criteria\n\nC1: Given a form, when it is sent, then it keeps its value.\n\n### Criticality\n\nNormal\n")
 SPEC = ("### Spec: approach\n\nKeep the value the browser's password bubble shows.\n\n### Spec: files\n\n- src/form.js\n\n"
         "### Spec: tests\n\n- C1 → tests/form.test.js\n\n"
-        "### Spec: facts\n\n- FACT-01 quote supports: C1\n  file: src/form.js\n  line: 1\n  text: `const value = field.value;`\n")
+        "### Spec: facts\n\n- FACT-01 quote supports: C1\n  file: src/form.js\n  line: 1\n  text: `const value = field.value;`\n\nrevert: no\n")
 THREATS = "\n### Spec: threats\n\n- Spoofing: the field is the user's own; nothing is stored.\n"
 
 
