@@ -34,7 +34,7 @@ The guide names an old page.
 
 Normal
 """
-FACT = "- FACT-01 quote supports: C1\n  file: docs/guide.md\n  line: 1\n  text: `The old page.`\n"
+FACT = "- FACT-01 quote supports: C1\n  file: docs/guide.md\n  line: 1\n  text: `The old page.`\n\nrevert: no\n"
 THREAT = "workflow: a GitHub workflow or action, .github/workflows/x.yml"
 PHASES = "### Spec: impact\n\nThe guide.\n\n### Spec: threats\n\n- None: no input.\n\n### Spec: architecture\n\nIn the guide.\n"
 
@@ -118,7 +118,7 @@ def test_c6_the_policy_says_which_types_give_facts():
 def test_c6_where_facts_are_asked_g3_refuses_a_spec_without_one(repo, typ, threats, phases):
     missing = g3(typ, checkout=repo, threats=threats, phases=phases)
     assert len(missing) == 1 and missing[0].startswith("Spec: facts: E-SECTION: "), missing
-    guess = "- ASSUME-01 unverified supports: C1\n  text: `the page is old`\n"
+    guess = "- ASSUME-01 unverified supports: C1\n  text: `the page is old`\n\nrevert: no\n"
     only = g3(typ, guess, checkout=repo, threats=threats, phases=phases)
     assert len(only) == 1 and only[0].startswith("Spec: facts: E-SECTION: "), "an assumption alone is no fact"
     assert g3(typ, FACT, checkout=repo, threats=threats, phases=phases) == []

@@ -13,7 +13,8 @@
         Spec says of the code in `Spec: facts` is checked against that
         commit, DIR's HEAD (scripts/spec-facts.py): each fact that does not
         hold is one error, `<fact id>: <code>: <found>`; the section, with
-        one fact at least, is required as facts_required says.
+        one fact at least and what a revert leaves (#1881), is required as
+        facts_required says.
   issue-schema.py g1                         gate G1 on the body on stdin, as
         {ok, errors, criteria}: the one check issue-accepted.yml and the
         autopilot's start (autopilot.py may_start) both run (#699); exit 0
@@ -505,8 +506,10 @@ def facts_required(issue_type, threat_fires, sch=None):
     return "cause" if threat_fires else "none"
 
 
-# How facts_errors opens a line about the section itself, and its code.
+# How facts_errors opens a line about the section itself, and its code: no
+# fact in it, or nothing said of a revert (#1881).
 NO_FACT = "Spec: facts: E-SECTION: "
+NO_REVERT = "Spec: facts: revert-missing: "
 
 
 def facts_errors(body, facts, need, written):
@@ -514,8 +517,9 @@ def facts_errors(body, facts, need, written):
     commit of FACTS ({"checkout", "commit"}) by scripts/spec-facts.py: its
     refusal lines, `<fact id>: <code>: <found>`. NEED is facts_required's
     answer: a section not WRITTEN, or with no fact, is refused only when
-    facts are asked for; one that is written is checked either way, and a
-    check that breaks refuses it, never passes it."""
+    facts are asked for, and so is one that says nothing of a revert (#1881);
+    one that is written is checked either way, and a check that breaks refuses
+    it, never passes it."""
     if not written:
         return [] if need == "none" else [NO_FACT + "the Spec has no `### Spec: facts` section, or an empty one, and this issue needs it"]
     import importlib.util
@@ -528,9 +532,11 @@ def facts_errors(body, facts, need, written):
     except Exception as err:  # noqa: BLE001  whatever broke, it was no pass
         return [f"Spec: facts: E-PATH: the facts could not be checked ({type(err).__name__})"]
     if need == "none":
-        return [l for l in lines if not l.startswith(NO_FACT)]
-    if not lines and not report["facts"]:
-        return [NO_FACT + "the section states an assumption and no fact, and this issue needs one fact at least"]
+        return [l for l in lines if not l.startswith((NO_FACT, NO_REVERT))]
+    # The checker refused nothing (a false assumption is no refusal), and yet
+    # the section has no fact: said before what its other lines lack.
+    if not report["facts"] and all(e["code"] in (*checker.EXTRA_CODES, "A-FALSE") for e in report["errors"]):
+        return [NO_FACT + "the section states an assumption and no fact, and this issue needs one fact at least", *lines]
     return lines
 
 
