@@ -11113,6 +11113,10 @@ SPEC_FACTS_FORMAT = """The format of `### Spec: facts`. Each fact is a bullet wi
   in: app/
   files: app/report.py, app/store.py
 
+`writes:`, on a line of its own that starts with it, never a bullet, when the change puts a rule on a setting or on any other stored value (what it may hold, its default, who changes it): the IDs, separated by commas, of the `writers` facts whose `search` is the words that write that value, not only its name, with one fact for each way it is written. Every file of the repository that holds the search must be in that fact's `files`: add one outside `in` to both. With no such rule, leave the line out.
+
+writes: FACT-03
+
 What you could not check is an assumption, never a fact: `unverified`, or `confirmed` with the fact that shows it.
 
 - ASSUME-01 unverified supports: C2
