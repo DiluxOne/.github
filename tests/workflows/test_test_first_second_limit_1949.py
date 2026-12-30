@@ -88,3 +88,48 @@ def test_a_slow_set_up_at_the_base_runs_once_more_and_its_second_result_is_read(
     assert [a.code for a in r.again] == [0], r.again[0].stdout + r.again[0].stderr
     assert (r.gather.code, r.gather.output.get("ok")) == (0, "true"), r.gather.stdout
     assert f"`{A}`, `{B}` fails at the base and passes at the head" in r.gather.stdout
+
+
+# C2 -------------------------------------------------------------------------
+
+def test_a_second_limit_fails_the_check_and_the_job_that_ran_it(tmp_path):
+    r = Run(tmp_path, [A, B], {f"1 base {A}": "limit", f"2 base {A}": "limit", f"1 base {B}": "reproduced"}).go()
+    # The check says what it says today, with the second run's reason.
+    assert r.gather.code == 1 and r.gather.output.get("ok") == "false"
+    assert f"`{A}` could not run at the base: Setting up took longer than the way's 15 minutes (pass 2)." in r.gather.stdout
+    # No third try in the run: two passes, each side once.
+    assert r.runs_of(A) == [f"1 base {A}", f"1 head {A}", f"2 base {A}", f"2 head {A}"]
+    # The first pass stays green; the second is a failed job, so GitHub's
+    # "re-run failed jobs" runs the test again, not only its verdict.
+    assert [ran.code for ran in r.first] == [0]
+    assert [ran.code for ran in r.again] == [1], r.again[0].stdout + r.again[0].stderr
+    # Its results are written and printed all the same.
+    results = json.loads((tmp_path / "temp" / "test-first" / "results-again-0.json").read_text())
+    assert [(x["test"], x["base"], x["head"]) for x in results["results"]] == [(A, "limit", "passed")]
+    assert f"| `{A}` | limit | passed |" in r.again[0].stdout
+
+
+def test_a_second_run_that_gave_a_result_never_fails_its_job(tmp_path):
+    # The test's own failure is the verdict's to say (`gather`), as today.
+    r = Run(tmp_path, [A], {f"1 head {A}": "limit", f"2 base {A}": "reproduced", f"2 head {A}": "reproduced"}).go()
+    assert [ran.code for ran in r.again] == [0]
+    assert r.gather.code == 1 and f"`{A}` does not pass at the head" in r.gather.stdout
+
+
+def test_a_test_only_unreached_never_fails_the_second_pass(tmp_path):
+    r = Run(tmp_path, [A, B], {f"1 base {A}": "limit", f"2 base {A}": "reproduced", f"1 base {B}": "limit", f"2 base {B}": "limit"})
+    # Started long ago: past its first test, no other fits the job's budget.
+    shard = {"toJSON(matrix.shard.tests)": json.dumps(r.tests), "matrix.shard.id": "0", "steps.start.outputs.at": "1"}
+    ran = r.step("again", RUN_STEP, **shard)
+    assert f"| `{B}` | did not run | did not run |" in ran.stdout
+    assert ran.code == 0, ran.stdout + ran.stderr
+
+
+def test_the_verdict_never_reads_the_second_passs_own_result():
+    # A red `again` changes neither the check's words nor that it reports.
+    jobs = workflow(WORKFLOW)["jobs"]
+    for name in ("gather", "verdict"):
+        assert jobs[name]["if"].startswith("always()"), name
+        assert "needs.again" not in json.dumps(jobs[name]), name
+    # Nothing waits for `again` but these two, so there is no third pass.
+    assert sorted(n for n, j in jobs.items() if "again" in (j.get("needs") or [])) == ["gather", "verdict"]
