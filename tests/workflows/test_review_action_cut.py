@@ -251,3 +251,17 @@ def test_files_left_out_with_no_limit_did_not_finish_as_before(tmp_path, more, a
                     out=json.dumps(VERDICT), shown=("a.py", "b.py"))
     did_not_finish(review)
     assert "::error::The reviewer did not examine 1 of the changed files" in review.done.stdout
+
+
+# --- C5 -------------------------------------------------------------------
+
+@pytest.mark.parametrize("found", [[], [{"severity": "blocker", "file": "a.py", "line": 1, "title": "It loses data"}]], ids=["clean", "blocking"])
+def test_a_verdict_stands_whatever_the_limit_did_to_the_action(tmp_path, found):
+    review = Review(tmp_path, {"claude": {"outcome": "success", "conclusion": "success"}, "more1": REFUSED},
+                    out=json.dumps({**VERDICT, "blocking": bool(found), "findings": found}))
+    assert review.reset == str(RESET), "the limit was spent when the action failed"
+    done = review.done
+    assert done.output["blocking"] == ("true" if found else "false"), done.stdout + done.stderr
+    assert done.output["risk"] == "low" and done.code == (1 if found else 0)
+    assert "rate limit" not in done.stdout and "did not finish" not in review.said()
+    assert not (tmp_path / "note").exists() and review.limited == "", "no limit is noted"
