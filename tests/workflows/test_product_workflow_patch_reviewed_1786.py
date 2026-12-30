@@ -183,3 +183,41 @@ def test_c1_a_patch_that_widens_nothing_asks_no_review(tmp_path, monkeypatch):
     o = r.judge("")
     assert o.get("go") == "true" and "reviewed" not in o
     assert r.push_it(o, "") == 0 and len(r.pushed) == 1
+
+
+# --- C2: a no to either question: not pushed, and the next round gets why ----
+
+def test_c2_a_no_to_either_question_is_refused_with_its_reason(tmp_path, monkeypatch):
+    cases = {"asks": dict(asks="no", why="the issue asks for the build, not the upload"),
+             "exposes": dict(exposes="yes", why="the step sends TOKEN to a host"),
+             "unsure": dict(exposes="unsure", why="scripts/up.sh cannot be read here")}
+    for name, given in cases.items():
+        (tmp_path / name).mkdir()
+        r = Reviewed(tmp_path / name, monkeypatch)
+        o = r.judge(r.verdict(r.ask(), answer(**given)))
+        assert o.get("go") != "true" and r.pushed == [], name
+        st = board(r.fx, 8)
+        assert "workflows" not in st and st["workflows_refused"]["sha256"] == r.sha
+        # The board says what the second review answered.
+        assert st["workflows_asked"]["review"][0]["why"] == given["why"]
+        assert given["why"] in st["workflows_redo"]["why"] and FILE in st["workflows_redo"]["why"]
+        assert "autopilot:continue" in r.labels["7"]
+        r.nobody_called()
+        # The next round's agent reads the reason, and what to do with it.
+        io = tmp_path / name / "io"
+        io.mkdir()
+        with monkeypatch.context() as m:
+            m.setenv("DX_IO", str(io))
+            assert r.ap.main(["workflows-note"]) == 0
+        note = (io / r.ap.WF_NOTE).read_text(encoding="utf-8")
+        assert given["why"] in note and r.patch in note and "second review" in note
+        assert "never pushes" not in note, "the engine does push it once the review approves it"
+
+
+def test_c2_one_file_refused_refuses_the_whole_patch():
+    ap = widening.autopilot()
+    two = [FILE, ".github/workflows/other.yml"]
+    said = ap.workflows_said(json.dumps({"files": [YES["files"][0], {"path": two[1], "asks": "no", "exposes": "no", "why": "not asked"}],
+                                         "summary": "s"}), "s", "h", two)
+    got, why, _ = ap.workflows_second(json.dumps(said), "s", "h", two)
+    assert got == "no" and two[1] in "; ".join(why) and FILE not in "; ".join(why)
