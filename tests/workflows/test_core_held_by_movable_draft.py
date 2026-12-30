@@ -1,6 +1,7 @@
 """#1392 C6, C7: the engine's core is held only by a pull request that can
-move: a ready one, or a draft whose issue is accepted (or a lane's) and
-that no open issue blocks (#1347). Any other draft lets go of it and keeps
+move: a ready one (#1770: test_core_ready_lets_go.py says when it is not),
+or a draft whose issue is accepted (or a lane's) and that no open issue
+blocks (#1347). Any other draft lets go of it and keeps
 its branch, so the oldest accepted issue that waits for the core starts;
 when it can move again it waits its turn after the others. Pure
 `core_can_move` and `core_busy`, and `core_others` with gh stood in."""
@@ -67,7 +68,9 @@ def test_c7_a_draft_whose_issue_is_accepted_and_not_blocked_holds(monkeypatch):
 
 def test_the_rule_itself():
     ap = autopilot()
-    assert ap.core_can_move(False, [], [], [5]) is True
+    # A ready one, whatever its issue's labels, while nothing blocks it (#1770).
+    assert ap.core_can_move(False, [], [], []) is True
+    assert ap.core_can_move(False, [], [], [5]) is False
     assert ap.core_can_move(True, ["accepted"], [], []) is True
     assert ap.core_can_move(True, ["lane:adopt"], ["lane:adopt"], None) is True
     assert ap.core_can_move(True, [], ["lane:adopt"], []) is False

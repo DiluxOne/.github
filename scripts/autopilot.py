@@ -6225,15 +6225,17 @@ def blockers(repo, number):
     return dep.blockers(dep.Reader(repo), repo, number, dep.receipts().sealed_depends(repo, number))
 
 
-def core_can_move(draft, labels, lane_labels, blocked):
+def core_can_move(draft, labels, lane_labels, blocked, pr_labels=None):
     """#1392 C6, C7: whether an open autopilot pull request holds the core.
-    A ready one always does. A draft does while it can move: its issue
+    A ready one does unless its own labels (`pr_labels`; None, unread,
+    counts as none) carry `needs-human`, or an open issue blocks its issue
+    (`blocked`, #1770). A draft does while it can move: its issue
     accepted (`accepted`, or a label of `lane_labels`, the lanes that
     accept by policy) and no open issue blocking it (`blocked`, blockers(),
-    #1347; None, unread, counts as none: the draft keeps holding, never
+    #1347; None, unread, counts as none: it keeps holding, never
     released on a read that failed). Pure."""
     if not draft:
-        return True
+        return "needs-human" not in set(pr_labels or []) and not blocked
     labels = set(labels or [])
     if "accepted" not in labels and not labels & set(lane_labels or []):
         return False
@@ -6325,7 +6327,7 @@ def core_busy(spec_files, core, others, mine=0, mine_released=False):
     mine_keys = core_keys(spec_files, core)
     if not core or not mine_keys:
         return 0
-    # #1392 C6: a draft that cannot move (`holds` False) holds nothing; one
+    # #1392 C6, #1770: one that cannot move (`holds` False) holds nothing; one
     # that let go once (`released`) waits its turn after the others.
     me = (bool(mine_released), int(mine or 0))
     for other in sorted(others or [], key=lambda o: (bool(o.get("released")), int(o.get("number") or 0))):
@@ -16055,9 +16057,12 @@ Clamp the value in Sum::add.
           (bool(rollup_rest(lambda *a: (_ for _ in ()).throw(RuntimeError("HTTP 502")), "o/r", 5, roll)), roll["contexts"]["pageInfo"]["hasNextPage"]), (True, True))
     check("#1392 test_failed: a test's failure in the log; None unread", [test_failed("FAILED tests/x.py::t"), test_failed("canceled"), test_failed(None)],
           [True, False, None])
-    check("#1392 core_can_move: a ready one, an accepted unblocked draft; not an unaccepted or blocked draft",
-          [core_can_move(False, [], [], [1]), core_can_move(True, ["accepted"], [], []), core_can_move(True, [], [], []),
-           core_can_move(True, ["accepted"], [], [3])], [True, True, False, False])
+    check("#1392, #1770 core_can_move: a ready one; not one with needs-human or blocked",
+          [core_can_move(False, [], [], []), core_can_move(False, [], [], None, None), core_can_move(False, [], [], [], ["needs-human"]),
+           core_can_move(False, [], [], [1])], [True, True, False, False])
+    check("#1392 core_can_move: an accepted unblocked draft; not an unaccepted or blocked draft",
+          [core_can_move(True, ["accepted"], [], []), core_can_move(True, [], [], []),
+           core_can_move(True, ["accepted"], [], [3])], [True, False, False])
     check("#1392 main_red_retry: main moved and green once; not at the same main, not still red",
           [main_red_retry("a" * 40, "b" * 40, "success", None)[0], main_red_retry("a" * 40, "b" * 40, "success", "b" * 40)[0],
            main_red_retry("a" * 40, "a" * 40, None, None)[0], main_red_retry("a" * 40, "b" * 40, "red", None)[0]], ["retry", "", "", ""])
@@ -19418,11 +19423,13 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
     not accepted (nor a lane's) or is blocked by an open issue holds
     nothing: it lets go of the core, keeps its branch, and `core_released`
     goes on its issue's board once, so it waits its turn after the others
-    when it can move again. One labelled `needs-human` (#1486 C2), draft
-    or ready, holds nothing and writes nothing, so it keeps its place once
-    a person answers. A pull request whose issue is closed, draft or
-    ready, holds nothing and writes nothing on that board (#1812). A read
-    that fails keeps it holding. With CORE
+    when it can move again. So does a ready one whose issue is blocked by an
+    open issue (#1770), whatever its issue's labels; a blocker closed but
+    not done, or unread, does not let a ready one go. One labelled
+    `needs-human` (#1486 C2), draft or ready, holds nothing and writes
+    nothing, so it keeps its place once a person answers. A pull request
+    whose issue is closed, draft or ready, holds nothing and writes nothing
+    on that board (#1812). A read that fails keeps it holding. With CORE
     (#1512), its `entries` are its issue's Spec entries and the functions
     its diff changes (diff_functions); a read of either that fails gives
     its files as whole paths. read, blocked_of, board_of, write and diff_of
@@ -19442,41 +19449,57 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
         issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
         holds, released = True, False
         body = None
-        if n != int(mine or 0) and "needs-human" in {l.get("name") for l in p.get("labels") or [] if isinstance(l, dict)}:
+        draft = bool(p.get("isDraft"))
+        own_labels = {l.get("name") for l in p.get("labels") or [] if isinstance(l, dict)}
+        if n != int(mine or 0) and "needs-human" in own_labels:
             # #1486 C2: one that waits on a person holds nothing, and its
             # board gets no core_released: once needs-human comes off, it
             # takes its old place in the queue again.
-            print(f"{repo}#{n}: it holds nothing of the core (it waits on a person: needs-human).", file=sys.stderr)
+            print(f"{repo}#{n}: it holds nothing of the core (it waits on a person: needs-human)." if draft else
+                  f"{repo}#{n}: its ready pull request lets go of the core (needs-human); its branch is kept.", file=sys.stderr)
             out.append({"number": n, "files": files, "entries": list(files), "holds": False, "released": False})
             continue
         if issues and n != int(mine or 0):
             # One read of its issue, draft or ready (#1812): a closed issue's
             # pull request holds nothing, and its board gets no core_released.
             issue = issues[0]
-            draft = bool(p.get("isDraft"))
             try:
                 got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state" + (",body" if core else "")) or "{}")
                 body = got.get("body") if core else None
                 if got.get("state") == "CLOSED":
                     holds = False
                     print(f"{repo}#{n}: it holds nothing of the core (#{issue} is closed).", file=sys.stderr)
-                elif draft:
+                else:
                     labels = [l.get("name") for l in got.get("labels") or []]
                     try:
                         blocked = blocked_of(repo, issue)
                     except (RuntimeError, ValueError, OSError):
                         blocked = None
-                    holds = core_can_move(True, labels, lanes, blocked)
-                    board = board_of(repo, issue)[0]
-                    released = bool(board.get("core_released"))
+                    if not draft:
+                        # #1770: `blockers` lists what is not done, closed or
+                        # unread issues too; only an open one (reopened or
+                        # undone, "reverted") lets a ready one go.
+                        unread = blocked is None or any(b.get("why") == "unreadable" for b in blocked)
+                        blocked = [b for b in blocked or [] if b.get("why") in ("open", "reverted")]
+                        if unread and not blocked:
+                            print(f"::warning::{repo}#{n}: what blocks #{issue} could not be read: it holds the core.", file=sys.stderr)
+                    holds = core_can_move(draft, labels, lanes, blocked, own_labels)
+                    # Read for one that holds too: what started while it had
+                    # let go does not wait for it (core_busy).
+                    released = bool(board_of(repo, issue)[0].get("core_released"))
                     if not holds and not released:
                         with contextlib.redirect_stdout(sys.stderr):
                             write(repo, issue, core_released=True)
                         released = True
-                        print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
+                        if draft:
+                            print(f"{repo}#{n}: its draft lets go of the core (#{issue} is not accepted, or is blocked by an open issue); its branch is kept.",
+                                  file=sys.stderr)
+                    if not draft and not holds:
+                        names = ", ".join(str(b.get("name") or "") for b in blocked)
+                        print(f"{repo}#{n}: its ready pull request lets go of the core (#{issue} is blocked by an open issue {names}); its branch is kept.",
                               file=sys.stderr)
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
-                what = "whether its draft can move" if draft else "its issue (its state, its Spec)"
+                what = "whether its draft can move" if draft else "whether it can move (its issue, its board)"
                 print(f"::warning::{repo}#{n}: {what} could not be read ({str(err)[:200]}): it holds the core, its files count whole.", file=sys.stderr)
                 holds, body = True, None
         entries = list(files)
