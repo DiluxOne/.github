@@ -1,0 +1,33 @@
+{
+  "kind": "merge-receipt",
+  "issue": 1959,
+  "at": "2026-12-30T20:10:54Z",
+  "prd_sha256": "56ae21a8618bcc04a87f6a3094f7459f8334af0e6238ee0b52c142732478d996",
+  "prd_matches_seal": true,
+  "spec_sha256": "e4a129195155dcce50ab673d6f616e7003d1b8764d9cf2aa8d55c9ee361faffa",
+  "accepted_by": "policy (lane bugfix-reproduced)",
+  "pull_request": 1960,
+  "head_commit": "0fc268aa910fa42bc969286ad3e2d170667962e2",
+  "merge_commit": "243ebde4c5749810505a46f494311c8c1ea7b478",
+  "merged_by": "policy",
+  "lane": "bugfix-reproduced",
+  "lane_rule": "policy/autonomy.yml#lanes.bugfix-reproduced",
+  "lane_policy": "DiluxOne/.github@b9bd8e84328d",
+  "accepted_at": "2026-12-30T17:36:21Z",
+  "merged_rule": "policy/autonomy.yml#lanes.human-issue.merge",
+  "merged_policy": "DiluxOne/.github@74ba314f2517e2637e358b3cf09ed96470c72755",
+  "review": {
+    "risk": "high",
+    "complexity": "medium",
+    "type": "fix"
+  },
+  "checks": {
+    "pending": 3,
+    "skipped": 46,
+    "success": 32
+  },
+  "criteria": [
+    "C1"
+  ],
+  "policy": "DiluxOne/.github@243ebde4c574"
+}
