@@ -304,6 +304,13 @@ files:
       read-by: [scripts/autopilot.py]
       issue: "#83"
       says: Review rounds the autopilot may spend on a blocked pull request.
+    - key: autopilot-queue-rounds
+      org: any
+      repo: never
+      limit: a whole number of 0 or more
+      read-by: [scripts/autopilot.py]
+      issue: "#1736"
+      says: Rounds beside those that answer a drop of the merge queue on a failed check, each still a run.
     - key: autopilot-runs
       org: any
       repo: never
