@@ -353,3 +353,62 @@ def test_what_a_person_holds_runs_nothing_again(tmp_path, monkeypatch, capsys):
         m.setattr(w.ap, "board_state", lambda *a: (real(*a)[0], False))
         assert w.sweep() == []
     assert w.sweep() == AGAIN_ONCE, "each of them alone held it"
+
+
+# C5 -------------------------------------------------------------------------
+
+def needs_of(jobs, name):
+    needs = jobs[name].get("needs") or []
+    return [needs] if isinstance(needs, str) else needs
+
+
+def runs_again(jobs, failed):
+    """The jobs GitHub runs again for "re-run failed jobs": FAILED, and every
+    job that depends on one of them, at any distance."""
+    again = set(failed)
+    while True:
+        more = {n for n in jobs if n not in again and again & set(needs_of(jobs, n))}
+        if not more:
+            return again
+        again |= more
+
+
+def test_the_merge_decision_is_taken_again_in_the_same_run(tmp_path, monkeypatch):
+    # The sweep asks the run itself, never one job of "Test first" alone: a
+    # job's own re-run would leave out what the others give the decision.
+    w = World(tmp_path, monkeypatch)
+    assert w.sweep() == AGAIN_ONCE
+    # In "Test first", the job that runs the test, its verdict's two after it.
+    checked = workflow("test-first.yml")["jobs"]
+    assert runs_again(checked, {"again", "gather", "verdict"}) == {"again", "gather", "verdict"}
+    assert "again" in needs_of(checked, "gather") and "gather" in needs_of(checked, "verdict")
+    # In a product's pipeline, the decision, which needs the whole of it.
+    pipeline = workflow("org-pull-request.yml")["jobs"]
+    assert pipeline["test-first"]["uses"].startswith("DiluxOne/.github/.github/workflows/test-first.yml@")
+    again = runs_again(pipeline, {"test-first"})
+    assert "auto-merge" in again and "test-first" in needs_of(pipeline, "auto-merge")
+    # Not the review: its verdict at the same head is reused, not paid again.
+    assert "review" not in again
+
+
+@pytest.mark.parametrize("current, starts", [("true", True), ("false", False)])
+def test_the_decision_starts_with_the_reviews_kept_outputs(tmp_path, monkeypatch, current, starts):
+    w = World(tmp_path, monkeypatch)
+    assert w.sweep() == AGAIN_ONCE
+    # Its `if:` as GitHub reads it in the second attempt: the review's result
+    # and outputs are the first's. It holds for a head that is still current.
+    said = {"github.event_name": "pull_request", "github.repository": "o/r", "needs.review.result": "success",
+            "needs.review.outputs.current": current, "needs.review.outputs.rate-limited": ""}
+    assert evaluate(workflow("org-pull-request.yml")["jobs"]["auto-merge"]["if"], said) is starts
+
+
+def test_a_whole_run_takes_the_decision_again_too(tmp_path, monkeypatch):
+    red = (VERDICT, GATHER)
+    w = World(tmp_path, monkeypatch, node=pr(checks(red)), red=red)
+    assert w.sweep() == WHOLE_ONCE
+    # In DiluxOne/.github the decision is in the engine's run, which every
+    # end of the pull request's run starts, a re-run's too.
+    engine, own = workflow("pull-request-engine.yml"), workflow("pull-request.yml")
+    started = (engine.get("on") or engine[True])["workflow_run"]
+    assert own["name"] in started["workflows"] and started["types"] == ["completed"]
+    assert "auto-merge" in engine["jobs"] and "test-first" in own["jobs"]
