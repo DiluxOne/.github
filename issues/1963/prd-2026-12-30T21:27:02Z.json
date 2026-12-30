@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 1963,
+  "prd_sha256": "5c69253fa9a8b91555294babe402f7b9afaaed6f30ddcf40aa6d75013ae5f68c",
+  "prd": "### Problem\n\n#1467 decided that a green minor or patch bump of a product merges on its evidence. For these it never happens, and they are mostly security updates: each one waits for the maintainer.\n\n### Scope\n\n- How the update type of Dependabot's pull request in a product is read, for an npm dependency whose signed block has no `update-type`.\n- The earlier version comes from the root `package-lock.json` at the pull request's base SHA, read from GitHub and never from the pull request's branch.\n- The dependency is looked up by its exact `dependency-name` among the lock's installed packages, at any depth. With one version there, that is the earlier one. With none, or with several different ones, it is unknown.\n- Both versions must be a plain `X.Y.Z`; any other form is unknown.\n- The comparison is #1942's: another major, or both `0.x` with another minor, or both `0.0.x` with another patch, is a major; an equal or lower new version is unknown.\n\n### Out of scope\n\n- Composer dependencies: #1942 has them.\n- The other conditions of #1467: who pushed the branch, the signature, the review, the required checks, a change to a workflow or a control. They stay as they are.\n- DiluxOne/.github's own Dependabot pull requests.\n- Major bumps: a person still merges them.\n\n### Acceptance criteria\n\nC1: Given Dependabot's signed commit with an npm dependency that has no `update-type` and `dependency-version` 11.0.31, and a `package-lock.json` at the base with that dependency only at 11.0.12, when the update type is read, then it is a patch and the merge is decided on its evidence, with no person asked for the type.\nC2: Given that same commit with the base's lock at 10.2.0, when the update type is read, then it is a major and a person merges it.\nC3: Given a base lock with two different versions of that dependency, or with none, when the update type is read, then it is unknown and a person merges it, as today.\nC4: Given a `package-lock.json` that cannot be read at the base commit, when the update type is read, then it is unknown and a person merges it, as today.\nC5: Given several dependencies in one pull request, when one of them is a major, then the whole pull request is a major.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T21:27:02Z",
+  "policy": "DiluxOne/.github@1c8b39ece2bc",
+  "blocked_by": [
+    "DiluxOne/.github#1942"
+  ]
+}
