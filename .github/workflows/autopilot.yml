@@ -562,6 +562,9 @@ jobs:
     outputs:
       rate-limited: ${{ steps.rate.outputs.reset }}
       go: ${{ steps.may.outputs.go || 'false' }}
+      # #1786: `true`, with no round, when the continue goes straight back
+      # to the second review of the workflow patch on the board.
+      review: ${{ steps.may.outputs.review }}
       # What it runs (#504): the mode it was called with, but `fix` for a
       # continue on a ready pull request whose review blocks.
       # A continue with no open autopilot pull request is a start (#535).
@@ -870,6 +873,15 @@ jobs:
                      refusal_fix_head: $refusal_fix_head, respec_head: $respec_head, lost_round: $lost_round, lost_since: $lost_since}
                     + (if $queue_fix then {dequeued: true, queue_failed: true, queue_drops: $queue_drops} else {} end))}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
+            # #1786: the second review of the workflow patch on its board
+            # gave no answer at this head (`workflows_review_retry`): the
+            # continue asks it again, with no round, before anything
+            # next-step says. A decider's answer goes first, and a board
+            # that cannot be read is no retry.
+            if [ "$answered" != true ] && [ "$(python3 .dx-central/scripts/autopilot.py workflows-retry "$head" <<<"$board_json")" = true ]; then
+              echo "review=true" >> "$GITHUB_OUTPUT"
+              step='{"as": "continue"}'
+            fi
             case $(jq -r '.as // ""' <<<"$step") in
               fix)
                 as=fix; echo "#$PR: $(jq -r .why <<<"$step")"
@@ -962,10 +974,11 @@ jobs:
       # A comment older than that round's end but made while it worked
       # was never read, so it is still pending. A fix round that waited is
       # `superseded`'s (#820). Any read that fails, or scripts older
-      # than it, go on as before.
+      # than it, go on as before. Not for a workflow patch's review asked
+      # again (#1786), which reads no comment: the round after it does.
       - name: What is still pending
         id: pending
-        if: steps.what.outputs.go == 'true' && steps.what.outputs.pr != '' && (inputs.mode == 'continue' || inputs.mode == 'fix')
+        if: steps.what.outputs.go == 'true' && steps.what.outputs.pr != '' && steps.what.outputs.review != 'true' && (inputs.mode == 'continue' || inputs.mode == 'fix')
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           ASKED: ${{ inputs.mode }}
@@ -1123,6 +1136,8 @@ jobs:
           QUEUE_REASON: ${{ github.event.reason }}
           QUEUE_SENDER: ${{ github.event.sender.login }}
           QUEUE_HEAD: ${{ github.event.pull_request.head.sha }}
+          # #1786: the workflow patch's second review is asked again.
+          REVIEW: ${{ steps.what.outputs.review }}
           # #1706: the same three from the board, in place of the event's.
           SWEPT_QUEUE: ${{ steps.what.outputs.queue }}
           SWEPT_REASON: ${{ steps.what.outputs.queue_reason }}
@@ -1426,6 +1441,13 @@ jobs:
             if [ "$human" = true ]; then
               no_round "#$PR is a person's now (needs-human): the autopilot stays out." "a maintainer answers on the pull request, or takes it over"
             fi
+          fi
+          # #1786: past the same guards as a round, and before the caps: the
+          # workflow patch's second review gave no answer, and is asked
+          # again (jobs `workflows-review` and `workflows`). No round.
+          if [ "${REVIEW:-}" = true ]; then
+            echo "review=true" >> "$GITHUB_OUTPUT"
+            no_round "the second review of #$PR's workflow patch gave no answer" "it is asked again now, and the patch is pushed or refused on its answer"
           fi
           if [ "$MODE" = continue ] && [ "$AS" != start ]; then
             # may-continue counts the runs before this one, from the pull
@@ -4453,10 +4475,15 @@ jobs:
   # Claude keys and no token that may write, runs none of the pull request's
   # code, and pushes nothing: `workflows`, which holds the token that may
   # write workflows and no Claude key, reads `verdict` and checks it again.
+  # With no answer it can read (the model did not run, failed, or read
+  # another patch or head) nothing is pushed or refused: `workflows` marks
+  # it on the board (`workflows_review_retry`) and continues, and `prep`
+  # sends that continue straight back here (its `review` output), with no
+  # round, three tries in all; then the board says the engine has a gap.
   workflows-review:
     name: Autopilot · the workflow patch's second review
     needs: [prep, apply]
-    if: ${{ !cancelled() && needs.apply.outputs.workflows == 'pending' && needs.apply.outputs.pr != '' }}
+    if: ${{ !cancelled() && (needs.prep.outputs.review == 'true' || (needs.apply.outputs.workflows == 'pending' && needs.apply.outputs.pr != '')) }}
     runs-on: ubuntu-latest # fresh: it holds a key (#1529)
     timeout-minutes: 30
     permissions: {}
@@ -4504,7 +4531,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           NUMBER: ${{ needs.prep.outputs.issue }}
-          PR: ${{ needs.apply.outputs.pr }}
+          PR: ${{ needs.apply.outputs.pr || needs.prep.outputs.pr }}
         run: |
           set -euo pipefail
           WORKDIR="$RUNNER_TEMP/head" PATCH="$RUNNER_TEMP/artifact/workflows.patch" BRIEF="$GITHUB_WORKSPACE/.dx-central/workflows-brief.md" \
@@ -4563,6 +4590,9 @@ jobs:
         if: ${{ !cancelled() && steps.ask.outputs.ask == 'true' }}
         env:
           ANSWER: ${{ steps.model.outputs.structured_output }}
+          LOG: ${{ steps.model.outputs.execution_file }}
+          LOADED: ${{ steps.token.outputs.loaded }}
+          TOKEN: ${{ steps.token.outputs.verdict }}
           SHA256: ${{ steps.ask.outputs.sha256 }}
           HEAD: ${{ steps.ask.outputs.head }}
           FILES: ${{ steps.ask.outputs.files }}
@@ -4604,7 +4634,7 @@ jobs:
   workflows:
     name: Autopilot · the workflow patch
     needs: [prep, apply, workflows-review]
-    if: ${{ always() && needs.apply.outputs.workflows == 'pending' && needs.apply.outputs.pr != '' }}
+    if: ${{ always() && (needs.prep.outputs.review == 'true' || (needs.apply.outputs.workflows == 'pending' && needs.apply.outputs.pr != '')) }}
     runs-on: ubuntu-latest # fresh: it holds the key that may write workflows (#287)
     timeout-minutes: 10
     permissions: {}
@@ -4657,7 +4687,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           NUMBER: ${{ needs.prep.outputs.issue }}
-          PR: ${{ needs.apply.outputs.pr }}
+          PR: ${{ needs.apply.outputs.pr || needs.prep.outputs.pr }}
           VERDICT: ${{ needs.workflows-review.outputs.verdict }}
         run: |
           set -euo pipefail
@@ -4684,7 +4714,7 @@ jobs:
           GH_TOKEN: ${{ steps.bot.outputs.token }}
           WF_TOKEN: ${{ steps.wf.outputs.token }}
           NUMBER: ${{ needs.prep.outputs.issue }}
-          PR: ${{ needs.apply.outputs.pr }}
+          PR: ${{ needs.apply.outputs.pr || needs.prep.outputs.pr }}
           HEAD: ${{ steps.check.outputs.head }}
           BRANCH: ${{ steps.check.outputs.branch }}
         run: |

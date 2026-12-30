@@ -381,6 +381,7 @@ import sys
 import tempfile
 import time
 import urllib.parse
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -2676,7 +2677,7 @@ WF_BOARD_MAX = 16000
 
 def workflows_read(entry, path, comments):
     """The patch the board's `workflows` entry names, as text, or None when
-    no copy of it hashes to the entry's sha256: its own `patch_b64`, the
+    no copy of it hashes to the entry's sha256: its own (`patch_b64`), the
     file at `path` (the round's artifact), or dilux-bot's own marked comment
     of an entry from before #1304 (`comments`, a call that reads them)."""
     sha = str(entry.get("sha256") or "")
@@ -2688,10 +2689,14 @@ def workflows_read(entry, path, comments):
             return data.decode("utf-8")
         except UnicodeDecodeError:
             return None
-    if entry.get("patch_b64"):
+    # `patch_z64`: one too large to keep as it is, whose second review is
+    # asked again (#1786).
+    for key, unpack in (("patch_b64", bytes), ("patch_z64", zlib.decompress)):
+        if not entry.get(key):
+            continue
         try:
-            got = good(base64.b64decode(str(entry["patch_b64"]), validate=True))
-        except ValueError:
+            got = good(unpack(base64.b64decode(str(entry[key]), validate=True)))
+        except (ValueError, zlib.error):
             got = None
         if got is not None:
             return got
@@ -3004,14 +3009,18 @@ def workflows_answers(data, files):
     return out
 
 
-def workflows_said(answer, sha, head, files):
+def workflows_said(answer, sha, head, files, reset=0):
     """The `workflows-review` job's verdict (#1786), from the model's ANSWER
     (JSON): bound to the patch's SHA and the HEAD it was asked about, or
-    {"error": why} when it gave none, or none that can be read. Pure."""
+    {"error": why} when it gave none, or none that can be read, with the
+    RESET of the usage limit that refused the model (#1330), if one did.
+    Pure."""
     try:
         data = json.loads(answer or "null")
     except ValueError:
         data = {}
+    if data is None and reset:
+        return {"error": "the model's usage limit was reached", "reset": int(reset)}
     if data is None:
         return {"error": "the second review did not run, or gave no answer"}
     answers = workflows_answers(data, files)
@@ -3026,7 +3035,8 @@ def workflows_second(text, sha, head, files):
     when it answers `asks: yes` and `exposes: no` for each of them; `no`
     when it answers anything else, WHY a line for each file refused; `again` when it says nothing of this
     patch at this head: missing, an error, unreadable, or bound to another
-    patch or head. Pure."""
+    patch or head (its verdict then carries the model's `reset`, or
+    nothing). Pure."""
     try:
         verdict = json.loads(text or "null")
     except ValueError:
@@ -3034,7 +3044,7 @@ def workflows_second(text, sha, head, files):
     if not isinstance(verdict, dict):
         return "again", "the second review did not run", {}
     if verdict.get("error"):
-        return "again", one_line(verdict["error"]), {}
+        return "again", one_line(verdict["error"]), {"reset": model_reset(verdict)}
     if not sha or not head or verdict.get("sha256") != sha or verdict.get("head") != head:
         return "again", "the second review read another patch, or another head", {}
     answers = workflows_answers(verdict, files)
@@ -3048,6 +3058,58 @@ def workflows_second(text, sha, head, files):
         + [f"whether it could expose a secret or misuse the job's write permission: {a['exposes']}"] * (a["exposes"] != "no"))
         + (f" ({a['why']})" if a["why"] else "") for a in answers if (a["asks"], a["exposes"]) != ("yes", "no")]
     return "no", refused, verdict
+
+
+# #1786: how many times the second review of one patch at one head is asked
+# when it gives no answer, before the board says it waits on the engine.
+WF_REVIEW_TRIES = 3
+
+
+def workflows_review_due(board, head):
+    """Whether a continue goes straight back to the second review of the
+    workflow patch (#1786 C3): BOARD, the pull request's, holds the patch and
+    the mark that its review gave no answer (`workflows_review_retry`), for
+    this very patch and HEAD, fewer than WF_REVIEW_TRIES times. Pure."""
+    board = board if isinstance(board, dict) else {}
+    entry, mark = board.get("workflows"), board.get("workflows_review_retry")
+    if not isinstance(entry, dict) or not isinstance(mark, dict) or not (entry.get("patch_b64") or entry.get("patch_z64")):
+        return False
+    same = bool(head and entry.get("sha256")) and (mark.get("sha256"), mark.get("head")) == (entry["sha256"], head)
+    return same and isinstance(mark.get("tries"), int) and mark["tries"] < WF_REVIEW_TRIES
+
+
+def workflows_review_again(repo, pr, st, entry, patch, head, why, reset=0):
+    """The second review of PR's workflow patch gave no answer about it at
+    HEAD (#1786 C3: it did not run, failed, could not be read, or read
+    another patch or head): nothing is pushed and nothing refused. The patch
+    stays on the board ST, with `workflows_review_retry` {sha256, head,
+    tries, why}, and the continue asks the review again with no round
+    (workflows_review_due). At a usage limit that resets at RESET the hourly
+    sweep continues it then (#1330), and no try is spent. After
+    WF_REVIEW_TRIES the board says it waits on the engine; nobody is asked."""
+    mark = st.get("workflows_review_retry") if isinstance(st.get("workflows_review_retry"), dict) else {}
+    sha = entry.get("sha256", "")
+    tries = mark.get("tries") if (mark.get("sha256"), mark.get("head")) == (sha, head) and isinstance(mark.get("tries"), int) else 0
+    tries += 0 if reset else 1
+    keys = {"workflows_review_retry": {"sha256": sha, "head": head, "tries": tries, "why": why}}
+    if not entry.get("patch_b64"):
+        # The next run has no artifact of this one: a patch larger than the
+        # board holds as it is (WF_BOARD_MAX) is kept there compressed.
+        packed = zlib.compress(patch.encode("utf-8"), 9)
+        if len(packed) <= WF_BOARD_MAX:
+            keys["workflows"] = dict(entry, patch_z64=base64.b64encode(packed).decode())
+    if reset:
+        keys.update(model_limited={"reset": int(reset), "job": "workflows"}, waits=model_waits(reset))
+    set_board(repo, pr, "pr", **keys)
+    print(f"#{pr}'s workflow patch is not pushed: {why} (try {tries} of {WF_REVIEW_TRIES}). It stays on the board.")
+    if reset:
+        print(f"The hourly sweep continues it after {model_when(reset)}.")
+    elif tries < WF_REVIEW_TRIES:
+        workflows_continue(repo, pr)
+    else:
+        no_round_write(repo, pr, "pr", f"the second review of its workflow patch gave no answer {tries} times ({why})",
+                       "the engine asks it again on its next run: this is a gap of the engine, not a step anyone here has to take")
+    return 0
 
 
 def workflows_reviewed(patch, lines, head, review):
@@ -3077,7 +3139,7 @@ def workflows_refuse(repo, pr, entry, patch, lines, rc, review=None):
         redo["review"] = True
     if patch and len(patch.encode("utf-8")) <= WF_BOARD_MAX:
         redo["patch_b64"] = base64.b64encode(patch.encode("utf-8")).decode()
-    set_board(repo, pr, "pr", workflows=None, workflows_refused=refused, workflows_redo=redo, **({"workflows_asked": review} if review else {}))
+    set_board(repo, pr, "pr", workflows=None, workflows_refused=refused, workflows_redo=redo, workflows_review_retry=None, **({"workflows_asked": review} if review else {}))
     workflows_continue(repo, pr)
     print(f"#{pr}'s workflow patch is not pushed (exit {rc}): a fix round names it.\n" + "\n".join(lines))
     return 0
@@ -3097,6 +3159,24 @@ def no_round_waits(why, next_step, before):
     if str(before.get("url") or "").startswith("https://github.com/"):
         out["url"] = before["url"]
     return out
+
+
+def no_round_write(repo, target, item, why, nxt):
+    """no_round_waits written on TARGET's board (an ITEM, pr or issue), as
+    its `waits`, with when (#1304 C5): raised when it cannot be."""
+    st, intact = board_state(repo, target, item)
+    before = st.get("waits") if intact else None
+    waits = no_round_waits(why, nxt, before)
+    # Written again each time, with when: the same reason mentions
+    # nobody twice (receipts.py waits, by its step), and the board's
+    # change resets the sweep's idle time (#1304 C6), so a reason that
+    # holds is tried again only after 48 hours, never every hour.
+    waits["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    env = dict(_board_env(repo, target, item), WAITS_JSON=json.dumps(waits))
+    r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=env, capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"#{target}'s board could not say why no round started: {(r.stderr or r.stdout).strip()[:200]}")
+    print(f"#{target}'s board: no round started: {why}. Next: {nxt}.")
 
 
 def runner_lost(work_result, agent_outcome):
@@ -23564,6 +23644,8 @@ def main(argv):
             files = workflows_runs_named(lines, prd)
             if files:
                 said, why, review = workflows_second(os.environ.get("VERDICT", ""), hashlib.sha256(patch.encode("utf-8")).hexdigest(), head, files)
+                if said == "again":
+                    return workflows_review_again(repo, pr, st, entry, patch, head, why, review.get("reset") or 0)
                 if said == "no":
                     return workflows_refuse(repo, pr, entry, patch, why, rc, review=workflows_reviewed(patch, lines, head, review))
                 asked = lines if said == "go" else []
@@ -23582,6 +23664,14 @@ def main(argv):
                   "and the second review is asked for it at the head.\n" + "\n".join(asked))
         else:
             print(f"#{pr}'s workflow patch widens nothing: it is pushed onto {head}.")
+        return 0
+    if argv[:1] == ["workflows-retry"] and len(argv) == 2:
+        # #1786 C3: the board on stdin (JSON) and the pull request's HEAD:
+        # `true` when a continue goes back to the patch's second review.
+        try:
+            print("true" if workflows_review_due(json.load(sys.stdin), argv[1]) else "false")
+        except ValueError:
+            print("false")
         return 0
     if argv[:1] == ["workflows-ask"]:
         # #1786: the `workflows-review` job of autopilot.yml, before the
@@ -23609,9 +23699,14 @@ def main(argv):
         # #1786: the model's answer (ANSWER, its structured output) as the
         # `workflows-review` job's `verdict`, bound to the SHA256 and HEAD
         # `workflows-ask` gave, for its FILES; `error` when it gave none
-        # that can be read. The job's output is all the push reads.
+        # that can be read, with the `reset` of the usage limit that LOG,
+        # the model's execution file, shows (#1330), but when another of the
+        # tokens LOADED may still have room (#1400: TOKEN, the chooser's
+        # verdict, is not `wait`): the next try takes that one. The job's
+        # output is all the push reads.
+        spent = os.environ.get("TOKEN") == "wait" or os.environ.get("LOADED", "") in ("", "0", "1")
         said = workflows_said(os.environ.get("ANSWER", ""), os.environ.get("SHA256", ""), os.environ.get("HEAD", ""),
-                              json.loads(os.environ.get("FILES") or "[]"))
+                              json.loads(os.environ.get("FILES") or "[]"), model_limit_files([os.environ.get("LOG", "")]) if spent else 0)
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
             fh.write(f"verdict={json.dumps(said, separators=(',', ':'))}\n")
         print(said.get("error") or "\n".join(f"{a['path']}: asked for: {a['asks']}; exposes: {a['exposes']}; {a['why']}" for a in said["files"]))
@@ -23644,7 +23739,7 @@ def main(argv):
             return 0
         st, _ = board_state(repo, pr, "pr")
         entry = st.get("workflows") if isinstance(st.get("workflows"), dict) else {}
-        set_board(repo, pr, "pr", workflows=None, workflows_applied=workflows_done(st, entry, commit))
+        set_board(repo, pr, "pr", workflows=None, workflows_review_retry=None, workflows_applied=workflows_done(st, entry, commit))
         workflows_continue(repo, pr)
         print(f"Pushed {commit}: the workflow patch of #{pr}.")
         return 0
@@ -23785,19 +23880,7 @@ def main(argv):
         if not target or not why:
             print("No item to write on, or no reason: nothing written.")
             return 0
-        st, intact = board_state(repo, target, item)
-        before = st.get("waits") if intact else None
-        waits = no_round_waits(why, nxt or "the autopilot goes on at its next event", before)
-        # Written again each time, with when: the same reason mentions
-        # nobody twice (receipts.py waits, by its step), and the board's
-        # change resets the sweep's idle time (#1304 C6), so a reason that
-        # holds is tried again only after 48 hours, never every hour.
-        waits["at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        env = dict(_board_env(repo, target, item), WAITS_JSON=json.dumps(waits))
-        r = subprocess.run([sys.executable, os.path.join(HERE, "receipts.py"), "waits"], env=env, capture_output=True, text=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"#{target}'s board could not say why no round started: {(r.stderr or r.stdout).strip()[:200]}")
-        print(f"#{target}'s board: no round started: {why}. Next: {nxt}.")
+        no_round_write(repo, target, item, why, nxt or "the autopilot goes on at its next event")
         return 0
     if argv[:1] == ["may-continue"]:
         info = pr_json(repo, pr, "body,labels,isDraft,state")

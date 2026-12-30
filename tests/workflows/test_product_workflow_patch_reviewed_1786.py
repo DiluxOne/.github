@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests" / "workflows"))
+import steps  # noqa: E402
 import test_autopilot_workflow_widening as widening  # noqa: E402
 from accepted_fx import seal  # noqa: E402
 from test_autopilot_workflow_widening import HELD, board  # noqa: E402
@@ -221,3 +222,197 @@ def test_c2_one_file_refused_refuses_the_whole_patch():
                                          "summary": "s"}), "s", "h", two)
     got, why, _ = ap.workflows_second(json.dumps(said), "s", "h", two)
     assert got == "no" and two[1] in "; ".join(why) and FILE not in "; ".join(why)
+
+
+# --- C3: no answer: not pushed, and the review is asked again, for free ------
+
+def counts(st):
+    return {k: st.get(k) for k in ("runs", "rounds", "queue_rounds")}
+
+
+def due(r):
+    """What the "may it run" job reads: whether the continue goes straight
+    back to the review."""
+    head = r.pr["headRefOid"]
+    return r.ap.workflows_review_due(board(r.fx, 8), head)
+
+
+def test_c3_no_answer_pushes_nothing_and_asks_again_with_no_round(tmp_path, monkeypatch):
+    unread = [{"files": []}, answer(asks="maybe"), answer(path="other.yml"), "{not json", [], {"files": [YES["files"][0], answer(asks="no")["files"][0]]}]
+    for i, given in enumerate(["", "null", *unread, None, "not a verdict"]):
+        (tmp_path / str(i)).mkdir()
+        r = Reviewed(tmp_path / str(i), monkeypatch)
+        asked = r.ask()
+        # None: the review's job never wrote its output; the last, a broken one.
+        verdict = "" if given is None else given if given == "not a verdict" else r.verdict(asked, given)
+        before = counts(board(r.fx, 8))
+        o = r.judge(verdict)
+        assert o.get("go") != "true" and r.pushed == [], given
+        st = board(r.fx, 8)
+        assert st["workflows"]["sha256"] == r.sha, "the patch stays on the board"
+        assert not {"workflows_refused", "workflows_redo", "workflows_asked"} & set(st), "no refusal"
+        mark = st["workflows_review_retry"]
+        assert (mark["sha256"], mark["head"], mark["tries"]) == (r.sha, r.base, 1) and mark["why"]
+        assert "autopilot:continue" in r.labels["7"] and counts(st) == before
+        assert due(r) is True
+        r.nobody_called()
+
+
+def test_c3_the_retry_reads_the_patch_from_the_board_and_a_yes_then_pushes_it(tmp_path, monkeypatch):
+    r = Reviewed(tmp_path, monkeypatch)
+    r.judge("")
+    # The next run has no artifact of the round: the board holds the patch.
+    (tmp_path / "workflows.patch").unlink()
+    asked = r.ask()
+    assert asked["ask"] == "true" and asked["sha256"] == r.sha
+    verdict = r.verdict(asked, YES)
+    o = r._said("workflows-check", VERDICT=verdict, WORKDIR=str(tmp_path / "head2"))
+    assert o.get("go") == "true"
+    monkeypatch.setenv("WORKDIR", str(tmp_path / "head2"))
+    assert r.push_it(o, verdict) == 0 and len(r.pushed) == 1
+    st = board(r.fx, 8)
+    assert "workflows" not in st and "workflows_review_retry" not in st
+
+
+def test_c3_a_patch_larger_than_the_board_holds_is_kept_for_the_retry(tmp_path, monkeypatch):
+    long = CHANGED + "".join(f"      # a long comment about the build, line {i}\n" for i in range(600))
+    r = Reviewed(tmp_path, monkeypatch, after=long)
+    assert len(r.patch) > r.ap.WF_BOARD_MAX
+    r.judge("")
+    (tmp_path / "workflows.patch").unlink()
+    assert due(r) is True and r.ask()["sha256"] == r.sha
+
+
+def test_c3_three_tries_then_the_board_names_the_engines_gap_and_asks_nobody(tmp_path, monkeypatch):
+    r = Reviewed(tmp_path, monkeypatch)
+    for n in (1, 2, 3):
+        r.labels["7"].clear()
+        r._said("workflows-check", VERDICT="", WORKDIR=str(tmp_path / f"head{n}"))
+        assert board(r.fx, 8)["workflows_review_retry"]["tries"] == n
+        assert ("autopilot:continue" in r.labels["7"]) is (n < 3)
+    st = board(r.fx, 8)
+    assert due(r) is False and st["workflows"]["sha256"] == r.sha
+    assert "gap of the engine" in st["waits"]["what"] and "who" not in st["waits"] and "@" not in st["waits"]["what"]
+    r.nobody_called()
+
+
+def test_c3_the_models_usage_limit_is_waited_for_and_spends_no_try(tmp_path, monkeypatch):
+    r = Reviewed(tmp_path, monkeypatch)
+    log = tmp_path / "log.json"
+    log.write_text(json.dumps([{"type": "result", "is_error": True, "result": "You've hit your weekly limit · resets 7am (UTC)"}]), encoding="utf-8")
+    asked = r.ask()
+    verdict = r.verdict(asked, "", LOG=str(log), LOADED="1", TOKEN="use")
+    r.judge(verdict)
+    st = board(r.fx, 8)
+    assert r.ap.model_reset(st["model_limited"]) and st["waits"]["role"] == r.ap.MODEL_WHO
+    assert st["workflows_review_retry"]["tries"] == 0 and due(r) is True
+    assert "autopilot:continue" not in r.labels["7"], "the hourly sweep asks for it after the reset"
+    # Another token is loaded: the retry takes it now.
+    assert "reset" not in json.loads(r.verdict(asked, "", LOG=str(log), LOADED="2", TOKEN="use"))
+    assert "reset" in json.loads(r.verdict(asked, "", LOG=str(log), LOADED="2", TOKEN="wait"))
+
+
+def test_c3_only_this_patch_at_this_head_goes_back_to_the_review():
+    ap = widening.autopilot()
+    entry, mark = {"sha256": "s", "patch_b64": "eA=="}, {"sha256": "s", "head": "h", "tries": 1}
+    st = {"workflows": entry, "workflows_review_retry": mark}
+    assert ap.workflows_review_due(st, "h") is True
+    assert ap.workflows_review_due(st, "i") is False
+    for other in ({}, None, {"workflows": entry}, {"workflows_review_retry": mark}, dict(st, workflows_review_retry=dict(mark, sha256="t")),
+                  dict(st, workflows_review_retry=dict(mark, tries=3)), dict(st, workflows_review_retry=dict(mark, tries="x")),
+                  dict(st, workflows={"sha256": "s"}), dict(st, workflows="s")):
+        assert ap.workflows_review_due(other, "h") is False, other
+
+
+GH = r'''
+import json, os, subprocess, sys
+args, got = sys.argv[1:], {}
+if args[:2] == ["issue", "view"]:
+    got = {"closedByPullRequestsReferences": [{"number": 8}], "state": "OPEN", "body": "b", "labels": [{"name": "accepted"}]}
+elif args[:2] == ["pr", "view"]:
+    got = {"state": "OPEN", "isDraft": True, "headRefOid": "h" * 40, "mergeStateStatus": "BEHIND", "headRefName": "feat/7-x", "body": "b",
+           "labels": [{"name": n} for n in os.environ["PR_LABELS"].split(",")], "author": {"login": "app/dilux-bot"}, "comments": []}
+elif args[:1] == ["api"]:
+    sys.exit(1)
+if "--jq" in args:
+    sys.exit(subprocess.run(["jq", "-r", args[args.index("--jq") + 1]], input=json.dumps(got), text=True).returncode)
+print(json.dumps(got))
+'''
+# The helpers `may` calls before it routes, stood in; the board's reason runs
+# as written.
+MAY = """import subprocess, sys
+def no_round_waits(): pass
+def unaccepted(): pass
+cmd = sys.argv[1]
+if cmd == "lane": print("human-issue")
+elif cmd == "no-round": sys.exit(subprocess.run([sys.executable, {real!r}, cmd]).returncode)
+elif cmd == "may-continue": print("the cap is 5"); sys.exit(1)
+"""
+
+
+def world(tmp_path, tries, labels="autopilot"):
+    fx = tmp_path / "fx"
+    fx.mkdir(parents=True)
+    fake = tmp_path / "fake_gh.py"
+    fake.write_text(GH, encoding="utf-8")
+    env = {"RECEIPTS_FIXTURE": str(fx), "DX_BOT_APP": "dilux-bot", "DX_BOT_LOGIN": "dilux-bot[bot]", "PR_LABELS": labels}
+    stubs = {"gh": f'exec python3 -I "{fake}" "$@"', "sleep": ""}
+    state = {"workflows": {"sha256": "s", "patch_b64": "eA=="}, "workflows_review_retry": {"sha256": "s", "head": "h" * 40, "tries": tries}}
+    put = " ".join(f"'{k}={json.dumps(v)}'" for k, v in state.items())
+    steps.run({"run": f"ITEM=pr NUMBER=8 python3 .dx-central/scripts/receipts.py state set {put}"}, tmp_path, stubs=stubs, env=env)
+    return fx, env, stubs
+
+
+def test_c3_the_continue_goes_straight_back_to_the_review(tmp_path):
+    for name, tries, sent in (("again", 1, True), ("spent", 3, False)):
+        fx, env, stubs = world(tmp_path / name, tries)
+        ran = steps.run(steps.step("autopilot.yml", "what", job="prep"), tmp_path / name, stubs=stubs, env=dict(env, MODE="continue", ISSUE="7", PR=""))
+        assert ran.code == 0, ran.stdout + ran.stderr
+        assert ran.output["pr"] == "8" and ran.output["issue"] == "7"
+        assert (ran.output.get("review") == "true") is sent, name
+        if sent:
+            # Not the update of a branch behind main first, nor a fix round.
+            assert ran.output["mode"] == "continue" and ran.output["go"] == "true"
+
+
+def may(tmp_path, labels="autopilot", review="true"):
+    fx, env, stubs = world(tmp_path, 1, labels)
+    files = {".dx-central/scripts/autopilot.py": MAY.format(real=str(ROOT / "scripts" / "autopilot.py")),
+             ".dx-central/scripts/receipts.py": "import sys\nprint('match' if sys.argv[1] == 'verify-prd' else '')\n"}
+    (tmp_path / "work" / ".dx-central").unlink()
+    ctx = {"inputs.mode": "continue", "steps.what.outputs.mode": "continue", "steps.what.outputs.issue": "7", "steps.what.outputs.pr": "8",
+           "steps.what.outputs.review": review}
+    s = steps.step("autopilot.yml", "may", job="prep")
+    ctx[s["env"]["QUEUE"].strip()[3:-2].strip()] = "false"
+    return fx, steps.run(s, tmp_path, stubs=stubs, files=files, central=False, env=env, exprs=ctx)
+
+
+def test_c3_the_retry_counts_no_round_and_keeps_every_guard(tmp_path):
+    fx, ran = may(tmp_path / "goes")
+    assert ran.code == 0, ran.stdout + ran.stderr
+    # No round: `go` is what counts one and starts the agent.
+    assert ran.output.get("go") == "false" and ran.output.get("review") == "true"
+    assert "second review" in board(fx, 8)["waits"]["what"]
+    prep = {s.get("name"): s for s in steps.workflow("autopilot.yml")["jobs"]["prep"]["steps"]}
+    assert "steps.may.outputs.go == 'true'" in prep["Count the round or the run"]["if"]
+    assert "steps.what.outputs.review != 'true'" in prep["What is still pending"]["if"]
+    # A pull request a person has is left to them, retry or not.
+    _, held = may(tmp_path / "held", labels="autopilot,needs-human")
+    assert held.output.get("go") == "false" and "review" not in held.output
+    # Without the mark, the continue's own rules decide, as before.
+    _, usual = may(tmp_path / "usual", review="")
+    assert "review" not in usual.output and "No continue" in usual.stdout
+
+
+def test_c3_the_two_jobs_run_on_the_retry_alone():
+    jobs = steps.workflow("autopilot.yml")["jobs"]
+    assert jobs["prep"]["outputs"]["review"] == "${{ steps.may.outputs.review }}"
+    ctx = {"needs.prep.outputs.review": "", "needs.apply.outputs.workflows": "", "needs.apply.outputs.pr": "", "needs.prep.outputs.pr": "8"}
+    for name in ("workflows-review", "workflows"):
+        runs = lambda **k: bool(steps.evaluate(jobs[name]["if"].strip()[3:-2], dict(ctx, **{f"needs.{a.replace('__', '.outputs.')}": v for a, v in k.items()})))
+        assert runs(prep__review="true") and runs(apply__workflows="pending", apply__pr="8")
+        assert not runs() and not runs(apply__workflows="none", apply__pr="8") and not runs(apply__workflows="pending")
+        prs = {s["env"]["PR"] for s in jobs[name]["steps"] if "PR" in (s.get("env") or {})}
+        assert prs == {"${{ needs.apply.outputs.pr || needs.prep.outputs.pr }}"}, name
+    # A review that failed or was skipped never stops the push's own check.
+    assert "always()" in jobs["workflows"]["if"]
