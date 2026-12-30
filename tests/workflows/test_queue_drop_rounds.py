@@ -216,3 +216,36 @@ def test_c5_the_sweeps_round_passes_the_same_gate(tmp_path, queue_rounds, go):
 def test_c5_a_continue_that_answers_no_drop_counts_a_run_alone(tmp_path):
     st = count(tmp_path, queue=False, mode="continue", rounds=3, runs=ran_of(1))
     assert st["rounds"] == 3 and "queue_rounds" not in st and len(st["runs"]) == 2, st
+
+
+@pytest.mark.parametrize("mode, swept", BOTH)
+def test_c6_the_round_that_answers_a_drop_counts_against_the_runs(tmp_path, mode, swept):
+    st = count(tmp_path, mode=mode, swept=swept, rounds=5, runs=ran_of(2))
+    assert autopilot.run_numbers(st) == (4, 3), st
+
+
+def test_c6_past_the_cap_of_runs_no_round_starts_for_the_drop(tmp_path):
+    cap = autopilot.autonomy.policy_in_force()["autopilot-runs"]
+    ran = gate(tmp_path, rounds=rounds(), runs=ran_of(cap))
+    assert ran.output["go"] == "false" and needs_human(ran)
+    # `/autopilot more` raises that cap (#856), and the round starts.
+    more = gate(tmp_path / "more", rounds=rounds(), runs=ran_of(cap), extensions=[{"by": "boss", "at": "2026-12-12T17:33:15Z", "comment": "u"}])
+    assert more.output["go"] == "true"
+
+
+def test_c6_a_round_for_a_review_counts_no_run_as_before(tmp_path):
+    assert len(count(tmp_path, queue=False, rounds=3, runs=ran_of(1))["runs"]) == 1
+
+
+def test_c6_a_drops_round_the_model_refused_is_not_counted(tmp_path, monkeypatch):
+    """The model's usage limit refused its agent (#1330): it never ran."""
+    after = count(tmp_path, rounds=3, queue_rounds=1, runs=ran_of(1))
+    wrote = {}
+    monkeypatch.setattr(autopilot, "board_state", lambda *_: (after, True))
+    monkeypatch.setattr(autopilot, "set_board", lambda *_, **keys: wrote.update(keys))
+    monkeypatch.setenv("RUNS", "2")
+    monkeypatch.setenv("ROUND", "4")
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    autopilot.model_limited_end("o/r", 7, 9, "fix", 4102444800)
+    assert wrote.get("queue_rounds") == 1 and "rounds" not in wrote, wrote
+    assert [r["free"] for r in wrote["runs"]] == [False, True], wrote

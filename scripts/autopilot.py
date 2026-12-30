@@ -131,7 +131,8 @@
                              PR's board, free when the issue's board says
                              `answered` or `catchup`, which it clears;
                              QUEUE true, a round that answers a drop of the
-                             merge queue, apart from the fix rounds (#1736)
+                             merge queue, apart from the fix rounds, and a
+                             run in either mode (#1736)
   autopilot.py work-log      the path of the agent's execution log for the
                              work, found wherever it is (WORK_LOG: the
                              action's output; else the file it writes; else
@@ -1636,7 +1637,8 @@ def free_end(mode, stopped, asked, lost, held_back, refused, model_limited=False
     runner was lost (#479), its `make pre-pr` held `ready` back (#673), or
     apply-and-end refused its commits because they do not build on the
     branch as GitHub has it (#856 C1: `refused`, the engine's race, never
-    the agent's fault). Never a fix round (no run on the board) nor a run
+    the agent's fault). Never a fix round (no run on the board, or, #1736,
+    one that answered a drop of the merge queue, which counts) nor a run
     the agent ended itself with a stop or a question. A run the model
     refused for its usage limit (#1330, `model_limited`) is free whatever
     its mode: the agent never ran (a continue's fix round counts a run).
@@ -18749,7 +18751,7 @@ def model_limited_end(repo, number, pr, mode, reset):
     (#1330): `model_limited` {reset, job: MODE} and its wait on the pull
     request's board (the issue's when none exists yet), the run free (a
     continue's fix round counts one), a fix round's `rounds` put back to
-    ROUND - 1, no `needs-human` and no comment: the hourly sweep asks the
+    ROUND - 1 (a drop's `queue_rounds` by one, #1736), no `needs-human` and no comment: the hourly sweep asks the
     continue once the reset passed. None when the board cannot be written:
     the end goes on as before, and a person sees it."""
     value = {"reset": int(reset), "job": mode or "run"}
@@ -18765,6 +18767,9 @@ def model_limited_end(repo, number, pr, mode, reset):
                 freed = freed_runs(st, runs_n, free_end(mode, False, False, False, False, False, model_limited=True))
                 if freed is not None:
                     changes["runs"] = freed
+                    if any(r["n"] == runs_n and r.get("queue") for r in freed):
+                        # #1736: a drop's round is not spent either.
+                        changes["queue_rounds"] = max((st.get("queue_rounds") or 0) - 1, 0)
                 if mode == "fix" and round_n > 0 and st.get("rounds") == round_n:
                     changes["rounds"] = round_n - 1
             set_board(repo, pr, "pr", model_limited=value, waits=model_waits(reset), **changes)
@@ -21400,8 +21405,9 @@ def main(argv):
     if argv[:1] == ["count"]:
         # Before the agent runs (#479, #802): MODE fix counts round ROUND on
         # the pull request's board (QUEUE true, a round that answers a drop
-        # of the merge queue, as queue_round says); any other counts run RUNS, free when
-        # the issue's board says a maintainer answered the question
+        # of the merge queue, as queue_round says, and its run RUNS too, in
+        # either mode, #1736); any other counts run RUNS, free when the
+        # issue's board says a maintainer answered the question
         # (`answered`) or the sweep's continue only catches up with another
         # merge (`catchup`, #563), which it then clears: read once. `swept`
         # (#1519), read with them, marks the entry, which still counts.
@@ -21419,7 +21425,7 @@ def main(argv):
             kind, st = queue_round_now(repo, pr)
             if kind == "queue":
                 rounds = {"queue_rounds": (st.get("queue_rounds") or 0) + 1}
-        if os.environ.get("MODE") == "fix":
+        if os.environ.get("MODE") == "fix" and not drop:
             set_board(repo, pr, "pr", round_running=running, **rounds, **stop_over())
             return 0
         flags = {}
@@ -21431,6 +21437,10 @@ def main(argv):
             print(f"#{pr}'s board's state was edited by hand: the run is not counted on it.", file=sys.stderr)
             return 3
         entry = run_entry(int(os.environ.get("RUNS") or 1), flags.get("answered"), flags.get("catchup"), flags.get("swept"))
+        if drop:
+            # #1736: a run that counts, however it started; `queue`, that
+            # `queue_rounds` has it (model_limited_end puts it back).
+            entry = {**entry, "free": False, **({"queue": True} if "queue_rounds" in rounds else {})}
         # #1196: the run a continue started after the agent's stop on a
         # failure of main: that stop is taken up, the sweep asks no more.
         resumed = {"main_red_stop": None} if os.environ.get("MODE") == "continue" and mine.get("main_red_stop") else {}

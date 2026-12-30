@@ -1653,7 +1653,9 @@ jobs:
       # after pushing still counts, so the caps hold. On the pull request's
       # board (#802, scripts/autopilot.py count): a fix round's number in
       # `rounds`, a run's entry in `runs`. By the mode it was called with: a
-      # continue's fix round (#504) is a run. A continue that a maintainer's
+      # continue's fix round (#504) is a run, and so is a round that answers
+      # a drop of the merge queue, in either mode, whose number goes in
+      # `queue_rounds` while one is left (#1736). A continue that a maintainer's
       # answer to the autopilot's own question started (review-reply.yml
       # sets `answered` on the issue's board before the continue) is free:
       # it does not count (#479); so is one that only catches up with
