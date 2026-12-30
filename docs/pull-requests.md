@@ -197,6 +197,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    is checked and pushed by the engine itself when it widens nothing
    (`no-widening.py workflow-patch`); one that widens is not pushed, and
    its next round gets the widening to drop. No person is asked for it.
+   In a product, one that changes what a job with a secret or a write
+   permission runs, in a file the accepted issue names, is pushed once a
+   second review approves it before the push (#1786,
+   [the model](model.md)).
    A draft whose board still holds a patch recorded before #1305, when a
    person's command pushed it, gets one round from the hourly sweep
    (#1323), which checks it and pushes it or refuses it the same way; a
