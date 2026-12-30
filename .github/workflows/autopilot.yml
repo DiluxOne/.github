@@ -4717,9 +4717,14 @@ jobs:
           PR: ${{ needs.apply.outputs.pr || needs.prep.outputs.pr }}
           HEAD: ${{ steps.check.outputs.head }}
           BRANCH: ${{ steps.check.outputs.branch }}
+          # #1786: when the second review let it through, the patch's hash
+          # and the head are held against its verdict once more.
+          REVIEWED: ${{ steps.check.outputs.reviewed }}
+          VERDICT: ${{ needs.workflows-review.outputs.verdict }}
         run: |
           set -euo pipefail
-          WORKDIR="$RUNNER_TEMP/head" python3 .dx-central/scripts/autopilot.py workflows-push
+          WORKDIR="$RUNNER_TEMP/head" PATCH="$RUNNER_TEMP/artifact/workflows.patch" \
+            python3 .dx-central/scripts/autopilot.py workflows-push
 
       # The job's spend of the App's shared budget, in its summary (#1200).
       - name: The API calls it spent

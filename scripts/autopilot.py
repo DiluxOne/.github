@@ -3075,6 +3075,36 @@ def workflows_second(text, sha, head, files):
     return "no", refused, verdict
 
 
+def workflows_committed(workdir, patch):
+    """Whether the commit at WORKDIR's HEAD is its parent with PATCH applied
+    and nothing else (#1786 C5): its tree against the one git makes of them
+    in an index of its own. Runs no code of the repository."""
+    if not patch:
+        return False
+    with tempfile.TemporaryDirectory() as d:
+        env = dict(os.environ, GIT_INDEX_FILE=os.path.join(d, "index"))
+        out = ""
+        for args, data in ((["read-tree", "HEAD^"], None), (["apply", "--cached", "-"], patch.encode("utf-8")), (["write-tree"], None)):
+            r = subprocess.run(["git", "-C", workdir, *args], capture_output=True, input=data, env=env)
+            if r.returncode != 0:
+                return False
+            out = r.stdout.decode().strip()
+    r = subprocess.run(["git", "-C", workdir, "rev-parse", "HEAD^{tree}"], capture_output=True, text=True)
+    return r.returncode == 0 and bool(out) and r.stdout.strip() == out
+
+
+def workflows_still_approved(text, patch, head, workdir):
+    """Whether TEXT, the second review's verdict, approves PATCH, hashed
+    again, on HEAD, and the commit to push is that patch alone (#1786 C5):
+    the last look, right before the push."""
+    try:
+        files = [a["path"] for a in json.loads(text)["files"]]
+    except (ValueError, KeyError, TypeError):
+        return False
+    sha = hashlib.sha256((patch or "").encode("utf-8")).hexdigest()
+    return workflows_second(text, sha, head, files)[0] == "go" and workflows_committed(workdir, patch)
+
+
 # #1786: how many times the second review of one patch at one head is asked
 # when it gives no answer, before the board says it waits on the engine.
 WF_REVIEW_TRIES = 3
@@ -23737,6 +23767,18 @@ def main(argv):
         r = subprocess.run(["git", "-C", workdir, "rev-parse", "HEAD^"], capture_output=True, text=True)
         if r.returncode != 0 or r.stdout.strip() != head:
             raise RuntimeError(f"the checked commit is not on {head}: nothing is pushed")
+        if os.environ.get("REVIEWED") == "true":
+            # #1786 C5: `workflows-check` let it through on the second
+            # review's word (VERDICT): the patch is hashed again and held
+            # against the one, and the head, that review approved.
+            st, intact = board_state(repo, pr, "pr")
+            entry = st.get("workflows") if intact and isinstance(st.get("workflows"), dict) else {}
+            patch = workflows_read(entry, os.environ.get("PATCH", ""), lambda: issue_comments(repo, pr))
+            if not workflows_still_approved(os.environ.get("VERDICT", ""), patch, head, workdir):
+                if patch is None:
+                    print(f"::warning::#{pr}'s workflow patch could not be read again: nothing is pushed.")
+                    return 0
+                return workflows_review_again(repo, pr, st, entry, patch, head, "the patch or the head is not the one the second review approved")
         try:
             # #1348 C4: never a push into the merge queue. Its refusal says
             # its own reason (QUEUE_HOLD), never a moved branch.

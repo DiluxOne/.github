@@ -458,3 +458,63 @@ def test_c4_only_a_product_s_issue_accepted_by_a_person(tmp_path, monkeypatch):
     engine = autonomy.merge(autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {}, "DiluxOne/.github")
     monkeypatch.setattr(autonomy, "policy_in_force", lambda: engine)
     refused_unasked(r)
+
+
+# --- C5: another patch or head than the one approved: not pushed -------------
+
+def test_c5_the_check_refuses_a_verdict_of_another_patch_or_head(tmp_path, monkeypatch):
+    for name, change in (("patch", {"sha256": "0" * 64}), ("head", {"head": "0" * 40})):
+        (tmp_path / name).mkdir()
+        r = Reviewed(tmp_path / name, monkeypatch)
+        verdict = dict(json.loads(r.verdict(r.ask(), YES)), **change)
+        o = r.judge(json.dumps(verdict))
+        assert o.get("go") != "true" and r.pushed == [], name
+        st = board(r.fx, 8)
+        # Stale, not a no: asked again about the patch and head as they are.
+        assert "workflows_refused" not in st and st["workflows_review_retry"]["head"] == r.base
+
+
+def test_c5_a_head_that_moved_after_the_review_is_not_pushed_onto(tmp_path, monkeypatch):
+    r = Reviewed(tmp_path, monkeypatch)
+    verdict = r.verdict(r.ask(), YES)
+    widening.git(r.repo, "checkout", "-q", r.base)
+    (r.repo / "README.md").write_text("moved\n", encoding="utf-8")
+    widening.git(r.repo, "commit", "-q", "-am", "docs: move")
+    r.pr["headRefOid"] = moved = widening.git(r.repo, "rev-parse", "HEAD").strip()
+    assert r.judge(verdict).get("go") != "true" and r.pushed == []
+    assert board(r.fx, 8)["workflows_review_retry"]["head"] == moved
+
+
+def test_c5_the_push_checks_the_patch_and_the_head_again(tmp_path, monkeypatch):
+    def approved(name):
+        (tmp_path / name).mkdir()
+        r = Reviewed(tmp_path / name, monkeypatch)
+        verdict = r.verdict(r.ask(), YES)
+        o = r.judge(verdict)
+        assert o.get("go") == "true" and o.get("reviewed") == "true"
+        return r, o, verdict
+    stays = lambda r: r.pushed == [] and board(r.fx, 8)["workflows"]["sha256"] == r.sha and "workflows_applied" not in board(r.fx, 8)
+    for name, change in (("sha", {"sha256": "0" * 64}), ("head", {"head": "0" * 40}), ("no", {"files": answer(asks="no")["files"]})):
+        r, o, verdict = approved(name)
+        assert r.push_it(o, json.dumps(dict(json.loads(verdict), **change))) == 0
+        assert stays(r), name
+    r, o, _ = approved("none")
+    assert r.push_it(o, "") == 0 and stays(r)
+    # The patch the check committed is not the one approved any more.
+    r, o, verdict = approved("patch")
+    wf = r.tmp / "head"
+    (wf / FILE).write_text(CHANGED.replace("build-new", "steal"), encoding="utf-8")
+    widening.git(wf, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-q", "-a", "--amend", "--no-edit")
+    assert r.push_it(o, verdict) == 0 and stays(r)
+    # The same, untouched, is pushed.
+    r, o, verdict = approved("same")
+    assert r.push_it(o, verdict) == 0 and len(r.pushed) == 1
+
+
+def test_c5_the_push_step_reads_the_review_s_output_and_nothing_else():
+    job = steps.workflow("autopilot.yml")["jobs"]["workflows"]
+    assert "workflows-review" in job["needs"]
+    env = {s.get("id"): s.get("env") or {} for s in job["steps"]}
+    for step in ("check", "push"):
+        assert env[step]["VERDICT"] == "${{ needs.workflows-review.outputs.verdict }}", step
+    assert env["push"]["REVIEWED"] == "${{ steps.check.outputs.reviewed }}"
