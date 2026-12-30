@@ -91,3 +91,29 @@ def test_c1_a_ready_one_with_needs_human_lets_the_waiter_start(monkeypatch, caps
     assert "pr_labels" in inspect.signature(rule).parameters, "the rule reads no label of the pull request"
     assert rule(False, [], [], [], pr_labels=["autopilot", "needs-human"]) is False
     assert rule(False, [], [], [], pr_labels=["autopilot"]) is True
+
+
+def blocker(ref, why="open", name=None):
+    """One entry of `blockers()` (depends.py `entries`)."""
+    return {"ref": ref, "why": why, "name": name or ref.replace("o/r", "")}
+
+
+def test_c2_a_ready_one_whose_issue_an_open_issue_blocks_lets_the_waiter_start(monkeypatch, capsys, tmp_path):
+    w = World(monkeypatch, capsys, tmp_path, [ready()], {ISSUE: [blocker("o/r#1742")]})
+    busy, log = w.waits_for()
+    assert busy == "", log
+    said = f"o/r#{READY}: its ready pull request lets go of the core (#{ISSUE} is blocked by an open issue #1742); its branch is kept."
+    assert said in log
+    # On its issue's board once; every sweep that finds it so says it.
+    assert w.written == [(ISSUE, {"core_released": True})]
+    busy, log = w.waits_for()
+    assert busy == "" and said in log and len(w.written) == 1
+    assert set(w.calls) <= {("pr", "list"), ("issue", "view")}
+    assert w.ap.core_can_move(False, [], [], [5], pr_labels=[]) is False
+
+
+def test_c2_a_private_blocker_is_never_named_in_the_log(monkeypatch, capsys, tmp_path):
+    private = "an issue in a private repository"
+    w = World(monkeypatch, capsys, tmp_path, [ready()], {ISSUE: [blocker("o/hidden#9", name=private)]})
+    busy, log = w.waits_for()
+    assert busy == "" and private in log and "hidden" not in log, log
