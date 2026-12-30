@@ -214,3 +214,50 @@ def test_c1_an_agent_that_ends_after_a_refusal_leaves_the_stop(run):
     got = run.box()
     assert [i["kind"] for i in got] == ["stop"] and "FACT-01: E-NO-FILE" in got[0]["text"]
     assert run.ap.threats_left(run.dir) is False
+
+
+# --- C2: a fact that says nobody does something --------------------------------
+
+def absent(text, control="import ", where="app/", fid="FACT-01"):
+    return f"- {fid} absent supports: C1\n  text: `{text}`\n  in: {where}\n  control: `{control}`\n"
+
+
+def test_c2_both_searches_run_again_and_a_match_refuses_it_with_its_places(repo):
+    assert g3(repo, absent("print(")) == []
+    assert g3(repo, absent("json.dump(")) == ["FACT-01: E-FOUND: app/store.py:5"]
+    root, _ = repo
+    (root / "app" / "more.py").write_text("print('x')\nprint('y')\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "chore: print")
+    now = (root, git(root, "rev-parse", "HEAD"))
+    assert g3(now, absent("print(")) == ["FACT-01: E-FOUND: app/more.py:1, app/more.py:2"], "true at a commit, false at the next"
+
+
+def test_c2_a_control_that_finds_nothing_refuses_it(repo):
+    nothing = "FACT-01: E-CONTROL: the control search matches nothing in {}, so the search proves nothing"
+    assert g3(repo, absent("print(", control="LOG.info(")) == [nothing.format("app")]
+    assert g3(repo, absent("print(", where="docs/")) == [nothing.format("docs")], "a search that looks in the wrong place"
+    both = g3(repo, absent("json.dump(", control="LOG.info("))
+    assert both == ["FACT-01: E-FOUND: app/store.py:5", nothing.format("app")]
+
+
+def test_c2_the_searches_are_fixed_text_never_a_pattern(repo):
+    assert g3(repo, absent("json.d.mp(")) == [], "a pattern would match json.dump("
+    assert g3(repo, absent("print(", control="imp.rt")) != [], "nor does a pattern hold as a control"
+    assert g3(repo, absent(".*")) == []
+
+
+def test_c2_the_files_that_do_it_are_exactly_the_ones_listed(repo):
+    def writers(files):
+        return f"- FACT-01 writers supports: C1\n  search: `import `\n  in: app/\n  files: {files}\n"
+    assert g3(repo, writers("app/main.py, app/store.py")) == []
+    assert g3(repo, writers("app/main.py")) == ["FACT-01: E-WRITERS: matches, but the list misses it: app/store.py"]
+    assert g3(repo, writers("app/main.py, app/store.py, app/report.py")) == [
+        "FACT-01: E-WRITERS: listed, but no line of it under app matches: app/report.py"]
+
+
+def test_c2_the_author_gets_what_the_search_found(run):
+    code, said = run(absent("json.dump("))
+    assert code == 1 and "FACT-01: E-FOUND: app/store.py:5" in said and run.box() == []
+    code, said = run(absent("print("))
+    assert code == 0 and [i["kind"] for i in run.box()] == ["spec"], said

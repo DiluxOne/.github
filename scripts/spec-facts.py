@@ -41,8 +41,14 @@ CHECKER = HOME / "check_facts.py"
 SECTION = "Spec: facts"
 # The most seconds the checker may take; past it, the facts are refused.
 TIMEOUT = 180
-# The most places a refusal line names; the rest are counted.
+# The most places a refusal line names, the rest counted, and its most
+# characters.
 PLACES = 10
+LINE = 1000
+# The codes whose places are not what was found instead: a control that
+# matched nothing, and a list of files, where the checker's words name the
+# files it misses and those that do not match.
+IN_WORDS = ("E-CONTROL", "E-WRITERS")
 
 
 def _load(name, path):
@@ -119,17 +125,17 @@ def lines(report):
     """The refusal lines G3 returns, `<fact id>: <code>: <found>`, one per
     error that refuses (a false assumption, A-FALSE, never does): where the
     text is instead (file:line), or the checker's words when it is nowhere.
-    An error of the section itself has `Spec: facts` as its id. A control
-    that found nothing says so, never where the other search matched. Pure."""
+    An error of the section itself has `Spec: facts` as its id. Pure."""
     found = {f["id"]: f["found"] for f in report["facts"]}
     out = []
     for e in report["errors"]:
         if e["code"] == "A-FALSE":
             continue
-        places = [f"{p['file']}:{p['line']}" for p in found.get(e["id"], [])] if e["code"] != "E-CONTROL" else []
+        places = [f"{p['file']}:{p['line']}" for p in found.get(e["id"], [])] if e["code"] not in IN_WORDS else []
         said = ", ".join(places[:PLACES]) + (f" and {len(places) - PLACES} more" if len(places) > PLACES else "")
         said = said or e["message"].removeprefix(f"{e['id']}: ")
-        out.append(one_line(f"{e['id'] or SECTION}: {e['code']}: {said}"))
+        line = one_line(f"{e['id'] or SECTION}: {e['code']}: {said}")
+        out.append(line if len(line) <= LINE else line[:LINE] + "…")
     return out
 
 
