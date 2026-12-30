@@ -44,6 +44,10 @@ KNOWN = {
     # stub drops the query of the URL it is called with (`path.split("?")[0]`),
     # and cuts no workflow's text.
     "tests/repro/test_issue_1958.py": 1,
+    # The sealed reproduction of #1980 (#1981), which may not change: it reads
+    # the reset out of the output its own step wrote (`line.split("=", 1)[1]`),
+    # and cuts no workflow's text.
+    "tests/repro/test_issue_1980.py": 1,
 }
 
 

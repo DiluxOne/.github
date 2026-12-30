@@ -68,7 +68,8 @@ name: Claude review
 #      are answered by review-reply.yml. A review that does not finish (no
 #      structured verdict, or a changed file not examined, #953) is labelled
 #      risk:high and complexity:high, its type:* left as it is, and fails
-#      (#980). One the model refused for its usage limit (its answer says
+#      (#980); one GitHub's API rate limit cut (#1981, below) only fails.
+#      One the model refused for its usage limit (its answer says
 #      so, and when it resets: scripts/autopilot.py model_limit, #1330) is
 #      no review that did not finish: the summary comment says it waits
 #      until the reset, with no label and nobody mentioned, and the job
@@ -137,7 +138,10 @@ name: Claude review
 # limit reset (no `needs-human`, no label), and the hourly sweep re-runs the
 # review once (autopilot.py sweep_pr_rate_limited). A review that ran clears
 # those keys. GitHub's 5xx, given up after its tries, ends the same way
-# (DX_SERVER_NOTE=1), and only a review that failed sets the output.
+# (DX_SERVER_NOTE=1), and only a review that failed sets the output. So does
+# a review whose model's action the limit itself cut before its verdict
+# (#1981: its log says so, gh-wait.sh `--note-limited`): the verdict step
+# notes the reset and fails, with no label and no comment.
 #
 # The job's own token (#1631): `head`, `review` and `second-review` pass
 # github.token to the waiting gh's `--install` step (DX_JOB_TOKEN), so their
@@ -1919,6 +1923,24 @@ jobs:
           fi
 
           if ! printf '%s' "$OUT" | jq -e . >/dev/null 2>&1; then
+            # #1981: GitHub's API rate limit cut the model's action (L0, a
+            # continuation or the verifier), which its log says: no review
+            # that did not finish. The reset is noted (DX_RATE_NOTE) for the
+            # `rate` step, so the callers start no fix round and the sweep
+            # runs the review again after it. No label and no comment: the
+            # limit is spent. The step still fails, so nothing merges on it.
+            # Scripts older than the option go on as before.
+            limited=""
+            if grep -qs -e '--note-limited)' .dx-central/scripts/gh-wait.sh; then
+              limited=$(bash .dx-central/scripts/gh-wait.sh --note-limited "${EXECUTION_FILE:-}" "${MORE1_EXECUTION_FILE:-}" "${MORE2_EXECUTION_FILE:-}" \
+                "${MORE3_EXECUTION_FILE:-}" "${VERIFY_EXECUTION_FILE:-}" 2>/dev/null) || limited=""
+            fi
+            case $limited in ''|*[!0-9]*) limited="" ;; esac
+            if [ -n "$limited" ]; then
+              { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
+              echo "::error::GitHub's API rate limit cut the review before its verdict: it runs again after the reset, $(date -u -d "@$limited" '+%Y-%m-%d %H:%M UTC')."
+              exit 1
+            fi
             echo "::error::The reviewer returned no structured verdict."
             { echo "risk=high"; echo "complexity=high"; echo "blocking=true"; } >> "$GITHUB_OUTPUT"
             labels high high || echo "::warning::The risk:high and complexity:high labels could not be set."
