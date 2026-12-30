@@ -1354,7 +1354,9 @@ def bug_refusal(repo, lane, issue_type, policy_path):
 
 # The check test-first.yml gives, as a caller's job `test-first` names it
 # (#842): it runs a `fix` or `feat` pull request's tests at the head, and
-# (#1847) the autopilot's of any type whose entry names no `check:`.
+# (#1847) the autopilot's of any type whose entry names no `check:`. For a
+# `fix` or `feat` it is also the proof of a changed test whose entry names
+# only checks the repository does not require (#1899, check_names).
 TEST_FIRST_CHECK = "test-first / Test first"
 
 
@@ -1405,25 +1407,36 @@ def check_of(decl, path, pr_type):
     return alts[0] if alts else TEST_FIRST_CHECK
 
 
-def check_names(decl, path, pr_type, required):
-    """The required checks that run the test at PATH (#1545), resolved
-    against REQUIRED, the repository's own: the first of its entry's
-    `check:` alternatives that names at least one required check wins, and
-    the check is every required name it matches (a plain name: itself);
-    [] when none is required; None when nothing runs it (check_of). Pure."""
-    entry = entry_of(decl, path)
-    if entry is None:
-        return None
-    # #1847: no `check:`, "Test first" runs it, whatever the type.
-    alts = check_alternatives(entry) or [TEST_FIRST_CHECK]
-    if not alts:
-        return None
+def required_matches(alts, required):
+    """Every name of REQUIRED the first of ALTS (names or globs) that
+    matches any of them matches, sorted; [] when none does. Pure."""
     required = sorted(set(required or []))
     for alt in alts:
         names = [n for n in required if check_matches(alt, n)]
         if names:
             return names
     return []
+
+
+def check_names(decl, path, pr_type, required):
+    """The required checks that run the test at PATH (#1545), resolved
+    against REQUIRED, the repository's own: the first of its entry's
+    `check:` alternatives that names at least one required check wins, and
+    the check is every required name it matches (a plain name: itself).
+    When none does, "Test first", when it is required and PR_TYPE is `fix`
+    or `feat` (#1899): there it runs every test the pull request adds or
+    changes, whatever its entry's `check:`; for any other type it runs only
+    those whose entry names none (test-first.py head_only), so its success
+    proves nothing of this one. [] when none is required; None when nothing
+    runs it (check_of). Pure."""
+    entry = entry_of(decl, path)
+    if entry is None:
+        return None
+    # #1847: no `check:`, "Test first" runs it, whatever the type.
+    names = required_matches(check_alternatives(entry) or [TEST_FIRST_CHECK], required)
+    if not names and pr_type in test_first.TESTED:
+        names = required_matches([TEST_FIRST_CHECK], required)
+    return names
 
 
 def check_problem(decl, path, pr_type, required, checks, at):
@@ -1530,12 +1543,16 @@ def kept_problem(decl, path, pr_type, required, checks, at):
     "Test first" runs only the files the pull request changes, so it never
     ran the kept test at PATH and its success proves nothing of it; an
     entry with no `check:` (which resolves to it) or a check that resolves
-    to it is no proof. Pure."""
+    to it is no proof. An entry whose own `check:` is not required is
+    refused as such, never as "Test first"'s (#1899, check_names). Pure."""
     why = (f"`{TEST_FIRST_CHECK}` runs only the files the pull request changes, not the kept test `{path}`: "
            "its `test-first:` entry must name the check that runs it (`check:`)")
     entry = entry_of(decl, path)
-    if entry is not None and not check_alternatives(entry):
+    alts = check_alternatives(entry)
+    if entry is not None and not alts:
         return why
+    if entry is not None and not required_matches(alts, required):
+        return f"`{alts[0]}` is not a required check"
     names = check_names(decl, path, pr_type, required)
     if names and TEST_FIRST_CHECK in names:
         return why
@@ -13056,7 +13073,7 @@ def refusal_note(refusal):
                 "stop and say which behaviour would.")
     if kind == "test-red":
         return (f"G7, the merge decision, refused to merge it: {why}. Each test named there did not pass at the head in "
-                f"`{TEST_FIRST_CHECK}`, the check that is its proof, since its `test-first:` entry names no `check:` (#1847). "
+                f"`{TEST_FIRST_CHECK}`, the check that is its proof, since its `test-first:` entry names no `check:` the base branch requires (#1847, #1899). "
                 "Its log and job summary at that head say why (its outcome, and the last error lines when it could not run). "
                 "Fix the code or the test so it passes at the head, as the PRD and the Spec say it; run it with the check "
                 "command before you push.")
@@ -15933,6 +15950,21 @@ Clamp the value in Sum::add.
            check_names(gd, "e/a.ts", "fix", ["tests / E2E (single)", "tests / E2E (single) shard 1/3"]),
            check_names(gd, "e/a.ts", "fix", ["x"]), check_names(gd, "z/a.ts", "fix", ["x"])),
           (["checks / Unit tests"], ["checks / PHP 8.3 unit tests", "checks / PHP 8.4 unit tests"], ["tests / E2E (single)"], [], None))
+    tf_ = TEST_FIRST_CHECK
+    check("#1899 check_names: no check of its entry required, a fix's or feat's test is Test first's when that is; its own check wins",
+          ([check_names(gd, "e/a.ts", t, [tf_, "x"]) for t in ("fix", "feat")], check_names(gd, "e/a.ts", "fix", ["x"]),
+           check_names(gd, "e/a.ts", "fix", [tf_, "tests / E2E (single)"]), check_names(gd, "z/a.ts", "fix", [tf_])),
+          ([[tf_], [tf_]], [], ["tests / E2E (single)"], None))
+    check("#1899 check_names: for any other type Test first never ran a test whose entry names a check, so it is no proof of it",
+          [(check_names(gd, "e/a.ts", t, [tf_]), check_problem(gd, "e/a.ts", t, [tf_], {tf_: "success"}, "")) for t in ("chore", "refactor", "")],
+          [([], "`tests / E2E (Playwright)` is not a required check")] * 3)
+    check("#1899 check_problem: the fallback green proves the test, red or not run names it, pending waits for the check",
+          [check_problem(gd, "e/a.ts", "fix", [tf_], c, " at h") for c in ({tf_: "success"}, {tf_: "failure"}, {}, {tf_: "pending"})],
+          ["", f"`e/a.ts` did not pass in `{tf_}` (concluded failure at h)", f"`e/a.ts` did not pass in `{tf_}` (did not run at h)",
+           f"`{tf_}` is pending at h"])
+    check("#1899 kept_problem: a kept test is never proved by the fallback; its own check, required and green, proves it",
+          [kept_problem(gd, "e/a.ts", "fix", r, {n: "success" for n in r}, "") for r in ([tf_], [tf_, "tests / E2E (single)"])],
+          ["`tests / E2E (Playwright)` is not a required check", ""])
     check("#1345 C4 untested_of: a test no check maps, or mapped to one the base does not require; the prompt names them",
           (untested_of("### Spec: tests\n\n- C1 → tests/a.py\n- C2 → e2e/b.spec.ts\n", {"tests": [{"paths": ["tests/**"], "check": "u"}]}, "feat", ["u"]),
            "`e2e/b.spec.ts`" in untested_text({"untested": [{"id": "C2", "test": "e2e/b.spec.ts", "check": ""}], "required": ["u"]})),
