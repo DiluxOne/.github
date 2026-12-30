@@ -11087,6 +11087,54 @@ def asks_threats(answer):
     return bool(ASKS_THREATS.search(answer or ""))
 
 
+# #1880: how a Spec writes what it says of today's code, as the pinned
+# checker reads it (scripts/spec-facts/examples/README.md). Its example is
+# read by that checker in tests/workflows/test_spec_facts_types.py.
+SPEC_FACTS_FORMAT = """The format of `### Spec: facts`. Each fact is a bullet with its ID, its kind and, after `supports:`, the criteria (or the Spec's sections) that rest on it; its `key: value` lines follow, indented. A text is one line of 1 to 200 characters between backticks, compared as literal text, never a pattern; a path is relative to the top of the repository, never through a link. Every search runs again at this commit, line by line. Never quote a credential.
+
+`quote`: the words of `text` are on one line of `file`; `line` is a hint.
+
+- FACT-01 quote supports: C1, C2
+  file: app/main.py
+  line: 6
+  text: `def main(argv=None):`
+
+`absent`: `text` is on no line under `in`, and `control`, words you saw there, is on one at least, so a search in the wrong place proves nothing. It says those words are not there, never that nobody does it in others.
+
+- FACT-02 absent supports: C2
+  text: `print(`
+  in: app/
+  control: `LOG.info(`
+
+`writers`: the files under `in` with a line that holds `search` are exactly `files`, all of them.
+
+- FACT-03 writers supports: C1
+  search: `json.dump(`
+  in: app/
+  files: app/report.py, app/store.py
+
+What you could not check is an assumption, never a fact: `unverified`, or `confirmed` with the fact that shows it.
+
+- ASSUME-01 unverified supports: C2
+  text: `the caller always passes argv`
+- ASSUME-02 confirmed fact: FACT-01 supports: C1
+  text: `main takes an argv`
+"""
+
+
+def spec_facts_ask(need):
+    """The Spec's prompt on its facts (#1880), by what facts_required says
+    the issue NEEDs: (the section's line in the list, its format under it),
+    both "" for `none`. Pure."""
+    if need == "none":
+        return "", ""
+    what = ("every claim about today's code that the Spec rests on, each a fact" if need == "all"
+            else "the facts of today's code behind the cause, or behind what the change touches, one at least")
+    return (f"\n   ### Spec: facts     ({what}, in the format below: copied from the code you read, never from memory. `spec` checks each one "
+            f"against this commit and refuses the Spec while one does not hold; you may correct it {FACTS_CORRECTIONS} times, then the run stops)",
+            "\n\n" + SPEC_FACTS_FORMAT.rstrip("\n"))
+
+
 def prompt_spec(repo, number, prd_text, ev=None, issue_type="", mode="full", answered="", answer="", threats=(), watch=(), sealed_at="", impact="",
                 repro_test=""):
     # A feature's phases (#193), before any code: what it touches and can
@@ -11109,6 +11157,8 @@ def prompt_spec(repo, number, prd_text, ev=None, issue_type="", mode="full", ans
         # touch one of these needs its threats though the PRD did not.
         phases = (THREATS_PHASE[:-1] + "; required whatever the issue's Type if your Spec's files or text touch "
                   + "; ".join(watch or THREAT_WATCH)[:300] + ": G3 refuses the Spec without it then, otherwise leave it out)")
+    # #1880: the facts G3 will ask for, never one it does not.
+    facts, facts_format = spec_facts_ask(schema.facts_required(issue_type, bool(threats)))
     who = f"which the `{REPRO}` lane of the autonomy policy accepted" if ev else "which a maintainer accepted"
     # #734: the "Test first" check runs each test at the base, from the
     # paths the repository declares (`test-first:`, scripts/test-first.py).
@@ -11131,7 +11181,7 @@ First, judge the PRD (G1's rubric, #193): is the problem clear, is every criteri
 Your task in this step is the Spec, nothing else. Read the code you need to plan the change, then write these sections, and nothing else, into the file `{IO_DIR}/spec.md`, and run `NUMBER={number} {HELPER} spec {IO_DIR}/spec.md` (the workflow appends them to the issue when you end):
    ### Spec: approach  (how, in a few lines)
    ### Spec: files     (the files you will touch, one per line; for a Python file of the engine's core (org.yml `core`), each top-level function you will change on its own line as `path::function`, e.g. `scripts/autopilot.py::core_busy`, so other changes to that file's other functions are not held; the path alone for the whole file, or for a change outside any function)
-   ### Spec: tests     ({tests}){phases}{guided_spec(mode)}
+   ### Spec: tests     ({tests}){facts}{phases}{guided_spec(mode)}{facts_format}
 
 {protected_rule(ev, number, repo)}
 
@@ -17718,7 +17768,9 @@ def threats_only(errors):
 
 def spec_g3(io, text):
     """G3 on the PRD prep left in IO's g3.json and the agent's Spec TEXT,
-    with the threat trigger on the Spec (#958), as the draft job checks it:
+    with the threat trigger on the Spec (#958), as the draft job checks it,
+    and what the Spec says of the code against the HEAD of the checkout it
+    runs in (#1880; an unread HEAD refuses the facts, never passes them):
     (errors, hits); None when g3.json or the trigger cannot be read (the
     Spec is queued as before and the draft job's G3 decides, failing closed)."""
     try:
@@ -17729,7 +17781,8 @@ def spec_g3(io, text):
             return None
         body = prd + "\n\n" + (text or "")
         hits = schema.spec_threats(body, str(got.get("kind") or ""))
-        result = schema.check(body, "spec", issue_type=str(got.get("type") or "") or None, threats=hits)
+        result = schema.check(body, "spec", issue_type=str(got.get("type") or "") or None, threats=hits,
+                              facts={"checkout": ".", "commit": git_out("rev-parse", "--verify", "HEAD^{commit}")})
     except Exception:  # noqa: BLE001  not known here: the draft job's G3 decides
         return None
     return result["errors"], hits
@@ -17754,15 +17807,63 @@ def threats_stop(hits):
             "a maintainer's answer asking for it brings the autopilot back to write it.")
 
 
+# #1880: what the Spec says of today's code is checked against the commit
+# (scripts/spec-facts.py, through G3). A refusal goes back to the author in
+# the same run, at most FACTS_CORRECTIONS times; FACTS_NOTE keeps each
+# refusal's lines, one JSON list a line.
+FACTS_NOTE = "facts-refused.txt"
+FACTS_CORRECTIONS = 2
+FACTS_LINE = re.compile(r"(?:FACT-\d+|ASSUME-\d+|Spec: facts): ")
+
+
+def facts_split(errors):
+    """G3's ERRORS as (the lines of its facts, the others) (#1880). Pure."""
+    facts = [e for e in errors or [] if FACTS_LINE.match(e)]
+    return facts, [e for e in errors or [] if e and e not in facts]
+
+
+def facts_refused(io):
+    """The refusals the note keeps (#1880), each its lines; [] with none."""
+    try:
+        with open(os.path.join(io, FACTS_NOTE), encoding="utf-8") as fh:
+            return [json.loads(line) for line in fh if line.strip()]
+    except (OSError, ValueError):
+        return []
+
+
+def facts_ask(lines, left):
+    """What the helper answers when what the Spec says of the code does not
+    hold (#1880): each fact, its code and what was found, and how many
+    corrections are LEFT. Pure."""
+    return ("No: the Spec is not appended: what it says of the code does not hold at this commit:\n" + "\n".join(f"- {l}" for l in lines)
+            + "\nRead the code again, correct the facts and whatever of the Spec rested on them, and run spec again "
+            f"({left} correction{'' if left == 1 else 's'} left, then the run stops).\n\n{SPEC_FACTS_FORMAT}")
+
+
+def facts_stop(lines):
+    """The stop a person acts on when what the Spec says of the code still
+    does not hold (#1880): the last refusal's lines. Pure."""
+    said = "; ".join(lines)
+    return ("G3 refuses the Spec the agent wrote because what it says of today's code does not hold at the commit it was written on, "
+            f"and the agent did not correct it in the same run ({FACTS_CORRECTIONS} corrections at most). What was found, by fact: "
+            f"{said[:2000]}{'…' if len(said) > 2000 else ''}. A maintainer's answer that says what is true of the code brings the autopilot back.")
+
+
 def threats_left(io):
     """The spec job's end (#1007): when the helper refused a Spec for its
-    threats alone and the agent then ended with neither a Spec nor a stop
-    queued, queue the stop it would have. Whether it queued one."""
-    note = os.path.join(io, THREATS_NOTE)
-    if not os.path.exists(note):
+    threats alone, or for its facts (#1880), and the agent then ended with
+    neither a Spec nor a stop queued, queue the stop it would have, of the
+    later refusal when there were both. Whether it queued one."""
+    note, facts_note = os.path.join(io, THREATS_NOTE), os.path.join(io, FACTS_NOTE)
+    notes = [n for n in (note, facts_note) if os.path.exists(n)]
+    if not notes:
         return False
     if any(i.get("kind") in ("spec", "stop") for i in read_outbox(os.path.join(io, OUTBOX))[0]):
         return False
+    if max(notes, key=os.path.getmtime) == facts_note:
+        refused = facts_refused(io)
+        queue(io, {"kind": "stop", "text": facts_stop(refused[-1] if refused else [])})
+        return True
     with open(note, encoding="utf-8") as fh:
         hits = [l.strip() for l in fh if l.strip()]
     queue(io, {"kind": "stop", "text": threats_stop(hits)})
@@ -18589,7 +18690,8 @@ def agent_helper(argv, io):
         # #1007: a Spec G3 refuses for its threats alone is asked for them
         # once, here, in the same run; anything else goes on as before.
         g3 = spec_g3(io, text)
-        if g3 is not None and threats_only(g3[0]):
+        false, others = facts_split(g3[0]) if g3 is not None else ([], [])
+        if threats_only(others):
             if os.path.exists(os.path.join(io, THREATS_NOTE)):
                 queue(io, {"kind": "stop", "text": threats_stop(g3[1])})
                 print(f"No: G3 still refuses this Spec for its missing `{THREATS_HEAD}` section, after its one second chance. "
@@ -18598,6 +18700,21 @@ def agent_helper(argv, io):
             with open(os.path.join(io, THREATS_NOTE), "w", encoding="utf-8") as fh:
                 fh.write("".join(h + "\n" for h in g3[1]))
             print(threats_ask(g3[1]))
+            if false:
+                print("Correct what it says of the code too:\n" + "\n".join(f"- {l}" for l in false) + "\n\n" + SPEC_FACTS_FORMAT)
+            return 1
+        # #1880: what it says of the code that does not hold goes back to it,
+        # twice at most. With any other error the draft's G3 refuses it.
+        if false and not others:
+            refused = len(facts_refused(io))
+            if refused >= FACTS_CORRECTIONS:
+                queue(io, {"kind": "stop", "text": facts_stop(false)})
+                print("No: what the Spec says of the code still does not hold, after its corrections:\n" + "\n".join(f"- {l}" for l in false)
+                      + "\nStopped: a person takes it from here, the stop names what was found. End now.")
+                return 1
+            with open(os.path.join(io, FACTS_NOTE), "a", encoding="utf-8") as fh:
+                fh.write(json.dumps(false) + "\n")
+            print(facts_ask(false, FACTS_CORRECTIONS - refused))
             return 1
         # #1882: a caller or a test of the PRD's impact map the Spec leaves
         # unnamed is asked for here, as often as it takes.
@@ -21798,7 +21915,7 @@ def main(argv):
     if argv[:1] == ["threats-left"]:
         # #1007: the spec job's end, on the agent's IO directory.
         if threats_left(argv[1] if len(argv) > 1 else os.environ.get(IO_ENV) or IO_DIR):
-            print("The agent ended after G3 refused its Spec for its threats: the stop is queued.")
+            print("The agent ended after G3 refused its Spec: the stop is queued.")
         return 0
     if argv[:1] == ["stop-body"]:
         # #1062 C5: the stop's comment, from WHY, LOG_LINE, ACTION, RUN_URL.

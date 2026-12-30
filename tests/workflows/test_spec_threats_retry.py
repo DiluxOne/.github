@@ -7,15 +7,35 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import subprocess
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 
 PRD = ("### Problem\n\nThe login form loses its value.\n\n### Scope\n\n- The form keeps it.\n\n### Out of scope\n\n- None.\n\n"
        "### Acceptance criteria\n\nC1: Given a form, when it is sent, then it keeps its value.\n\n### Criticality\n\nNormal\n")
 SPEC = ("### Spec: approach\n\nKeep the value the browser's password bubble shows.\n\n### Spec: files\n\n- src/form.js\n\n"
-        "### Spec: tests\n\n- C1 → tests/form.test.js\n")
+        "### Spec: tests\n\n- C1 → tests/form.test.js\n\n"
+        "### Spec: facts\n\n- FACT-01 quote supports: C1\n  file: src/form.js\n  line: 1\n  text: `const value = field.value;`\n")
 THREATS = "\n### Spec: threats\n\n- Spoofing: the field is the user's own; nothing is stored.\n"
+
+
+@pytest.fixture(autouse=True)
+def checkout(tmp_path_factory, monkeypatch):
+    """The repository the Spec is about, where the helper runs (#1880: a
+    Bug's Spec states a fact of it, which G3 checks at its HEAD)."""
+    root = tmp_path_factory.mktemp("checkout")
+    (root / "src").mkdir()
+    (root / "src" / "form.js").write_text("const value = field.value;\n", encoding="utf-8")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-qm", "chore: base"]):
+        subprocess.run(["git", *args], cwd=root, env=env, check=True, capture_output=True)
+    monkeypatch.chdir(root)
 
 
 def autopilot():

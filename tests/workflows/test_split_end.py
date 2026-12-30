@@ -195,12 +195,10 @@ def test_the_sweep_gives_the_end_the_row_s_repository_limits():
 
 class PagedReader:
     """depends.py's reader as _validate uses it, with RUNS check runs at the
-    merge commit `m` (100 a page) and HEAD_RUNS at the head `h`, and
-    WORKFLOW_RUNS (None: they cannot be read) at `m`."""
+    merge commit `m` (100 a page) and HEAD_RUNS at the head `h`."""
 
-    def __init__(self, runs, head_runs=(), cut=False, workflow_runs=(), workflow_cut=False):
+    def __init__(self, runs, head_runs=(), cut=False):
         self.runs, self.head_runs, self.cut, self.asked = list(runs), list(head_runs), cut, []
-        self.workflow_runs, self.workflow_cut = workflow_runs, workflow_cut
 
     def closing(self, repo, n):
         return [{"number": 7, "merged": True, "sha": "m"}]
@@ -214,14 +212,6 @@ class PagedReader:
             page = int(parse_qs(urlsplit(path).query)["page"][0])
             batch = runs[(page - 1) * 100:page * 100]
             return {"total_count": len(runs) + (1 if self.cut else 0), "check_runs": batch}
-        if "/actions/runs" in path:
-            if self.workflow_runs is None:
-                raise RuntimeError("HTTP 502")
-            query = parse_qs(urlsplit(path).query)
-            assert query["head_sha"] == ["m"]
-            page = int(query["page"][0])
-            return {"total_count": len(self.workflow_runs) + (1 if self.workflow_cut else 0),
-                    "workflow_runs": list(self.workflow_runs[(page - 1) * 100:page * 100])}
         return {"default_branch": "main"}
 
 
@@ -256,46 +246,103 @@ def test_no_check_anywhere_is_said_on_the_board_once_and_the_parent_stays_open()
     assert split.sweep_pass(rec, BODY, fake)[1] is None  # asked once
 
 
-def of_suite(suite, status="completed", conclusion="success"):
-    return {"status": status, "conclusion": conclusion, "check_suite": {"id": suite}}
+class RoundsReader(PagedReader):
+    """PagedReader with the workflow runs GitHub lists at each commit, 100 a
+    page: LISTED are (check suite id, event) pairs."""
+
+    def __init__(self, runs, listed, head_runs=(), listed_cut=False, unreadable=False):
+        super().__init__(runs, head_runs)
+        self.listed, self.listed_cut, self.unreadable = list(listed), listed_cut, unreadable
+
+    def api(self, path, repo=None, *a):
+        if "/actions/runs?" not in path:
+            return super().api(path, repo, *a)
+        self.asked.append(path)
+        if self.unreadable:
+            raise RuntimeError("HTTP 502")
+        page = int(parse_qs(urlsplit(path).query)["page"][0])
+        batch = [{"check_suite_id": s, "event": e} for s, e in self.listed[(page - 1) * 100:page * 100]]
+        return {"total_count": len(self.listed) + (1 if self.listed_cut else 0), "workflow_runs": batch}
 
 
-# Suite 1 is the push's, suite 2 the dispatch's; no run is known of suite 3.
-RUNS = [{"check_suite_id": 1, "event": "push"}, {"check_suite_id": 2, "event": "workflow_dispatch"}]
-CANCELLED_DISPATCH = of_suite(2, conclusion="cancelled")
+def ran(suite, conclusion="success"):
+    """A check run of SUITE; still in progress when CONCLUSION is None."""
+    return {"status": "completed" if conclusion else "in_progress", "conclusion": conclusion, "check_suite": {"id": suite}}
+
+
+def met(*a, **k):
+    return split._validate(RoundsReader(*a, **k), "")(ROW, "C1")
+
+
+def test_a_check_of_the_code_still_counts_beside_an_issue_s_round():
+    # #1959: only the issue's round is left out.
+    listed = [(1, "push"), (2, "issues")]
+    assert met([ran(1, "failure"), ran(2)], listed) is False
+    assert met([ran(1, None), ran(2)], listed) is None
+    assert met([ran(1), ran(2, "failure")], listed) is True
+
+
+def test_a_check_nothing_says_an_issue_started_counts():
+    # No suite, or a suite no workflow run is listed for (another app's).
+    listed = [(1, "push"), (2, "issues")]
+    assert met([ran(1), {"status": "completed", "conclusion": "failure"}], listed) is False
+    assert met([ran(1), ran(9, "failure")], listed) is False
+    assert met([ran(1), ran(3, "failure")], listed + [(3, "dynamic")]) is False
 
 
 def test_a_check_of_the_code_still_counts_beside_a_dispatch_s():
     # #1973: only the runs that bring no code are left out; a check of the
-    # push, or one whose workflow run is not known, is judged as it was.
+    # push, or one whose workflow run is not known (suite 3), is judged as it was.
+    listed = [(1, "push"), (2, "workflow_dispatch")]
     for suite in (1, 3):
-        for status, conclusion, want in (("completed", "success", True), ("completed", "failure", False),
-                                         ("completed", "cancelled", False), ("in_progress", None, None)):
-            rd = PagedReader([of_suite(suite, status, conclusion), CANCELLED_DISPATCH], workflow_runs=RUNS)
-            assert split._validate(rd, "")(ROW, "C1") is want, (suite, status, conclusion)
+        for conclusion, want in (("success", True), ("failure", False), ("cancelled", False), (None, None)):
+            assert met([ran(suite, conclusion), ran(2, "cancelled")], listed) is want, (suite, conclusion)
     # A check with no suite is never taken for a run listed with none.
-    rd = PagedReader([{"status": "completed", "conclusion": "failure"}], workflow_runs=[{"event": "schedule"}])
-    assert split._validate(rd, "")(ROW, "C1") is False
+    assert met([{"status": "completed", "conclusion": "failure"}], [(None, "schedule")]) is False
 
 
 def test_only_checks_that_bring_no_code_reads_the_pull_request_s_head():
     # #1973: a dispatch's success at the merge commit proves nothing.
-    for check in (CANCELLED_DISPATCH, of_suite(2)):
-        for head, want in (([OK], True), ([{"status": "completed", "conclusion": "failure"}], False), ([], split.UNCHECKED)):
-            assert split._validate(PagedReader([check], head, workflow_runs=RUNS), "")(ROW, "C1") == want
+    listed = [(2, "workflow_dispatch"), (4, "pull_request")]
+    for conclusion in ("cancelled", "success"):
+        assert met([ran(2, conclusion)], listed, head_runs=[ran(4)]) is True
+        assert met([ran(2, conclusion)], listed, head_runs=[ran(4, "failure")]) is False
+        assert met([ran(2, conclusion)], listed) == split.UNCHECKED
+        # At the head only an issue's round is left out: a dispatch's run
+        # there may hold a verdict on the code.
+        assert met([ran(2)], listed, head_runs=[ran(2, conclusion)]) is (conclusion == "success")
 
 
-def test_workflow_runs_not_read_whole_decide_nothing():
-    checks = [of_suite(1), CANCELLED_DISPATCH]
-    assert split._validate(PagedReader(checks, workflow_runs=RUNS, workflow_cut=True), "")(ROW, "C1") is None
-    assert split._validate(PagedReader(checks, workflow_runs=None), "")(ROW, "C1") is None
+def test_an_issue_comment_s_round_is_left_out_too():
+    listed = [(1, "push"), (2, "issue_comment")]
+    assert met([ran(1), ran(2, None)], listed) is True
+    assert met([ran(1), ran(2, "cancelled")], listed) is True
 
 
-def test_a_workflow_run_past_the_first_100_is_seen():
-    runs = [{"check_suite_id": 1000 + i, "event": "push"} for i in range(100)] + RUNS
-    rd = PagedReader([of_suite(1), CANCELLED_DISPATCH], workflow_runs=runs)
+def test_a_merge_commit_with_only_an_issue_s_round_reads_the_head_s_checks():
+    listed = [(2, "issues"), (4, "pull_request")]
+    assert met([ran(2)], listed, head_runs=[ran(4)]) is True
+    assert met([ran(2)], listed, head_runs=[ran(4, "failure")]) is False
+    # An issue's round is no check of the code at the head either.
+    assert met([ran(2)], listed, head_runs=[ran(2)]) == split.UNCHECKED
+
+
+def test_the_workflow_runs_are_read_past_the_first_page():
+    rd = RoundsReader([ran(1), ran(2, "failure")], [(1, "push")] * 130 + [(2, "issues")])
     assert split._validate(rd, "")(ROW, "C1") is True
-    assert any("/actions/runs" in p and p.endswith("page=2") for p in rd.asked)
+    assert "repos/o/r/actions/runs?head_sha=m&per_page=100&page=2" in rd.asked
+
+
+def test_workflow_runs_cut_short_or_unreadable_decide_nothing():
+    listed = [(1, "push"), (2, "issues")]
+    assert met([ran(1), ran(2)], listed, listed_cut=True) is None
+    assert met([ran(1), ran(2)], listed, unreadable=True) is None
+
+
+def test_the_workflow_runs_are_not_read_when_the_commit_has_no_check():
+    rd = RoundsReader([], [], unreadable=True)
+    assert split._validate(rd, "")(ROW, "C1") == split.UNCHECKED
+    assert not any("/actions/runs" in p for p in rd.asked)
 
 
 def test_an_extra_part_opened_half_way_is_finished_never_opened_twice():

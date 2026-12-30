@@ -169,10 +169,19 @@ CONVERTED = [f"tests/repro/test_issue_{n}.py" for n in (549, 556, 575, 577, 696,
 
 
 def test_c1_known_is_empty_and_the_tests_pass_it():
-    assert load().KNOWN == {}
+    # Empty but for one sealed test, which may not change (#1959).
+    assert load().KNOWN == {"tests/repro/test_issue_1958.py": 1}
     got = run("tests/workflows", "tests/repro")
     assert got.returncode == 0, got.stdout + got.stderr
-    assert "(0 files still listed in KNOWN)" in got.stdout
+    assert "(1 files still listed in KNOWN)" in got.stdout
+
+
+def test_the_cut_excepted_in_one_sealed_test_is_refused_in_any_other(tmp_path):
+    # #1959 excepts that file alone, not the form.
+    (tmp_path / "test_other.py").write_text('def api(path):\n    return path.split("?")[0]\n')
+    got = run(tmp_path)
+    assert got.returncode == 1, got.stdout + got.stderr
+    assert "test_other.py:2 (api)" in got.stdout
 
 
 def test_c2_none_of_the_23_files_slices():
