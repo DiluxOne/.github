@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1987,
+  "prd_sha256": "5dd549c0019e3eba712fe5325dc7937af48ea0b5d8ac85bde731f6c4206baf44",
+  "prd": "### Problem\n\nThe release candidate v7.71.0 fails the release scenario `settled-rerun` in what the engine did: its `until` or `expect` did not hold, or could no longer hold, so the lane releases nothing and `v7` stays where it is.\nReproduced by: https://github.com/DiluxOne/.github/actions/runs/52834081020 scenario `settled-rerun`.\n\n### Scope\n\n- The cause of the failure above, in the engine, fixed with a test that would have caught it.\n\n### Out of scope\n\n- Changing the gates or what they check.\n\n### Acceptance criteria\n\n- C1: Given v7.71.0's candidate with the fix, when the release lane plays `settled-rerun` in the test repository, then it passes and the lane releases it.\n\n### Criticality\n\nCritical",
+  "accepted_by": "policy (lane bugfix-reproduced)",
+  "at": "2026-12-30T22:26:37Z",
+  "policy": "DiluxOne/.github@d5438b035f5c"
+}
