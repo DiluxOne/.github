@@ -874,15 +874,35 @@ def report_accepted(lane, report, may_accept):
     """(ok, why): whether the acceptance of a reproduced REPORT carries the
     fix of LANE, the lane's own issue for it (#1763). LANE is dilux-bot's
     issue whose PRD's evidence names REPORT (lane_report), and the last
-    `accepted` of REPORT, still on it, is a person's (person_accepted).
-    Pure but for MAY_ACCEPT."""
+    `accepted` of REPORT, still on it, is a person's (person_accepted, never
+    a bot's), whom who-decides lets accept (MAY_ACCEPT(login)). As anywhere
+    (autonomy.adopt_issue), what was edited after it was accepted is no
+    longer accepted: neither its title nor its text changed at that second
+    or after, but by the bot alone (an answer the engine wrote into the PRD
+    and sealed again). What cannot be read does not count. Pure but for
+    MAY_ACCEPT."""
     report = report if isinstance(report, dict) else {}
     number = lane_report(lane)
     if number is None or report.get("number") != number:
         return False, "it is no lane issue of the bot's for that report"
     if not person_accepted(report):
         return False, f"no person accepted the report #{number}"
-    return True, f"its report #{number} is accepted"
+    event = autonomy.last_label_event(report, "accepted")
+    login, at = str((event.get("actor") or {}).get("login") or ""), _when(event.get("createdAt"))
+    if not login or not at or "lastEditedAt" not in report:
+        return False, f"when the report #{number} was accepted, by whom, or last edited could not be read"
+    for e in (report.get("timelineItems") or {}).get("nodes") or []:
+        renamed = _when(e.get("createdAt")) if e.get("__typename") == "RenamedTitleEvent" else None
+        if e.get("__typename") == "RenamedTitleEvent" and (renamed is None or renamed >= at):
+            return False, f"the title of the report #{number} changed after it was accepted"
+    if report["lastEditedAt"] is not None:
+        edited = _when(report["lastEditedAt"])
+        since = (at - datetime.timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        if edited is None or (edited >= at and not autonomy.bot_edits_only(report, since)):
+            return False, f"the text of the report #{number} was edited after it was accepted"
+    if not (may_accept and may_accept(login)):
+        return False, f"@{login}, who accepted the report #{number}, does not decide here"
+    return True, f"@{login} accepted its report #{number}, and it did not change since"
 
 
 def read_report(repo, number):

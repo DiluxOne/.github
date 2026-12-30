@@ -1,7 +1,8 @@
 """#1763 C1: a reproduced report that someone who decides accepted carries
 its lane's fix: nobody is asked for `accepted` a second time, and the second
 review reads the accepted report as the asking issue, after the lane's own
-sealed PRD.
+sealed PRD. C3: an acceptance given before the report's text or title was
+edited, or by a bot or someone who does not decide, does not count.
 
 The predicate, main's verdict and G7 are called as functions; the commands
 run with GitHub replaced by fixtures; the workflows' steps run as written,
@@ -59,7 +60,7 @@ def report_issue(events=None, edited=None, edits=(), labels=("accepted",)):
 
 def may(login):
     """who-decides, as deciders.py answers: only `maint` decides here."""
-    return login == "maint", f"@{login}"
+    return login == "maint"
 
 
 def accepted(lane, report, decides=may):
@@ -212,3 +213,51 @@ def test_c1_g7_is_told_the_report_is_accepted(tmp_path):
     # Whether it is accepted could not be read: a person, never an ask.
     calls = decide_step(tmp_path / "unread", "the review is blocking", exits={"repro-report-accepted": 2}, env=env)
     assert "decide" not in [c[1] for c in calls], calls
+
+
+# --- C3 ----------------------------------------------------------------------
+
+BEFORE, AT, AFTER = "2026-12-26T18:00:00Z", "2026-12-26T18:15:00Z", "2026-12-26T19:00:00Z"
+BY_BOT, BY_SOMEONE = "dilux-bot", "someone"
+
+
+def test_c3_an_accepted_someone_who_does_not_decide_or_a_bot_added_does_not_count():
+    assert accepted(lane_issue(), report_issue()) is True
+    assert accepted(lane_issue(), report_issue(events=[labeled("someone")])) is False
+    assert accepted(lane_issue(), report_issue(events=[labeled("dilux-bot", "Bot")])) is False
+    # The last to add it is who counts.
+    assert accepted(lane_issue(), report_issue(events=[labeled(), labeled("someone", at=AFTER)])) is False
+    assert accepted(lane_issue(), report_issue(events=[labeled("someone", at=BEFORE), labeled()])) is True
+
+
+def test_c3_a_text_or_a_title_changed_after_the_acceptance_voids_it():
+    renamed = lambda at: {"__typename": "RenamedTitleEvent", "createdAt": at}
+    assert accepted(lane_issue(), report_issue(edited=BEFORE, edits=[(BEFORE, BY_SOMEONE)])) is True
+    assert accepted(lane_issue(), report_issue(edited=AFTER, edits=[(AFTER, BY_SOMEONE)])) is False
+    # In the same second, which came first is not known: it does not count.
+    assert accepted(lane_issue(), report_issue(edited=AT, edits=[(AT, BY_SOMEONE)])) is False
+    assert accepted(lane_issue(), report_issue(events=[renamed(BEFORE), labeled()])) is True
+    assert accepted(lane_issue(), report_issue(events=[labeled(), renamed(AFTER)])) is False
+    # An answer the engine writes into the PRD and seals again keeps it; a
+    # person's edit among the bot's does not.
+    assert accepted(lane_issue(), report_issue(edited=AFTER, edits=[(BEFORE, BY_SOMEONE), (AFTER, BY_BOT)])) is True
+    assert accepted(lane_issue(), report_issue(edited=AFTER, edits=[(AFTER, BY_SOMEONE), (AFTER, BY_BOT)])) is False
+
+
+def test_c3_a_history_that_cannot_be_read_does_not_count():
+    unread = report_issue()
+    del unread["lastEditedAt"]
+    assert accepted(lane_issue(), unread) is False
+    assert accepted(lane_issue(), report_issue(edited=AFTER)) is False, "an edit whose author is not known"
+    assert accepted(lane_issue(), report_issue(events=[dict(labeled(), createdAt=None)])) is False
+
+
+def test_c3_main_and_g7s_command_refuse_a_voided_acceptance(monkeypatch, tmp_path):
+    edited = report_issue(edited=AFTER, edits=[(AFTER, BY_SOMEONE)])
+    state, why = verdict(report=edited, may_accept=may, record=second([CONTROL, TEST]))
+    assert state == "failure" and why.startswith(ap.ACCEPT_ASKED), why
+    code, text = command(monkeypatch, tmp_path, edited)
+    assert code == 1 and WORDS not in text, "an edited report reaches the second review"
+    # Who decides could not be read: no answer, never a yes nor an ask.
+    code, text = command(monkeypatch, tmp_path, report_issue(), decides=lambda repo, who, n="": None)
+    assert code == 2 and WORDS not in text
