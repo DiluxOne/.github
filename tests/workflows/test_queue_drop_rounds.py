@@ -191,3 +191,28 @@ def test_c4_a_round_left_for_the_drops_is_none_for_anything_else(tmp_path, faile
     [said] = comments(ran)
     assert ("its checks still fail" if failed != "its review" else "the review still blocks") in said, said
     assert ["queue-round"] not in ran.of("autopilot.py")
+
+
+# The sweep's continue (`queue_fix`, #1706) and the drop's own run.
+BOTH = [("fix", False), ("continue", True)]
+
+
+@pytest.mark.parametrize("before, after", [((3, 0), (3, 1)), ((3, 2), (4, 2)), ((5, 1), (5, 2))])
+def test_c5_the_sweeps_round_counts_as_the_drops_own(tmp_path, before, after):
+    got = []
+    for mode, swept in BOTH:
+        st = count(tmp_path / mode, mode=mode, swept=swept, rounds=before[0], queue_rounds=before[1], runs=ran_of(1))
+        got.append((st["rounds"], st["queue_rounds"]))
+    assert got == [after, after]
+
+
+@pytest.mark.parametrize("queue_rounds, go", [(1, "true"), (2, "false")])
+def test_c5_the_sweeps_round_passes_the_same_gate(tmp_path, queue_rounds, go):
+    for mode, swept in BOTH:
+        ran = gate(tmp_path / mode, mode=mode, swept=swept, rounds=rounds(), queue_rounds=queue_rounds, runs=ran_of(1))
+        assert ran.output["go"] == go and needs_human(ran) is (go == "false"), (mode, ran.stdout + ran.stderr)
+
+
+def test_c5_a_continue_that_answers_no_drop_counts_a_run_alone(tmp_path):
+    st = count(tmp_path, queue=False, mode="continue", rounds=3, runs=ran_of(1))
+    assert st["rounds"] == 3 and "queue_rounds" not in st and len(st["runs"]) == 2, st

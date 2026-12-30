@@ -21410,10 +21410,12 @@ def main(argv):
         # its anchor (SINCE) for the round that makes it up.
         running = round_running_entry(os.environ.get("GITHUB_RUN_ID", ""), os.environ.get("RUN_URL", ""),
                                       datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), os.environ.get("SINCE", ""))
-        rounds = {"rounds": int(os.environ.get("ROUND") or 1)}
-        if os.environ.get("QUEUE") == "true":
+        drop = os.environ.get("QUEUE") == "true"
+        rounds = {"rounds": int(os.environ.get("ROUND") or 1)} if drop or os.environ.get("MODE") == "fix" else {}
+        if drop:
             # #1736: a round that answers a drop of the merge queue counts
-            # apart (`queue_rounds`), and leaves the fix rounds as they were.
+            # apart (`queue_rounds`), and leaves the fix rounds as they were,
+            # whether the drop itself or the sweep's continue started it.
             kind, st = queue_round_now(repo, pr)
             if kind == "queue":
                 rounds = {"queue_rounds": (st.get("queue_rounds") or 0) + 1}
@@ -21432,7 +21434,7 @@ def main(argv):
         # #1196: the run a continue started after the agent's stop on a
         # failure of main: that stop is taken up, the sweep asks no more.
         resumed = {"main_red_stop": None} if os.environ.get("MODE") == "continue" and mine.get("main_red_stop") else {}
-        set_board(repo, pr, "pr", runs=with_run(mine, entry), round_running=running, **resumed, **stop_over())
+        set_board(repo, pr, "pr", runs=with_run(mine, entry), round_running=running, **rounds, **resumed, **stop_over())
         if flags:
             set_board(repo, number, **{k: None for k in flags})
         print(f"Run {entry['n']}" + (" is free: " + " and ".join(k for k in flags if k != "swept") if entry["free"] else " counts"))
