@@ -167,6 +167,7 @@ def test_a_bug_only_a_network_shows_is_reproduced_at_the_base_and_passed_at_the_
     done = world.run(world.plan(), ("skipped", "failed", "skipped", "ran"))
     assert outcome(done) == ("reproduced", "passed")
     assert done[0], done[1]
+    assert f"`{TEST}` fails at the base and passes at the head" in done[1]
     assert len(world.calls("phpunit")) == 4
     assert len(world.calls("multisite-convert")) == 2
 
