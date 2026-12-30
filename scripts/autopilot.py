@@ -19479,7 +19479,10 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
                         # #1770: `blockers` lists what is not done, closed or
                         # unread issues too; only an open one (reopened or
                         # undone, "reverted") lets a ready one go.
+                        unread = blocked is None or any(b.get("why") == "unreadable" for b in blocked)
                         blocked = [b for b in blocked or [] if b.get("why") in ("open", "reverted")]
+                        if unread and not blocked:
+                            print(f"::warning::{repo}#{n}: what blocks #{issue} could not be read: it holds the core.", file=sys.stderr)
                     holds = core_can_move(draft, labels, lanes, blocked, own_labels)
                     if draft or not holds:
                         released = bool(board_of(repo, issue)[0].get("core_released"))

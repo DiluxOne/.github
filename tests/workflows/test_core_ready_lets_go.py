@@ -137,3 +137,27 @@ def test_c3_a_blocker_that_is_no_open_issue_does_not_let_it_go(monkeypatch, caps
     w = World(monkeypatch, capsys, tmp_path, [ready()], {ISSUE: [blocker("o/r#1742", "not planned"), blocker("o/r#1743", "reverted")]})
     busy, log = w.waits_for()
     assert busy == "" and "#1743" in log and "#1742" not in log, log
+
+
+def test_c4_labels_or_blockers_that_cannot_be_read_keep_it_holding(monkeypatch, capsys, tmp_path):
+    unread = blocker("o/r#1742", "unreadable")
+    for what, pr, blocked in (("labels", ready(labels=None), []), ("blockers", ready(), RuntimeError("HTTP 502")),
+                              ("one blocker", ready(), [unread]), ("both", ready(labels=None), OSError("no network"))):
+        w = World(monkeypatch, capsys, tmp_path, [pr], {ISSUE: blocked})
+        busy, log = w.waits_for()
+        assert busy == str(READY) and w.written == [] and "lets go" not in log, (what, log)
+        # The log says a blocker could not be read, so the wait is explained.
+        assert what == "labels" or f"::warning::o/r#{READY}: what blocks #{ISSUE} could not be read" in log, (what, log)
+    w = World(monkeypatch, capsys, tmp_path, [ready()])
+    assert w.ap.core_can_move(False, None, [], None, pr_labels=None) is True
+
+
+def test_c4_a_board_that_cannot_be_written_keeps_it_holding(monkeypatch, capsys, tmp_path):
+    w = World(monkeypatch, capsys, tmp_path, [ready()], {ISSUE: [blocker("o/r#1742")]})
+
+    def refuse(*args, **keys):
+        raise RuntimeError("HTTP 403")
+
+    monkeypatch.setattr(w.ap, "set_board", refuse)
+    busy, log = w.waits_for()
+    assert busy == str(READY) and "lets go" not in log and "::warning::" in log, log
