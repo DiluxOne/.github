@@ -89,7 +89,8 @@ def test_c7_the_job_that_pushes_gets_no_claude_key_and_no_model():
 
 
 def test_c7_the_docs_and_the_header_say_so():
-    header = TEXT[:TEXT.index("\non:\n")]
+    # The header's comments start their lines; a job's are indented.
+    header = "\n".join(line for line in TEXT.splitlines() if line.startswith("#"))
     assert "`workflows-review`" in header and "#1786" in header
     for doc in ("docs/agents.md", "docs/model.md", "docs/pull-requests.md"):
         lines = [l for l in re.split(r"\n\s*\n|\n(?=- )", (ROOT / doc).read_text(encoding="utf-8")) if "#1786" in l]
