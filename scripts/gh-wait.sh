@@ -68,6 +68,16 @@
 #       Each call it runs is counted in DX_RATE_STATE (#1200), and before
 #       the first one with each token it reads `gh api rate_limit` (free)
 #       as that token's start, kept under a digest of the token.
+#   gh-wait.sh --note-limited FILE...   for a job whose model's action was
+#       itself cut by the limit (#1981), where no call of this wrapper
+#       failed: reads each execution file as data (a JSON list of events, or
+#       one per line). When a `result` event marked `is_error` has GitHub's
+#       own refusal as its whole text, it notes the reset in DX_RATE_NOTE
+#       (that of `gh api rate_limit`; now plus DX_RATE_BACKOFF for a
+#       secondary limit, one already reset or one it cannot read), prints
+#       the reset noted and exits 0. Anything else (a tool's output, a text
+#       that only mentions the limit, the model's own limit, no file it can
+#       read, no note it can write) notes nothing and exits 1.
 #   gh-wait.sh --spent            the job's last step (#1200, `if: always()`):
 #       reads `gh api rate_limit` again and writes to the job's summary the
 #       calls this job ran through gh, the App's budget left (core and
@@ -404,6 +414,63 @@ note_reset() {
   was=$(cat "$DX_RATE_NOTE" 2>/dev/null || echo 0)
   case $was in ''|*[!0-9]*) was=0 ;; esac
   [ "$was" -ge "$at" ] || echo "$at" > "$DX_RATE_NOTE" 2>/dev/null || true
+}
+
+# "primary" or "secondary" when one of the execution files shows that
+# GitHub's API rate limit cut the model's action (#1981), or nothing: only a
+# `result` event marked `is_error` whose whole text is GitHub's refusal, one
+# short line. The text is matched, never printed.
+limited_log() {
+  python3 - "$@" <<'PY'
+import json, re, sys
+REFUSAL = re.compile(
+    r"(?:Error: *|HTTP 403: *)?"
+    r"(?:(?P<primary>API rate limit (?:already )?exceeded"
+    r"(?: for (?:(?:installation|user|app|site)(?: ID)?(?: \d+)?|(?=[0-9a-f.:]*\d)[0-9a-f.:]+?))?)"
+    r"|You have exceeded a secondary rate limit)"
+    r"(?:[.](?: [^\n]{1,400})?)?"
+    r"(?: *\(HTTP (?:403|429)\))?", re.I)
+for path in sys.argv[1:]:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+    except OSError:
+        continue
+    try:
+        events = json.loads(text)
+        events = events if isinstance(events, list) else [events]
+    except (ValueError, RecursionError):
+        events = []
+        for line in text.splitlines():
+            try:
+                events.append(json.loads(line))
+            except (ValueError, RecursionError):
+                continue
+    for e in events:
+        if not (isinstance(e, dict) and e.get("type") == "result" and e.get("is_error") is True and isinstance(e.get("result"), str)):
+            continue
+        m = REFUSAL.fullmatch(e["result"].strip())
+        if m:
+            print("primary" if m.group("primary") else "secondary")
+            sys.exit(0)
+PY
+}
+
+note_limited() {
+  local kind gh now reset="" back=${DX_RATE_BACKOFF:-60}
+  kind=$(limited_log "$@") || kind=""
+  [ -n "$kind" ] && [ -n "${DX_RATE_NOTE:-}" ] || return 1
+  if [ "$kind" = primary ] && gh=$(real_gh); then reset=$(reset_of "$gh" 2>/dev/null) || reset=""; fi
+  case $reset in *[!0-9]*) reset="" ;; esac
+  case $back in ''|*[!0-9]*) back=60 ;; esac
+  now=$(date +%s)
+  [ -n "$reset" ] && [ "$reset" -gt "$now" ] || reset=$((now + back))
+  note_reset "$reset"
+  # What the note holds: a later reset noted before stays. A note that could
+  # not be written is no limit noted.
+  reset=$(cat "$DX_RATE_NOTE" 2>/dev/null) || return 1
+  case $reset in ''|*[!0-9]*) return 1 ;; esac
+  echo "$reset"
 }
 
 give_up() {
@@ -797,6 +864,50 @@ FAKE
   check "$(limit_of /dev/null "$t/o") $(limit_of "$t/e" /dev/null)" "server server" "a 5xx, in stderr or GitHub's JSON answer"
   printf 'body: HTTP 502 in an issue\n' > "$t/o"
   check "$(limit_of /dev/null "$t/o")" "" "a 5xx in an issue's text is not GitHub's answer"
+  # #1981: the model's action cut by the limit, read from its log.
+  local ahead=$(( $(date +%s) + 900 )) said
+  noted() { # RESET, then the files: "<exit status> <printed> <noted>"
+    local r=$1 rc=0 o; shift
+    rm -f "$t/note"
+    o=$("${base[@]}" RESET="$r" DX_RATE_BACKOFF=60 DX_RATE_NOTE="$t/note" bash "$SELF" --note-limited "$@" 2>/dev/null) || rc=$?
+    echo "$rc $o $(cat "$t/note" 2>/dev/null)"
+  }
+  soon() { # whether what `noted` said is now plus the backoff, noted as printed
+    local rc at was; read -r rc at was <<<"$1"
+    [ "$rc" = 0 ] && [ "$at" = "$was" ] && [ "$at" -ge $(( $(date +%s) + 30 )) ] && [ "$at" -le $(( $(date +%s) + 60 )) ] && echo soon || echo "$1"
+  }
+  event() { printf '[{"type": "system"}, {"type": "%s", "is_error": %s, "result": "%s"}]\n' "$1" "$2" "$3" > "$t/log"; }
+  event result true "API rate limit exceeded for installation ID 1"
+  check "$(noted "$ahead" "" "$t/nowhere" "$t/log")" "0 $ahead $ahead" "--note-limited: the limit in the action's log, its reset noted and printed"
+  check "$(soon "$(noted 1 "$t/log")")" soon "--note-limited: already reset, now plus the backoff"
+  printf '{"type": "system"}\nnot json\n{"type": "result", "is_error": true, "result": "Error: API rate limit already exceeded for installation ID 1."}\n' > "$t/log"
+  check "$(noted "$ahead" "$t/log")" "0 $ahead $ahead" "--note-limited: one event per line, an Error: prefix"
+  for said in "for user ID 7. If you reach out to GitHub Support for help, please include the request ID A:1." "for 203.0.113.9. (But here's the good news)" \
+              "for 2001:db8::1" "for installation ID 1 (HTTP 403)" "for installation ID 1. (HTTP 403)" ""; do
+    event result true "API rate limit exceeded${said:+ $said}"
+    check "$(noted "$ahead" "$t/log")" "0 $ahead $ahead" "--note-limited: exceeded $said"
+  done
+  event result true "HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
+  check "$(soon "$(noted "$ahead" "$t/log")")" soon "--note-limited: a secondary limit, now plus the backoff"
+  for said in "result|false|API rate limit exceeded for installation ID 1" "user|true|API rate limit exceeded for installation ID 1" \
+              "result|true|The diff handles API rate limit exceeded for installation ID 1" "result|true|API rate limit exceeded is what the diff handles" \
+              "result|true|API rate limit exceeded for installation ID 1\\nand a longer answer" "result|true|You've hit your weekly limit · resets 7am (UTC)" \
+              "result|true|API Error: 429 rate_limit_error" \
+              "result|true|API rate limit exceeded for a diff that handles it" "result|true|API rate limit exceeded for installation ID 1 is handled here"; do
+    IFS='|' read -r c want out <<<"$said"
+    event "$c" "$want" "$out"
+    check "$(noted "$ahead" "$t/log")" "1  " "--note-limited: not GitHub's refusal: $said"
+  done
+  printf 'API rate limit exceeded for installation ID 1\n' > "$t/log"
+  check "$(noted "$ahead" "$t/log" "$t/nowhere" "$t")" "1  " "--note-limited: no log it can read"
+  check "$(noted "$ahead")" "1  " "--note-limited: no file"
+  event result true "API rate limit exceeded"
+  echo 9999999999 > "$t/note"
+  rc=0; out=$("${base[@]}" RESET="$ahead" DX_RATE_NOTE="$t/note" bash "$SELF" --note-limited "$t/log") || rc=$?
+  check "$rc $out $(cat "$t/note")" "0 9999999999 9999999999" "--note-limited: a later reset already noted is kept, and printed"
+  rc=0; out=$("${base[@]}" RESET="$ahead" DX_RATE_NOTE="$t/no/dir/note" bash "$SELF" --note-limited "$t/log" 2>/dev/null) || rc=$?
+  check "$rc $out" "1 " "--note-limited: a note it cannot write is no limit noted"
+  rm -f "$t/note"
   # #1631: what a call targets, and which reads the job's token makes.
   for c in "o/r|issues|5|issue view 5 --repo o/r" "o/r|pulls|5|pr diff https://github.com/o/r/pull/5" \
            "o/r|pulls|5|api /repos/o/r/pulls/5/files?per_page=9" "o/r|issues||api repos/o/r/issues/comments/7" \
@@ -859,6 +970,7 @@ FAKE
 case "${1:-}" in
   --install) shift; install "$@" ;;
   --until) shift; until_reset "$@" ;;
+  --note-limited) shift; note_limited "$@"; exit $? ;;
   --spent) spent ;;
   --test) self_test ;;
   *) run "$@"; exit $? ;;
