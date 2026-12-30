@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1955,
+  "prd_sha256": "c15eb0c457810920a06175cef50504c642425221231c05bafc729fa6cdfcf407",
+  "prd": "### Problem\n\nThe release lane runs after most merges here, for an hour or more, up to eight scenarios at a time. During it the products' accepted issues lose their turn to runs that write a fixed change with no model, and the next chance is an hour later.\n\n### Scope\n\n- The count of autopilot runs in use across the organisation, in the hourly sweep's `pool` job and in `runs-in-use`.\n\n### Out of scope\n\n- The values of `autopilot-capacity`.\n- The count of jobs queued for the self-hosted runners (`busy-queue`), which stays with every repository in it.\n- When a freed place is handed out.\n\n### Acceptance criteria\n\nC1: Given three autopilot runs in progress in real repositories and three in the test repository, when `autopilot.py pool` reads the organisation, then it prints `in-use=3`.\nC2: Given those same runs and no count handed over by the `pool` job, when `runs-in-use` counts across the organisation, then its `org` is 3.\nC3: Given six autopilot runs in progress in real repositories and none in the test repository, when an accepted issue asks to start, then it still waits with \"Waits for capacity: 6 of 6 autopilot runs in use\".\nC4: Given jobs of the test repository queued for the self-hosted runners, when `autopilot.py pool` reads the organisation, then `queued` still counts them.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-30T21:25:47Z",
+  "policy": "DiluxOne/.github@1c8b39ece2bc",
+  "blocked_by": []
+}
