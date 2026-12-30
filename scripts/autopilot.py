@@ -4668,6 +4668,165 @@ def setup_rerun_apply(repo, node, board, what, latest_ref, issue):
         print(f"#{n}: needs-human off and autopilot:continue on #{issue}.")
 
 
+# #1949: the jobs of test-first.yml the way back below reads, as GitHub names
+# them in a pull request's run: the one that gives the verdict's table, and
+# (their names' start, a shard's number after it) those that run a second
+# time what could not run.
+LIMIT_GATHER_JOB = f"{TEST_FIRST_CHECK} (every job's results)"
+LIMIT_AGAIN_JOB = f"{TEST_FIRST_CHECK} (the tests not reached, again)"
+# The verdict reads every job's results file, which test-first.yml keeps 3
+# days: a run created longer ago than this runs again whole, since its first
+# pass's files may be gone before a re-run of its failed jobs reads them.
+LIMIT_RESULTS_HOURS = 48
+# A row of that table (scripts/test-first.py summary).
+LIMIT_TABLE = ("| Test | At the base | At the head |", "| --- | --- | --- |")
+LIMIT_ROW = re.compile(r"\| `[^`]+` \| ([a-z ]+) \| ([a-z ]+) \|")
+
+
+def swept_again(board, head):
+    """Whether the hourly sweep already ran HEAD again for a release (#1949),
+    as BOARD says: its merge decision (`decision_rerun_head` with
+    `decision_rerun_ref`), its failed checks after a stop on the way's set-up
+    (`setup_rerun_head` with `setup_rerun_ref`), or the review asked again
+    for a swept stop (`rereview_ran` of that head, with `stop_swept_head`
+    and `stop_swept_ref`). Pure."""
+    board = board if isinstance(board, dict) else {}
+    if not head:
+        return False
+    if any(board.get(f"{key}_head") == head and board.get(f"{key}_ref") for key in ("decision_rerun", "setup_rerun")):
+        return True
+    return (str(board.get("rereview_ran") or "").startswith(f"{head}:")
+            and board.get("stop_swept_head") == head and bool(board.get("stop_swept_ref")))
+
+
+def limit_rerun(pr, board, labels, latest_ref):
+    """Whether the hourly sweep may run the failed "Test first" of a stopped
+    pull request again (#1949, `sweep setup-rerun`), for a test that could
+    not run: `rerun` when it is the autopilot's own (autopilots_own),
+    carries `needs-human`, no check of its head runs, the sweep already ran
+    that head again for a release (swept_again), every red check of the head
+    is a job of "Test first" (red_run_names), and it did not run again at
+    this head for the latest release (`latest_ref`) yet (`limit_rerun_head` /
+    `limit_rerun_ref`); "" otherwise. What the tests gave is read after it
+    (limited_run). `pr`: the sweep's GraphQL node, every page of its checks
+    read; `board`: its board, intact; `labels`: the pull request's. Returns
+    (what, why). Pure."""
+    pr = pr if isinstance(pr, dict) else {}
+    board = board if isinstance(board, dict) else {}
+    head, latest = str(pr.get("headRefOid") or ""), str(latest_ref or "")
+    if not autopilots_own(pr):
+        return "", "not the autopilot's own pull request"
+    if "needs-human" not in (labels or []):
+        return "", "it no longer carries needs-human"
+    if not swept_again(board, head):
+        return "", "the sweep did not run its head again for a release"
+    if not latest:
+        return "", "the latest release could not be read"
+    if board.get("limit_rerun_head") == head and board.get("limit_rerun_ref") == latest:
+        return "", "its \"Test first\" already ran again at this head on the latest release"
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    rollup = ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup") or {}
+    if checks_running(rollup):
+        return "", "a check of its head runs, or could not all be read"
+    red = red_run_names(rollup)
+    if not red or not all(name.startswith(TEST_FIRST_JOB) for name in red):
+        return "", "\"Test first\" is not its only failed check"
+    return "rerun", "only \"Test first\" failed, for a test that could not run: it runs again, once for this head and release"
+
+
+def test_first_limited(log):
+    """Whether "Test first" failed only for tests that could not run (#1949),
+    from LOG, job_log's text of its job that gathers every job's results:
+    the table there (scripts/test-first.py summary) has a test with `limit`,
+    and every test passed at the head or could not run there, with no
+    `broken` beside a `limit`. False for one that ran and failed at the
+    head, is `broken` there or did not run, for no table, and for a row that
+    cannot be read. The log quotes the tests' own output, which could
+    imitate a row: that is always in a fence longer than any run of
+    backticks in it (test-first.py fence), so only what is outside the
+    fences, each closed by the very run that opened it, is read, and a fence
+    left open (a log cut inside one) is False. Pure."""
+    fence, table, rows = "", [], []
+    for line in (log or "").split("\n"):
+        line = line.strip()
+        if fence:
+            fence = "" if line == fence else fence
+        elif re.fullmatch(r"`{3,}", line):
+            fence = line
+        elif line in LIMIT_TABLE:
+            table.append(line)
+        elif line.startswith("|"):
+            row = LIMIT_ROW.fullmatch(line)
+            if not row or tuple(table) != LIMIT_TABLE:
+                return False
+            rows.append(row.groups())
+    if fence or tuple(table) != LIMIT_TABLE:
+        return False
+    limited = [r for r in rows if "limit" in r]
+    # At the base: what the head-only and the tests-alone runs give too.
+    ran = {"reproduced", "passed", "broken", "limit", "not run"}
+    return (bool(limited) and not any("broken" in r for r in limited)
+            and all(base in ran and at_head in ("passed", "limit") for base, at_head in rows))
+
+
+def limited_run(repo, n, head, now=None):
+    """The run to run again for limit_rerun's `rerun` of pull request N at
+    HEAD (#1949): (run id, whole, ""), or (None, False, why not). None when a
+    person added its `needs-human` (stopped_by_bot); else the head's last run
+    that holds "Test first" is read: completed, its red jobs all "Test
+    first"'s, and the table of the one that gathers the results says only
+    tests that could not run failed it (test_first_limited). WHOLE: the run
+    has no failed job of the second pass (a release older than #1949, whose
+    jobs that run a test always end green), or is older than
+    LIMIT_RESULTS_HOURS at NOW (epoch seconds, the current time when None).
+    Raises when GitHub cannot be read; a log it no longer keeps is a why."""
+    if not stopped_by_bot(repo, n):
+        return None, False, "a person added its needs-human: it is theirs to take off"
+    runs = [r for r in all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs")
+            if r.get("head_sha", head) == head]
+    for run in sorted(runs, key=lambda r: (str(r.get("created_at") or ""), int(r.get("id") or 0)), reverse=True):
+        jobs = all_pages(gh, f"repos/{repo}/actions/runs/{run['id']}/jobs?filter=latest&per_page=100", "jobs")
+        if any(j.get("name") == TEST_FIRST_CHECK for j in jobs):
+            break
+    else:
+        return None, False, "no run of its head holds \"Test first\""
+    if run.get("status") != "completed":
+        return None, False, "the run of its \"Test first\" has not completed"
+    red = {str(j.get("name") or ""): j for j in jobs if str(j.get("conclusion") or "").upper() not in GREEN_RUN}
+    if not all(name.startswith(TEST_FIRST_JOB) for name in red):
+        return None, False, "another job of the run of its \"Test first\" failed"
+    if LIMIT_GATHER_JOB not in red:
+        return None, False, "its \"Test first\" failed with no results of its tests"
+    log, error = job_log(repo, red[LIMIT_GATHER_JOB]["id"])
+    if re.search(r"HTTP 4(?:04|10)\b", error):
+        return None, False, f"GitHub no longer keeps the log of its \"Test first\" ({error[:200]})"
+    if error:
+        raise RuntimeError(f"the log of its \"Test first\" could not be read ({error[:200]})")
+    if not test_first_limited(log):
+        return None, False, "a test of its \"Test first\" ran and failed, is broken or did not run: the change's to fix"
+    created = _epoch(run.get("created_at"))
+    kept = created is not None and (time.time() if now is None else now) - created < LIMIT_RESULTS_HOURS * 3600
+    return run["id"], not (kept and any(name.startswith(LIMIT_AGAIN_JOB) for name in red)), ""
+
+
+def limit_rerun_apply(repo, n, head, run, whole, latest_ref):
+    """The sweep's action for a "Test first" that could not run its test
+    (#1949, limited_run's RUN and WHOLE), once its issue is accepted:
+    `limit_rerun_head`/`limit_rerun_ref` on the board of pull request N
+    first, so a board that cannot be written runs nothing, then RUN asked
+    once for its failed jobs, or, WHOLE, for all of it, which in a product
+    takes the latest release's workflow (#1663). Never one job of it alone:
+    what depends on "Test first", the merge decision too, runs again after
+    it, in the same run. A refusal by GitHub is said and stays marked."""
+    with contextlib.redirect_stdout(sys.stderr):
+        set_board(repo, n, "pr", limit_rerun_head=head, limit_rerun_ref=latest_ref)
+    try:
+        gh("api", "-X", "POST", f"repos/{repo}/actions/runs/{run}/{'rerun' if whole else 'rerun-failed-jobs'}")
+        print(f"#{n}: run {run} runs {'whole' if whole else 'its failed jobs'} again: a test of its \"Test first\" could not run.")
+    except RuntimeError as err:
+        print(f"::warning::#{n}: run {run} could not run again ({str(err)[:200]})")
+
+
 def sweep_setup_rerun(repo, latest_ref, pol, var):
     """`sweep setup-rerun` (#1515): for each open autopilot pull request of
     REPO that carries `needs-human`, setup_rerun on its board, and
@@ -4677,8 +4836,10 @@ def sweep_setup_rerun(repo, latest_ref, pol, var):
     never on a claimed or a fork's pull request, nor under its issue's run
     (#934). Held, nothing is done or written, and the pass after `accepted`
     is back goes on; unread, the next pass tries again. A board edited by
-    hand re-runs nothing (#802). Returns the pull requests it could not
-    handle."""
+    hand re-runs nothing (#802). For one setup_rerun leaves alone, whose head
+    the sweep already ran again (swept_again), limit_rerun, limited_run and
+    limit_rerun_apply (#1949), under the same holds. Returns the pull
+    requests it could not handle."""
     owner, _, name = repo.partition("/")
     failed = []
     for node in open_pr_nodes(owner, name):
@@ -4697,17 +4858,26 @@ def sweep_setup_rerun(repo, latest_ref, pol, var):
         if not intact:
             print(f"#{n}: its board was edited by hand: nothing re-run.")
             continue
-        if not st.get("setup_stop"):
+        if not st.get("setup_stop") and not swept_again(st, head):
             continue
         commits = (node.get("commits") or {}).get("nodes") or []
         short = rollup_rest(gh, repo, n, ((commits[-1] if commits else {}) or {}).get("commit", {}).get("statusCheckRollup"), head)
         if short:
             print(f"#{n}: more checks than were read: {short}.")
         what, why = setup_rerun(node, st, labels, latest_ref)
-        print(f"#{n}: {what or 'nothing'}: {why}")
-        if not what:
-            continue
+        limited, whole = None, False
         try:
+            if not what:
+                # #1949: the way back of a "Test first" whose test could not
+                # run, once the sweep already ran this head again.
+                again, said = limit_rerun(node, st, labels, latest_ref)
+                if again:
+                    limited, whole, left = limited_run(repo, n, head)
+                    what, said = ("rerun", said) if limited else ("", left)
+                why = f"{why}; {said}" if st.get("setup_stop") and not what else said
+            print(f"#{n}: {what or 'nothing'}: {why}")
+            if not what:
+                continue
             issues = [i.get("number") for i in pr_json(repo, n, "closingIssuesReferences").get("closingIssuesReferences") or []
                       if isinstance(i, dict) and i.get("number")]
             if len(issues) != 1:
@@ -4720,7 +4890,10 @@ def sweep_setup_rerun(repo, latest_ref, pol, var):
             if runs_busy(repo, issues[0]):
                 print(f"#{n}: left for the next pass: its issue's autopilot run is in progress")
                 continue
-            setup_rerun_apply(repo, node, st, what, latest_ref, issues[0])
+            if limited:
+                limit_rerun_apply(repo, n, head, limited, whole, latest_ref)
+            else:
+                setup_rerun_apply(repo, node, st, what, latest_ref, issues[0])
         except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
             print(f"::warning::#{n}: {str(err)[:200]}; the next sweep tries again.")
             failed.append(n)
@@ -16248,6 +16421,20 @@ Clamp the value in Sum::add.
           [setup_rerun(node1515, b, ["needs-human"], r)[0] for b, r in
            ((stop1515, "B"), (dict(stop1515, setup_rerun_head="h1", setup_rerun_ref="B"), "B"), ({}, "B"), (stop1515, "A"))],
           ["rerun", "", "", ""])
+    node1949 = {**node1515, "commits": {"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"pageInfo": {}, "nodes": [
+        {"__typename": "CheckRun", "name": n, "status": "COMPLETED", "conclusion": "FAILURE"} for n in (TEST_FIRST_CHECK, LIMIT_GATHER_JOB)]}}}}]}}
+    ran1949 = {"decision_rerun_head": "h1", "decision_rerun_ref": "A"}
+    check("#1949 limit_rerun: a head the sweep ran again, Test first alone red, once per head and release",
+          [limit_rerun(p, b, ["needs-human"], r)[0] for p, b, r in
+           ((node1949, ran1949, "B"), (node1949, dict(ran1949, limit_rerun_head="h1", limit_rerun_ref="B"), "B"),
+            (node1949, {}, "B"), (node1515, ran1949, "B"), (node1949, ran1949, ""))],
+          ["rerun", "", "", "", ""])
+    table1949 = lambda *rows: "\n".join([*LIMIT_TABLE, *(f"| `t{i}` | {b} | {h} |" for i, (b, h) in enumerate(rows))])
+    check("#1949 test_first_limited: a test that could not run, every other passed at the head, read outside the fences",
+          [test_first_limited(t) for t in (table1949(("limit", "passed"), ("broken", "passed")), table1949(("limit", "reproduced")),
+                                           table1949(("broken", "limit")), table1949(("limit", "passed"), ("did not run", "did not run")),
+                                           table1949(("reproduced", "passed")), "```\n" + table1949(("limit", "passed")) + "\n```", "")],
+          [True, False, False, False, False, False, False])
     check("#1274 decision_rerun: green, a check expected, once per head",
           [decision_rerun(green, b, "r2")[0] for b in ({}, {"decision_rerun_head": "h1"})], ["rerun", ""])
     green1623 = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "SUCCESS", "contexts": {
@@ -22792,7 +22979,9 @@ def main(argv):
         # again once LATEST_REF (the latest release's commit) is newer than
         # the engine that stopped them, for an accepted issue alone (#1547:
         # REPO_AUTONOMY, DX_AUTOPILOT as engine-stops reads them;
-        # sweep_setup_rerun). Exit 1 when one could not be handled.
+        # sweep_setup_rerun), and (#1949) those whose head the sweep already
+        # ran again and whose only failed check is a "Test first" that could
+        # not run its test (limit_rerun). Exit 1 when one could not be handled.
         try:
             failed = sweep_setup_rerun(repo, os.environ.get("LATEST_REF", "").strip(), autonomy.policy_in_force(), os.environ.get("DX_AUTOPILOT", ""))
         except (RuntimeError, ValueError) as err:

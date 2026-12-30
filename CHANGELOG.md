@@ -2,6 +2,20 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.70.0](https://github.com/DiluxOne/.github/releases/tag/v7.70.0) · 2026-12-30
+
+### Features
+
+- an accepted issue lets a reviewed patch change a job with secrets ([#1947](https://github.com/DiluxOne/.github/pull/1947))
+
+### Fixes
+
+- the bug reproduced from #1949 ([#1951](https://github.com/DiluxOne/.github/pull/1951))
+
+### Maintenance
+
+- release v7.69.5 ([#1952](https://github.com/DiluxOne/.github/pull/1952))
+
 ## [7.69.5](https://github.com/DiluxOne/.github/releases/tag/v7.69.5) · 2026-12-30
 
 ### Fixes

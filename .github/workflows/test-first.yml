@@ -61,7 +61,11 @@ name: Test first
 #         again; not when the run itself was cancelled (`!cancelled()`), so a
 #         cancel starts no tests again.
 #   again runs those, as `run` does, once, never in a loop; not in a
-#         cancelled run either.
+#         cancelled run either. A test that could not run again makes its
+#         job fail (AGAIN, #1949), which no job reads: it is there so that
+#         GitHub's "re-run failed jobs", a person's or the hourly sweep's
+#         (scripts/autopilot.py limit_rerun), runs the test again, and not
+#         only the verdict over the same results.
 #   gather   one verdict from the results of every job of both passes
 #         (test-first.py gather): a test still unreached fails it, named,
 #         as not run. The second result of a test that could not run is the
@@ -381,6 +385,9 @@ jobs:
           HEAD: ${{ needs.plan.outputs.head }}
           CENTRAL: .dx-central
           GATHERED: '1'
+          # #1949: this job fails when a test could not run again, so that a
+          # re-run of the failed jobs includes it; its verdict is `gather`'s.
+          AGAIN: '1'
           STARTED: ${{ steps.start.outputs.at }}
           RESULTS_FILE: ${{ runner.temp }}/test-first/results-again-${{ matrix.shard.id }}.json
         run: |
