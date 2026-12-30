@@ -9882,6 +9882,17 @@ def accept_asked_verdict(checks, gate_id):
     return last if last.get("conclusion") == "failure" and summary.startswith(ACCEPT_ASKED) else None
 
 
+def accept_asked_comment(comments, pr):
+    """#1832: whether the bot asked for `accepted` for pull request PR in
+    COMMENTS (an issue's, REST): one of its own that starts with
+    ACCEPT_ASK_MARK and names PR right after it, as accept_ask_text writes
+    it. Anyone else's comment, or one that names another pull request,
+    never counts. Pure."""
+    named = re.compile(rf"{re.escape(ACCEPT_ASK_MARK)}\s*#{int(pr)}\b")
+    return any((c.get("user") or {}).get("login") in BOT_LOGINS and named.match(str(c.get("body") or ""))
+               for c in comments or [] if isinstance(c, dict))
+
+
 VERDICT_AGAIN_QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     issue(number: $number) {
@@ -9898,33 +9909,39 @@ def verdict_again(repo, number):
     """#1749 C2: once a person added `accepted` to issue NUMBER, each open
     pull request that closes it (or, #1763, that closes the reproduction
     lane's own issue for it: the acceptance of the report counts for its
-    fix) whose head's latest verdict of dilux-gate's
-    asked for it (accept_asked_verdict) has its merge decision of that head
-    run again (decision_redo, the board left: the run's token reads it
-    only), with no push: once that run ends the
-    verdict, its second review included, is decided again there, by
-    person_accepted. Returns the pull requests it re-decided. Raises when
-    GitHub cannot be read."""
+    fix) that asked for it has its merge decision of its head run again
+    (decision_redo, the board left: the run's token reads it only), with no
+    push. It asked when the head's latest verdict of dilux-gate's did
+    (accept_asked_verdict), or, #1832, when the merge decision did while
+    that verdict passed: the bot's comment on issue NUMBER names it
+    (accept_asked_comment; read once, and only when a verdict did not ask).
+    Once that run ends the verdict, its second review included, is decided
+    again there, by person_accepted. Returns the pull requests it
+    re-decided. Raises when GitHub cannot be read."""
     owner, _, name = repo.partition("/")
     data = json.loads(gh("api", "graphql", "-f", f"query={VERDICT_AGAIN_QUERY}", "-F", f"owner={owner}", "-F", f"name={name}",
                          "-F", f"number={number}") or "{}")
     found = (data.get("data") or {}).get("repository") or {}
     lanes = [i for i in (found.get("issues") or {}).get("nodes") or [] if lane_report(i) == number]
     nodes = [n for i in [found.get("issue") or {}, *lanes] for n in (i.get("closedByPullRequestsReferences") or {}).get("nodes") or []]
-    gate, redone = gate_app_id(), []
+    gate, redone, comments = gate_app_id(), [], None
     for node in nodes:
         n, head = (node or {}).get("number"), str((node or {}).get("headRefOid") or "")
         if not n or not head or (node or {}).get("state") != "OPEN":
             continue
         pages = json.loads(gh("api", f"repos/{repo}/commits/{head}/check-runs?check_name={urllib.parse.quote(ENGINE_MERGE_CHECK)}&per_page=100",
                               "--paginate", "--slurp") or "[]")
+        who = f"verdict at {head[:12]}"
         if accept_asked_verdict([r for page in pages for r in (page or {}).get("check_runs") or []], gate) is None:
-            print(f"#{n}: its verdict at {head[:12]} asks nothing of `accepted`.")
-            continue
+            comments = issue_comments(repo, number) if comments is None else comments
+            if not accept_asked_comment(comments, n):
+                print(f"#{n}: neither its verdict at {head[:12]} nor its merge decision asked for `accepted`.")
+                continue
+            who = "merge decision"  # The comment names no head.
         # The run's token reads the board but cannot write it: the re-run
         # alone, which only decides again.
         status, detail = decision_redo(repo, n, head, board=False)
-        print(f"#{n}: its verdict at {head[:12]} asked for `accepted`: " + ("its decision runs again." if status == "rerun" else f"nothing re-ran ({status} {detail}).".strip()))
+        print(f"#{n}: its {who} asked for `accepted`: " + ("its decision runs again." if status == "rerun" else f"nothing re-ran ({status} {detail}).".strip()))
         if status == "rerun":
             redone.append(n)
     return redone
@@ -16716,6 +16733,12 @@ Clamp the value in Sum::add.
            red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"}]}}),
            red_run_names({"contexts": {"nodes": [{"name": "b", "status": "COMPLETED", "conclusion": "SUCCESS"}]}})],
           [["CodeQL"], None, None])
+    a1832 = lambda login, pr: {"user": {"login": login}, "body": accept_ask_text(f"{ACCEPT_ASKED}Widens: x: only an issue a person accepted", "o/r", 7, pr)}
+    check("#1832 accept_asked_comment: the bot's ask that names this pull request; never another's number or a person's comment",
+          [accept_asked_comment(c, 9) for c in ([a1832(BOT, 9)], [a1832("ana", 9), a1832(BOT, 90), a1832(BOT, 9)], [a1832(BOT, 90)], [a1832(BOT, 8)],
+                                                [a1832("ana", 9)], [{"user": {"login": BOT}, "body": f"About #9: {ACCEPT_ASK_MARK}"}],
+                                                [{"user": None, "body": None}], [], None)],
+          [True, True, False, False, False, False, False, False, False])
     if not failed:
         print("all tests passed")
     return failed
