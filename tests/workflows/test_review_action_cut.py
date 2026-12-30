@@ -218,3 +218,36 @@ def test_the_partial_answer_of_a_cut_continuation_is_not_kept_for_the_rerun():
         "steps.cached.outputs.key": "k", "steps.whole.outputs.answer": "{}", "steps.claude-next.outputs.structured_output": "",
         "steps.claude.outputs.structured_output": "{}", "steps.cut.outputs.reset": limited})) for limited in ("", str(RESET))}
     assert kept == {"": True, str(RESET): False}
+
+
+# --- C4 -------------------------------------------------------------------
+
+RAN = {"outcome": "failure", "conclusion": "failure", "execution_file": "/nowhere"}
+
+
+def did_not_finish(review):
+    done = review.done
+    assert review.reset == "" and review.limited == "", "no limit is noted"
+    assert done.code == 1 and "rate limit cut" not in done.stdout
+    assert (done.output["risk"], done.output["complexity"], done.output["blocking"]) == ("high", "high", "true")
+    said = review.said()
+    assert "--add-label risk:high,complexity:high" in said and "did not finish" in said
+
+
+@pytest.mark.parametrize("actions, at_cut", [
+    ({"claude": REFUSED}, limits()), ({"claude": REFUSED}, limits(search=RESET)), ({"claude": REFUSED}, ""),
+    ({"claude": REFUSED}, "not json"), ({"claude": RAN}, limits(core=RESET)),
+    ({"claude": {**REFUSED, "execution_file": "/nowhere"}}, limits(core=RESET)), ({"claude": {**RAN, "outcome": "success"}}, limits(core=RESET)),
+], ids=["not-spent", "only-search-spent", "unreadable", "no-json", "its-model-ran", "its-model-left-a-log", "no-answer"])
+def test_a_review_with_no_verdict_and_no_limit_did_not_finish_as_before(tmp_path, actions, at_cut):
+    review = Review(tmp_path, actions, at_cut=at_cut)
+    did_not_finish(review)
+    assert "::error::The reviewer returned no structured verdict." in review.done.stdout
+
+
+@pytest.mark.parametrize("more, at_cut", [(REFUSED, limits()), (RAN, limits(core=RESET))], ids=["not-spent", "its-model-ran"])
+def test_files_left_out_with_no_limit_did_not_finish_as_before(tmp_path, more, at_cut):
+    review = Review(tmp_path, {"claude": {"outcome": "success", "conclusion": "success"}, "more1": more}, at_cut=at_cut,
+                    out=json.dumps(VERDICT), shown=("a.py", "b.py"))
+    did_not_finish(review)
+    assert "::error::The reviewer did not examine 1 of the changed files" in review.done.stdout
