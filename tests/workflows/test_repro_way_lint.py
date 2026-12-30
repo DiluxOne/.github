@@ -254,7 +254,7 @@ def test_c3_a_label_someone_else_added_is_no_second_try(tmp_path):
 def test_c4_a_way_with_no_lint_runs_every_test_as_ever(tmp_path):
     # Even one the repository's rule would refuse: nothing asks it.
     got = Attempt(tmp_path / "fails", REFUSED, lint=None)
-    assert got.way["lint"] == "" and got.ran and got.outcome == "reproduced", got.log
+    assert got.way.get("lint") == "" and got.ran and got.outcome == "reproduced", got.log
     assert got.pushed and got.handoff == "true" and got.labelled("bug:confirmed"), got.calls
     assert "lint" not in got.log and "stop-commands" not in got.log
     # A test that passes is still reported as such.
@@ -327,6 +327,7 @@ def repro_ways():
     spec = importlib.util.spec_from_file_location("repro_ways", WAYS)
     ways = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ways)
+    assert hasattr(ways, "way_lint"), "nothing checks a written test before it runs"
     return ways
 
 
