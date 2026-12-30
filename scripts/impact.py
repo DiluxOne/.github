@@ -35,6 +35,11 @@ that match a path or an identifier pattern are kept.
         is the repository's (`kind:` in its .github/review-policy.yml) when
         --kind is not given; NAME (default GITHUB_REPOSITORY) finds its
         `test-first:` in repos.yml too
+  impact.py map --whole [--prd FILE | --spec FILE ...]
+        #1882: the map whole, for the Spec's prompt: every name searched
+        (NAMES and TOTAL_CALLERS lifted; PER_NAME stays, with the count of
+        the rest), nothing cut at 4 KB nor at MAX_TESTS. --prd FILE maps
+        the paths the PRD names that exist and the code names it backticks
   impact.py threats [--brief] [--spec FILE] [--base BASE --head HEAD] [--kind KIND]
         the deterministic trigger for threats: print why the change needs
         its `Spec: threats` section, one line per entry that fires (exit 1),
@@ -257,13 +262,22 @@ def surface_hits(pack, files, read):
     return out
 
 
-def build(root, spec="", base="", head="", kind="", repo=""):
-    """The map's parts: {files, surface, tests, callers, kind}."""
+def build(root, spec="", base="", head="", kind="", repo="", paths=None, symbols=None, whole=False):
+    """The map's parts: {files, surface, tests, callers, kind, declared,
+    unsearched}. PATHS and SYMBOLS, when given, are the files and names
+    searched instead of the Spec's (#1882: the PRD's). WHOLE lifts the caps
+    on the names searched (NAMES) and on the callers in all (TOTAL_CALLERS);
+    PER_NAME stays, each caller entry then carrying the count of the files
+    past it as a third item, and so does the search's budget (the names it
+    leaves are `unsearched`)."""
     rev = head or None
     every = tracked(root, rev)
     present = set(every)
-    files = [p for p in spec_files(spec) if p in present]
-    symbols = spec_symbols(spec)
+    files = []
+    for p in (spec_files(spec) if paths is None else paths):
+        if p in present and SAFE_PATH.fullmatch(p) and p not in files:
+            files.append(p)
+    symbols = spec_symbols(spec) if symbols is None else [s for s in dict.fromkeys(symbols) if IDENT.fullmatch(s)]
     if base and head:
         changed, patch, _ = changed_files(root, base, head)
         for p in changed:
@@ -308,26 +322,34 @@ def build(root, spec="", base="", head="", kind="", repo=""):
         if len(s) >= 4 and s.lower() not in COMMON and IDENT.fullmatch(s.replace("-", "_")):
             names.append((p, s, True))
     names += [(None, s, True) for s in symbols]
-    seen_names = set()
+    seen_names, unsearched = set(), []
     deadline = time.monotonic() + SEARCH_SECONDS
-    for owner, name, word in names[:NAMES]:
-        if name in seen_names or time.monotonic() > deadline:
+    for owner, name, word in (names if whole else names[:NAMES]):
+        if name in seen_names:
             continue
         seen_names.add(name)
+        if time.monotonic() > deadline:
+            unsearched.append(name)
+            continue
         found = [f for f in grep(root, name, rev, word) if f != owner and not noise(f)]
         for f in found:
             if f in test_set and owner and f not in files:
                 tests.setdefault(f, [])
                 if owner not in tests[f]:
                     tests[f].append(owner)
+        label = f"`{name}`" + (" (a name)" if owner is None else "")
+        if whole:
+            others = list(dict.fromkeys(f for f in found if f not in test_set and f not in files))
+            if others:
+                callers.append((label, others[:PER_NAME], len(others) - len(others[:PER_NAME])))
+            continue
         others = [f for f in found if f not in test_set and f not in files][:PER_NAME]
         if others and total < TOTAL_CALLERS:
             others = others[:TOTAL_CALLERS - total]
             total += len(others)
-            label = f"`{name}`" + (" (a name)" if owner is None else "")
             callers.append((label, others))
     return {"files": files, "surface": hits, "tests": tests, "callers": callers, "kind": kind,
-            "declared": decl is not None}
+            "declared": decl is not None, "unsearched": unsearched}
 
 
 def _blob(root, rev, path):
@@ -337,9 +359,10 @@ def _blob(root, rev, path):
     return {path: out.stdout.decode("utf-8", "replace")}
 
 
-def render(parts, limit=LIMIT):
+def render(parts, limit=LIMIT, whole=False):
     """The map as Markdown lines, cut on a line boundary to LIMIT bytes, in
-    order of priority, with a last line saying what was left out. Pure."""
+    order of priority, with a last line saying what was left out; WHOLE
+    (#1882): nothing cut, at LIMIT nor at MAX_TESTS. Pure."""
     sections = []
     sections.append(("files", "Files it touches:", [f"- `{p}`" for p in parts["files"]] or ["- none the Spec names exists yet"]))
     if parts.get("kind"):
@@ -347,12 +370,18 @@ def render(parts, limit=LIMIT):
         sections.append(("surface", f"Public surface of the kind `{parts['kind']}` it touches (kinds/{parts['kind']}/surface.yml):", rows or ["- none"]))
     if parts.get("declared"):
         ranked = sorted(parts["tests"].items(), key=lambda kv: -len(kv[1]))
-        rows = [f"- `{t}`" + (f": names {', '.join(f'`{o}`' for o in owners)}" if owners else "") for t, owners in ranked[:MAX_TESTS]]
-        if len(ranked) > MAX_TESTS:
+        rows = [f"- `{t}`" + (f": names {', '.join(f'`{o}`' for o in owners)}" if owners else "")
+                for t, owners in (ranked if whole else ranked[:MAX_TESTS])]
+        if len(ranked) > MAX_TESTS and not whole:
             rows.append(f"- and {len(ranked) - MAX_TESTS} more")
         sections.append(("tests", "Tests that cover them (the declared test paths):", rows or ["- none found"]))
-    rows = [f"- {label}: {', '.join(f'`{f}`' for f in found)}" for label, found in parts["callers"]]
+    rows = [f"- {entry[0]}: {', '.join(f'`{f}`' for f in entry[1])}" + (f", and {entry[2]} more" if len(entry) > 2 and entry[2] else "")
+            for entry in parts["callers"]]
     sections.append(("callers", "Who calls or names them:", rows or ["- none found"]))
+    if whole and parts.get("unsearched"):
+        sections.append(("unsearched", "Names not searched in time:", [", ".join(f"`{n}`" for n in parts["unsearched"])]))
+    if whole:
+        return "\n".join(line for _, title, rows in sections for line in [title] + rows + [""]).rstrip("\n")
     lines, cut = [], {}
     reserve = 160
     size = 0
@@ -373,6 +402,12 @@ def render(parts, limit=LIMIT):
         said = ", ".join(f"{n} line(s) of {k}" if n else k for k, n in cut.items())
         lines.append(f"(left out to stay within {limit} bytes: {said})")
     return "\n".join(lines)
+
+
+def prd_map(root, prd_text, kind="", repo=""):
+    """The whole map (#1882) of what a PRD names: its path tokens that
+    exist and the code names it backticks (path_tokens, spec_symbols)."""
+    return build(root, kind=kind, repo=repo, paths=path_tokens(prd_text), symbols=spec_symbols(prd_text), whole=True)
 
 
 def impact_map(root=".", spec="", base="", head="", kind=None, repo=""):
@@ -616,6 +651,12 @@ def self_test():
         ok("a change: the files its diff changes", "`includes/rest.php`" in got and "`app.php`" in got)
         ok("a change: who calls the function its hunk names", "- `dx_rest_boot` (a name): `lib/boot.php`" in got)
         ok("no kind: no surface section", "Public surface" not in impact_map(d, spec, kind=""))
+        whole = prd_map(d, "The route of `includes/rest.php` and `dx_rest_boot()`.", "", "")
+        ok("#1882: the PRD's map, whole: its file, its test, who calls the name it backticks",
+           whole["files"] == ["includes/rest.php"] and "tests/Unit/RestTest.php" in whole["tests"]
+           and any("dx_rest_boot" in e[0] and "lib/boot.php" in e[1] and e[2] == 0 for e in whole["callers"]))
+        many = build(d, kind="", paths=["includes/rest.php"], symbols=[f"nope_{i:03d}" for i in range(NAMES)] + ["dx_rest_boot"], whole=True)
+        ok("#1882: whole searches past NAMES", any("dx_rest_boot" in e[0] for e in many["callers"]))
         ok("git that fails: one line, never an error", impact_map(d, spec, "nope", "HEAD").startswith("(The impact map could not be built"))
         ok("a change that touches none fires nothing", on_change(d, base, "HEAD", entries=org) == [])
         mid = git(d, "rev-parse", "HEAD").stdout.strip()
@@ -669,6 +710,10 @@ def self_test():
        is_prose("docs/a/b.md", ["*.md"], set()) and is_prose("t/x.php", [], {"t/x.php"}) and not is_prose("src/a.py", ["*.md"], set()))
     ok("the Spec part of an issue body, the PRD left out",
        spec_part("## PRD\n\nThe password page.\n\n### Spec: files\n\n- `a.py`\n") == "### Spec: files\n\n- `a.py`\n" and spec_part("## PRD\n\nx\n") == "")
+    wide = render({"files": [f"src/f{i:04d}.py" for i in range(400)], "surface": [], "tests": {f"t/t{i}.py": [] for i in range(30)},
+                   "callers": [("`n`", ["c.py"], 3)], "kind": "", "declared": True, "unsearched": ["late_name"]}, whole=True)
+    ok("#1882: render whole cuts nothing, counts the rest of a name, says what was not searched",
+       len(wide.encode()) > LIMIT and "left out" not in wide and "t/t29.py" in wide and "- `n`: `c.py`, and 3 more" in wide and "`late_name`" in wide)
     late = render({"files": ["src/" + "a" * 90 + f"{i:03d}.py" for i in range(45)], "surface": [], "tests": {}, "callers": [("`n`", ["c.py"])], "kind": ""})
     ok("once a section is cut, no later one goes in, not even its title",
        "Who calls" not in late and "files, 1 line(s) of callers" in late.splitlines()[-1])
@@ -700,9 +745,10 @@ def main(argv):
     opts = {}
     rest = argv[1:]
     brief = "--brief" in rest
-    rest = [a for a in rest if a != "--brief"]
+    whole = "--whole" in rest
+    rest = [a for a in rest if a not in ("--brief", "--whole")]
     while rest:
-        if rest[0] in ("--spec", "--base", "--head", "--kind", "--repo") and len(rest) > 1:
+        if rest[0] in ("--spec", "--base", "--head", "--kind", "--repo", "--prd") and len(rest) > 1:
             opts[rest[0][2:]] = rest[1]
             rest = rest[2:]
         else:
@@ -735,6 +781,18 @@ def main(argv):
             print(brief_lines(spec, hits) if brief else "\n".join(hits))
         return 1 if hits else 0
     repo = (opts.get("repo") or os.environ.get("GITHUB_REPOSITORY") or "").split("/")[-1]
+    if opts.get("prd") or whole:
+        kind = opts.get("kind") if opts.get("kind") is not None else repo_kind(".")
+        try:
+            if opts.get("prd"):
+                with open(opts["prd"], encoding="utf-8") as fh:
+                    parts = prd_map(".", fh.read(), kind, repo)
+            else:
+                parts = build(".", spec, opts.get("base", ""), opts.get("head", ""), kind, repo, whole=True)
+            print(render(parts, whole=True))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as e:
+            print(f"(The impact map could not be built: {str(e)[:200]}.)")
+        return 0
     print(impact_map(".", spec, opts.get("base", ""), opts.get("head", ""), opts.get("kind"), repo))
     return 0
 

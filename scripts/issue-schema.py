@@ -449,6 +449,42 @@ def spec_file_errors(text):
     return errors
 
 
+# #1882: a `Spec: impact` line that says why a mapped path does not change.
+UNCHANGED = re.compile(r"^\s*[-*]\s+`?([A-Za-z0-9_@+./-]+)`?\s*:\s*unchanged\s*,\s*(\S.*)$", re.I)
+PATH_WORD = re.compile(r"[A-Za-z0-9_@+./-]+")
+
+
+def impact_errors(spec_text, impact_map):
+    """#1882 (P3 of #1361): each test (the keys of `tests`) and each caller
+    (the files of `callers`, as tuples or as JSON lists) of the impact map
+    (scripts/impact.py) that the Spec names in neither `Spec: files` (a
+    `path::function` line counts for its path), `Spec: tests`, nor a
+    `Spec: impact` line `- <path>: unchanged, <why>` with its why; one error
+    each, naming the path and what found it. Pure."""
+    sections = {h: t for h, t in parse(spec_text or "")[0]}
+    named = set()
+    for h in ("Spec: files", "Spec: tests"):
+        named.update(PATH_WORD.findall(re.sub(r"::[A-Za-z_][A-Za-z0-9_]*", "", sections.get(h, ""))))
+    for line in sections.get("Spec: impact", "").splitlines():
+        m = UNCHANGED.match(line)
+        if m and m.group(2).strip():
+            named.add(m.group(1))
+    found = {}
+    impact_map = impact_map if isinstance(impact_map, dict) else {}
+    for test, owners in (impact_map.get("tests") or {}).items():
+        owners = [str(o) for o in owners or []] if isinstance(owners, list) else []
+        found.setdefault(str(test), []).append("a test of " + (", ".join(f"`{o}`" for o in owners) if owners else "what it touches"))
+    for entry in impact_map.get("callers") or []:
+        if not isinstance(entry, (list, tuple)) or len(entry) < 2 or not isinstance(entry[1], (list, tuple)):
+            continue
+        label = re.sub(r"\s*\(a name\)$", "", str(entry[0]))
+        for f in entry[1]:
+            found.setdefault(str(f), []).append(f"a caller of {label}")
+    return [f"`{p}` ({'; '.join(dict.fromkeys(why))}) is in the impact map and not in the Spec: name it in `Spec: files` or "
+            f"`Spec: tests`, or say why it does not change with `- {p}: unchanged, <why>` in `Spec: impact`"
+            for p, why in found.items() if p not in named]
+
+
 def check(body, stage="prd", sch=None, issue_type=None, threats=None):
     """The body against the schema. threats (#958): why the change needs its
     `Spec: threats` section (scripts/impact.py threats), one line per entry
@@ -1210,6 +1246,20 @@ A class on <html> and a cookie.
            (placed_note(placed["C2"]), placed_note(placed["C3"])),
            ("(placed by the Spec in https://github.com/DiluxOne/other/issues/12: G6 judges it from that issue, not this pull request)",
             "(placed by the Spec in DiluxOne/.github: G6 judges it from that issue, not this pull request)"))
+    imap = {"tests": {"t/test_a.py": ["a.py"]}, "callers": [["`run_it` (a name)", ["b.py", "c.py"], 2], ("`a.py`", ["d.py"])]}
+    check_("#1882 impact_errors: a mapped test and callers the Spec leaves out, one error each",
+           [e.split("`")[1] for e in impact_errors("### Spec: files\n\n- a.py\n\n### Spec: tests\n\n- C1 → t/test_b.py\n", imap)],
+           ["t/test_a.py", "b.py", "c.py", "d.py"])
+    check_("#1882 impact_errors: what found it", impact_errors("### Spec: files\n\n- a.py\n", {"callers": [["`run_it` (a name)", ["b.py"]]]}),
+           ["`b.py` (a caller of `run_it`) is in the impact map and not in the Spec: name it in `Spec: files` or `Spec: tests`, "
+            "or say why it does not change with `- b.py: unchanged, <why>` in `Spec: impact`"])
+    check_("#1882 impact_errors: named in files (a function too), tests, or unchanged with its why",
+           impact_errors("### Spec: files\n\n- `b.py::run_it`\n\n### Spec: tests\n\n- C1 → t/test_a.py\n\n### Spec: impact\n\n"
+                         "- `c.py`: unchanged, it reads it the same way.\n- d.py: Unchanged, no call moves.\n", imap), [])
+    check_("#1882 impact_errors: an unchanged line without its why does not count",
+           [e.split("`")[1] for e in impact_errors("### Spec: impact\n\n- d.py: unchanged,\n", {"callers": [["`a.py`", ["d.py"]]]})], ["d.py"])
+    check_("#1882 impact_errors: an empty or malformed map asks nothing", (impact_errors("x", {}), impact_errors("x", None),
+           impact_errors("x", {"callers": [["`n`"], "bad"]})), ([], [], []))
     if not failed:
         print("all tests passed")
     return failed
