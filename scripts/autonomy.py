@@ -345,6 +345,7 @@ def problems(policy):
     for key in ("autopilot-rounds", "autopilot-runs", "token-switch-minutes"):
         if key in policy and not (isinstance(policy[key], int) and not isinstance(policy[key], bool) and policy[key] > 0):
             out.append(f"{key}: a whole number above 0")
+    # #1736, its Spec's approach: "a whole number of 0 or more".
     drops = policy.get("autopilot-queue-rounds", 0)
     if not isinstance(drops, int) or isinstance(drops, bool) or drops < 0:
         out.append("autopilot-queue-rounds: a whole number of 0 or more")
