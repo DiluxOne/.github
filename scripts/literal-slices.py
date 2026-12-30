@@ -39,7 +39,12 @@ SPLITS = {"split", "partition", "rpartition", "rsplit"}
 # Files that slice text still, each with its number of slices. Empty since
 # #873 converted the last ones: add one back only as a reasoned exception,
 # with the reason beside it. Only shrinks.
-KNOWN = {}
+KNOWN = {
+    # The sealed reproduction of #1958 (#1959), which may not change: its API
+    # stub drops the query of the URL it is called with (`path.split("?")[0]`),
+    # and cuts no workflow's text.
+    "tests/repro/test_issue_1958.py": 1,
+}
 
 
 def is_literal(node):

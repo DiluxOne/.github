@@ -80,6 +80,19 @@ spec:
     description: "One line per criterion: C1 → the test that proves it. A criterion of behaviour that already exists and that the change keeps may name its unchanged test with `(existing behaviour)` after it (#1639): G6 then asks a required check that runs it (its `test-first:` entry's `check:`, never Test first, which runs only the changed files) to have concluded success at the head; a criterion of new or changed behaviour never carries it."
     required: true
     format: covers-criteria
+  # What the Spec says of today's code (#1880), each claim a fact that
+  # scripts/spec-facts.py checks against the commit. Asked of the Types in
+  # `types`, and of any other whose Spec fires the threat trigger
+  # (scripts/issue-schema.py facts_required). G3 asks for the section and
+  # checks it only where it is given a checkout of that commit (the `spec`
+  # helper of the autopilot); without one, a Spec written before the section
+  # existed passes as it did.
+  - id: facts
+    heading: "Spec: facts"
+    description: "What the Spec says of today's code, each claim a fact with its ID that is checked against the commit: a quote, a text that is nowhere, or the files that hold one (scripts/spec-facts/examples/README.md)."
+    required: true
+    types: [Feature, Bug]
+    format: facts
   # A feature's phases (#193): what it touches and can break, its threats,
   # and where it goes, written at G3 before any code. Required only for an
   # issue whose Type is in `types`; a minor change or a fix carries none.

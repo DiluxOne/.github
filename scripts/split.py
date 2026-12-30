@@ -1866,23 +1866,47 @@ def _gh_io(repo, number, record_repo=""):
             "blocked_in": lambda prepo, n: {d["ref"] for d in rd.relation(prepo, n) if d.get("ref")}}
 
 
-def check_runs(rd, repo, sha_):
-    """Every check run at SHA_ in REPO, through every page of 100; a read
+# The events of an issue's round (.github/workflows/issues.yml). GitHub attaches
+# the runs they start to the commit that is the default branch's head then, and
+# none of them ever checks that commit's code (#1959).
+ISSUE_EVENTS = ("issues", "issue_comment")
+
+
+def _listed(rd, repo, sha_, path, key, what):
+    """Every item under KEY of PATH's list, through every page of 100; a read
     cut short (fewer than its `total_count`) raises: never a decision over
-    part of them. [] when there is no SHA_."""
+    part of them. WHAT they are, at SHA_, for the error."""
+    items, page = [], 1
+    while True:
+        got = rd.api(f"{path}per_page=100&page={page}", repo) or {}
+        batch = got.get(key) or []
+        items += batch
+        total = int(got.get("total_count") if got.get("total_count") is not None else len(items))
+        if len(items) >= total:
+            return items
+        if len(batch) < 100:
+            raise RuntimeError(f"{repo}@{sha_}: {len(items)} of {total} {what} read")
+        page += 1
+
+
+def issue_suites(rd, repo, sha_):
+    """The check suites at SHA_ in REPO whose workflow run an issue's event
+    started, by the `event` GitHub records on the run, never by a name."""
+    runs = _listed(rd, repo, sha_, f"repos/{repo}/actions/runs?head_sha={sha_}&", "workflow_runs", "workflow runs")
+    return {r["check_suite_id"] for r in runs if r.get("event") in ISSUE_EVENTS and r.get("check_suite_id")}
+
+
+def check_runs(rd, repo, sha_):
+    """Every check run at SHA_ in REPO but those of an issue's round, which
+    check no code (#1959). One with no suite, of another app, or whose
+    workflow run is not listed counts. [] when there is no SHA_."""
     if not sha_:
         return []
-    runs, page = [], 1
-    while True:
-        got = rd.api(f"repos/{repo}/commits/{sha_}/check-runs?per_page=100&page={page}", repo) or {}
-        batch = got.get("check_runs") or []
-        runs += batch
-        total = int(got.get("total_count") if got.get("total_count") is not None else len(runs))
-        if len(runs) >= total:
-            return runs
-        if len(batch) < 100:
-            raise RuntimeError(f"{repo}@{sha_}: {len(runs)} of {total} check runs read")
-        page += 1
+    runs = _listed(rd, repo, sha_, f"repos/{repo}/commits/{sha_}/check-runs?", "check_runs", "check runs")
+    if not runs:
+        return []
+    left_out = issue_suites(rd, repo, sha_)
+    return [r for r in runs if (r.get("check_suite") or {}).get("id") not in left_out]
 
 
 def _validate(rd, flow_test):
@@ -1912,9 +1936,10 @@ def _validate(rd, flow_test):
                 if "404" in str(exc):
                     return False
                 raise
-            # Every check run, page by page (a failing one past the first
-            # 100 is seen); none at the merge commit (checks that ran on the
-            # pull request or the merge queue alone), those at its head.
+            # Every check run of the code, page by page (a failing one past
+            # the first 100 is seen); none at the merge commit (checks that
+            # ran on the pull request or the merge queue alone, or an issue's
+            # round alone), those at its head.
             runs = check_runs(rd, repo, prs[-1].get("sha") or "")
             if not runs and (pr.get("head") or {}).get("sha"):
                 runs = check_runs(rd, repo, pr["head"]["sha"])
