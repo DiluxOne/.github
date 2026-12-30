@@ -1,0 +1,9 @@
+{
+  "kind": "prd-seal",
+  "issue": 1913,
+  "prd_sha256": "0587e5165dc62e97e60ed03a227c49f85754db50c7e32eec65363bfbc85e63f7",
+  "prd": "### Problem\n\nThe release candidate v7.68.2 fails the release scenario `stop-edited-reaccepted-answered` in what the engine did: its `until` or `expect` did not hold, or could no longer hold, so the lane releases nothing and `v7` stays where it is.\nReproduced by: https://github.com/DiluxOne/.github/actions/runs/52628577974 scenario `stop-edited-reaccepted-answered`.\n\n### Scope\n\n- The cause of the failure above, in the engine, fixed with a test that would have caught it.\n\n### Out of scope\n\n- Changing the gates or what they check.\n\n### Acceptance criteria\n\n- C1: Given v7.68.2's candidate with the fix, when the release lane plays `stop-edited-reaccepted-answered` in the test repository, then it passes and the lane releases it.\n\n### Criticality\n\nCritical",
+  "accepted_by": "policy (lane bugfix-reproduced)",
+  "at": "2026-12-30T00:09:58Z",
+  "policy": "DiluxOne/.github@e7a7c83df392"
+}
