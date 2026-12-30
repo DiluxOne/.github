@@ -18,8 +18,8 @@ literals:
   is a name assigned from such a call in the same function;
 - a fixed index into `.split/.rsplit/.partition/.rpartition("literal")`.
 
-A file that still slices is listed in KNOWN (emptied by #873; today one
-sealed test, #1959) with its number of slices, which can only shrink: a listed file with more slices than its
+A file that still slices would be listed in KNOWN (empty since #873)
+with its number of slices, which can only shrink: a listed file with more slices than its
 count fails, naming each of its slices, and one with fewer fails too, so
 its count is lowered (or the file removed) in the change that fixes it.
 A path given that does not exist fails rather than scanning nothing.
@@ -36,16 +36,10 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FINDS = {"index", "find", "rindex", "rfind"}
 SPLITS = {"split", "partition", "rpartition", "rsplit"}
 
-# Files that slice text still, each with its number of slices. #873
-# converted the last ones: add one back only as a reasoned exception, with
-# the reason beside it. Only shrinks.
-KNOWN = {
-    # The sealed reproduction of #1958. The PRD of #1959 (C1) asks for it
-    # "exactly as written", and G7 checks its SHA-256, so it cannot be
-    # reworded. Its one hit is its API stub dropping a URL's query
-    # (`path.split("?")[0]`); a second one in it still fails.
-    "tests/repro/test_issue_1958.py": 1,
-}
+# Files that slice text still, each with its number of slices. Empty since
+# #873 converted the last ones: add one back only as a reasoned exception,
+# with the reason beside it. Only shrinks.
+KNOWN = {}
 
 
 def is_literal(node):
