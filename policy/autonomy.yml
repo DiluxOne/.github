@@ -68,6 +68,12 @@ autopilot: true
 # Review rounds the autopilot may spend fixing a blocked pull request before
 # it hands it back to a person.
 autopilot-rounds: 5
+# Rounds more that answer a drop of the merge queue on a failed check of its
+# merge group (#1736), apart from `autopilot-rounds`: what drops a finished
+# pull request there is most often what merged ahead of it. They count
+# against `autopilot-runs`; once spent, a drop takes a fix round while one is
+# left, then a person has it. 0 gives none.
+autopilot-queue-rounds: 2
 # Runs the autopilot may spend on one issue's draft pull request: the first,
 # and each that continues it (`autopilot:continue`, added by a person or by
 # the workflow when a run ran out of turns or time with criteria left). Past

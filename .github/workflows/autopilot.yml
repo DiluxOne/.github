@@ -205,9 +205,13 @@ name: Autopilot
 #                   dropped, or by the continue the hourly sweep asks for
 #                   on such a drop (#1706, `queue_fix` on its board: GitHub
 #                   never runs a ruleset's required workflow on `dequeued`,
-#                   so in the products it is the sweep's): one round, within the same cap, only when a
+#                   so in the products it is the sweep's): one round, only when a
 #                   check failed in its last merge group, from the failed
 #                   jobs' log (`autopilot.py queue-failed`, .dx-io/queue.md).
+#                   It counts apart from the fix rounds (#1736,
+#                   `queue_rounds` on the board, `autopilot-queue-rounds` of
+#                   them, 2, `autopilot.py queue-round`), then as one of
+#                   them; with both spent, a person has it.
 #                   Each drop is kept on the pull request's board first
 #                   (#1179, `autopilot.py queue-step`, `queue_drops`): once
 #                   a check of the drop dropped it more than 3 times, no
@@ -1539,7 +1543,21 @@ jobs:
               esac
             fi
             max=$(python3 .dx-central/scripts/autonomy.py policy | jq -r '."autopilot-rounds" // 3')
-            if [ "$ROUND" -gt "$max" ]; then
+            # #1736: a round that answers the queue's drop counts apart,
+            # `autopilot-queue-rounds` of them (`autopilot.py queue-round`):
+            # 0, one is left, whatever fix rounds are; 3, none of either;
+            # a fix round (1), unread (2) or an engine without it, as before.
+            counts=fix
+            if [ "${QUEUE:-}" = true ] && grep -q '^def queue_round' .dx-central/scripts/autopilot.py; then
+              rc=0; why=$(python3 .dx-central/scripts/autopilot.py queue-round) || rc=$?
+              case $rc in
+                0) counts=queue; echo "#$PR: $why" ;;
+                1) ;;
+                3) counts=spent ;;
+                *) echo "::warning::#$PR: $why, so the fix rounds alone decide." ;;
+              esac
+            fi
+            if [ "$counts" = spent ] || { [ "$counts" = fix ] && [ "$ROUND" -gt "$max" ]; }; then
               PR="$PR" python3 .dx-central/scripts/autopilot.py stop-record rounds || true
               gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --add-label needs-human >/dev/null || true
               # #741: on a check round (a gate that failed at the head, a

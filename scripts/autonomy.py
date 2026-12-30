@@ -292,7 +292,7 @@ def merge(org, repo, where=""):
     return out
 
 
-TOP_KEYS = {"autopilot-capacity", "split", "claims", "autopilot", "autopilot-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
+TOP_KEYS = {"autopilot-capacity", "split", "claims", "autopilot", "autopilot-rounds", "autopilot-queue-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
 BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr", "families-proposal")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
 SPLIT = ("max-criteria", "max-modules", "retries", "extra-parts", "budget-usd")
@@ -345,6 +345,9 @@ def problems(policy):
     for key in ("autopilot-rounds", "autopilot-runs", "token-switch-minutes"):
         if key in policy and not (isinstance(policy[key], int) and not isinstance(policy[key], bool) and policy[key] > 0):
             out.append(f"{key}: a whole number above 0")
+    drops = policy.get("autopilot-queue-rounds", 0)
+    if not isinstance(drops, int) or isinstance(drops, bool) or drops < 0:
+        out.append("autopilot-queue-rounds: a whole number of 0 or more")
     constitution = policy.get("constitution")
     if not isinstance(constitution, list) or not constitution or not all(isinstance(p, str) and p for p in constitution):
         out.append("constitution: a list of paths")

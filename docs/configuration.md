@@ -57,6 +57,7 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 |---|---|---|---|---|---|---|
 | `autopilot`: Whether anything proceeds without a person deciding. | `true` | `any` | `stricter` | the organisation variable DX_AUTOPILOT=off stops it everywhere | [`autonomy.py`](../scripts/autonomy.py) | #78 |
 | `autopilot-rounds`: Review rounds the autopilot may spend on a blocked pull request. | `5` | `any` | `never` | a whole number above 0 | [`autopilot.py`](../scripts/autopilot.py) | #83 |
+| `autopilot-queue-rounds`: Rounds beside those that answer a drop of the merge queue on a failed check, each still a run. | `2` | `any` | `never` | a whole number of 0 or more | [`autopilot.py`](../scripts/autopilot.py) | #1736 |
 | `autopilot-runs`: Runs the autopilot may spend on one issue's draft pull request. | `5` | `any` | `never` | a whole number above 0 | [`autopilot.py`](../scripts/autopilot.py) | #83 |
 | `token-switch-minutes`: Minutes a job must have left to run its model's step again with the next Claude token. | `20` | `any` | `never` | a whole number above 0 | [`claude-token.py`](../scripts/claude-token.py) | #1400 |
 | `autopilot-mode`: How the autopilot settles a choice the Spec leaves open. | `{"default": "decide", "ceiling": "full"}` | `any` | `up-to-ceiling` | `guided`, `decide` or `full`, a repository up to `ceiling` | [`autonomy.py`](../scripts/autonomy.py), [`autopilot.py`](../scripts/autopilot.py) | #247 |

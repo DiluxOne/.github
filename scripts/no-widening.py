@@ -125,11 +125,11 @@ def autonomy_widens(base, head, where):
     base, head = base if isinstance(base, dict) else {}, head if isinstance(head, dict) else {}
     out = []
     say = lambda what: out.append(f"{where}: {what}")
-    known = {"autopilot", "autopilot-rounds", "autopilot-runs", "budgets-usd", "split", "autopilot-capacity", "constitution", "person-only", "person-merges",
+    known = {"autopilot", "autopilot-rounds", "autopilot-queue-rounds", "autopilot-runs", "budgets-usd", "split", "autopilot-capacity", "constitution", "person-only", "person-merges",
              "autopilot-mode", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
     if head.get("autopilot") is True and base.get("autopilot") is not True:
         say("the autopilot switched on")
-    for key in ("autopilot-rounds", "autopilot-runs"):
+    for key in ("autopilot-rounds", "autopilot-queue-rounds", "autopilot-runs"):
         if key in head and (key not in base or not isinstance(head[key], int) or head[key] > base.get(key, 0)):
             if head.get(key) != base.get(key):
                 say(f"{key} raised")
@@ -623,6 +623,9 @@ def self_test():
        (["p: autopilot-capacity.org raised"], []))
     ok("more budget widens", w(setter(lambda p: p["budgets-usd"].__setitem__("autopilot-work", 50))), ["p: budgets-usd.autopilot-work raised"])
     ok("more rounds widen", w(setter(lambda p: p.__setitem__("autopilot-rounds", 9))), ["p: autopilot-rounds raised"])
+    ok("#1736 more rounds for the merge queue's drops widen, fewer do not",
+       (w(setter(lambda p: p.__setitem__("autopilot-queue-rounds", 9))), w(setter(lambda p: p.__setitem__("autopilot-queue-rounds", 0)))),
+       (["p: autopilot-queue-rounds raised"], []))
     ok("a lane switched off does not", w(setter(lambda p: p["lanes"]["platform"].__setitem__("enabled", False))), [])
     ok("a lane removed does not", w(setter(lambda p: p["lanes"].pop("platform"))), [])
     ok("a description reworded does not", w(setter(lambda p: p["lanes"]["platform"].__setitem__("description", "x"))), [])
