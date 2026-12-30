@@ -518,3 +518,23 @@ def test_c5_the_push_step_reads_the_review_s_output_and_nothing_else():
     for step in ("check", "push"):
         assert env[step]["VERDICT"] == "${{ needs.workflows-review.outputs.verdict }}", step
     assert env["push"]["REVIEWED"] == "${{ steps.check.outputs.reviewed }}"
+
+
+# --- C6: the issue edited after it was accepted: refused ---------------------
+
+def test_c6_an_issue_edited_after_its_acceptance_names_nothing(tmp_path, monkeypatch):
+    for name, edited, sealed in (("reworded", PRD.replace("the new target.", "the new target, and uploads it."), PRD),
+                                 ("named-later", PRD, PRD.replace("`nightly.yml`", "the job"))):
+        (tmp_path / name).mkdir()
+        refused_unasked(Reviewed(tmp_path / name, monkeypatch, body=edited, sealed=sealed))
+
+
+def test_c6_an_edit_between_the_review_and_the_push_refuses_the_patch(tmp_path, monkeypatch):
+    r = Reviewed(tmp_path, monkeypatch)
+    verdict = r.verdict(r.ask(), YES)
+    r.body = PRD.replace("the new target.", "the new target, and uploads it.")
+    o = r.judge(verdict)
+    assert o.get("go") != "true" and r.pushed == []
+    st = board(r.fx, 8)
+    assert "workflows" not in st and LINE in st["workflows_refused"]["lines"]
+    r.nobody_called()
