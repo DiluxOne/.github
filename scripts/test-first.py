@@ -67,9 +67,11 @@ The verdict:
     that fails before the change is missing (#845);
   - a test that could not run (`limit`: setup, time, or the run of a way
     with `relay:` that ended before any test reported) fails the check as "could not run", never
-    passes it; the check says why, side by side, and shows the run's last
-    error lines (#1047), in the summary and in its log, where the
-    autopilot reads them (scripts/autopilot.py test_first_unrunnable).
+    passes it; it runs once more first (#1949, `again`), and the second
+    result is the one read; the check says why, side by side, and shows
+    the run's last error lines (#1047), in the summary and in its log,
+    where the autopilot reads them (scripts/autopilot.py
+    test_first_unrunnable).
 
   test-first.py plan     TITLE, BASE, HEAD, DIR (the checkout with both
                          commits), CENTRAL (the organisation's checkout),
@@ -96,11 +98,13 @@ The verdict:
   test-first.py verdict  TYPE, RESULTS (JSON [{test, base, head}]): the
                          verdict alone; exit 1 when it fails
   test-first.py again    (#1349) TESTS (plan's), JOBS, RESULTS_DIR: the
-                         tests no job reached, as shards again (count,
+                         tests no job reached, and those that could not
+                         run (`limit`, #1949), as shards again (count,
                          shards, to $GITHUB_OUTPUT)
   test-first.py gather   (#1349) TESTS (plan's), TYPE, RESULTS_DIR (every
                          job's results file): one verdict from them all,
-                         a test with no result counted as unreached;
+                         a test with no result counted as unreached, a
+                         `limit` giving way to its second run's (#1949);
                          exit 1 when it fails
   test-first.py --test   self-test
 
@@ -593,17 +597,26 @@ def head_verdict(results):
                   "(run at the head only: no other required check runs them).")
 
 
+def no_verdict(result):
+    """#1949: whether RESULT ({test, base, head}) gave no verdict: its run
+    ended in `limit` at the base or at the head. A head-only result's
+    `skipped` base (#1847) is none. Pure."""
+    return "limit" in (result.get("base"), result.get("head"))
+
+
 def gathered(expected, docs):
     """(results, unreached) of the tests EXPECTED (paths, the plan's) from
     the results files of every job (DOCS, each {results, ...}) (#1349):
-    each test's first result, in the plan's order; a test no file has a
-    result for (its job ran out of time before it, or was cancelled or
-    lost and left no file) is unreached, never passed nor failed. A result
-    for a test the plan did not name is left out. Pure."""
+    each test's first result, in the plan's order, but one that gave no
+    verdict (`no_verdict`, #1949) gives way to the next, its second run's,
+    whatever that says; a test no file has a result for (its job ran out of
+    time before it, or was cancelled or lost and left no file) is
+    unreached, never passed nor failed. A result for a test the plan did
+    not name is left out. Pure."""
     found = {}
     for doc in docs:
         for r in (doc.get("results") if isinstance(doc, dict) else None) or []:
-            if isinstance(r, dict) and r.get("test") in expected and r["test"] not in found:
+            if isinstance(r, dict) and r.get("test") in expected and (r["test"] not in found or no_verdict(found[r["test"]])):
                 found[r["test"]] = r
     return [found[p] for p in expected if p in found], [p for p in expected if p not in found]
 
@@ -834,6 +847,9 @@ def self_test():
             {"results": [{"test": "a", "base": "passed", "head": "passed"}]}, "not a dict"]
     check("#1349 C3: every job's results gathered, each test's first, a test with none unreached, one not planned left out",
           gathered(["a", "b"], docs), ([{"test": "a", "base": "reproduced", "head": "passed"}], ["b"]))
+    first, second = {"test": "a", "base": "limit", "head": "passed"}, {"test": "a", "base": "reproduced", "head": "passed"}
+    check("#1949 a result that could not run gives way to its second run's; any other stays the first",
+          [gathered(["a"], [{"results": [r]} for r in pair])[0] for pair in ((first, second), (second, first), (first,))], [[second], [second], [first]])
     ok, msg = verdict("fix", [{"test": "a", "base": "reproduced", "head": "passed"}], ["b"])
     check("#1349 C4: a test no job reached fails the check, named, as not run", (ok, "`b` did not run" in msg, "`a` fails at the base" in msg), (False, True, True))
 
@@ -926,13 +942,16 @@ def main():
             print(f"::error::{message}")
         return 0 if ok else 1
     if args == ["again"]:
-        # #1349: the tests no job reached, spread again over at most JOBS.
+        # #1349: the tests no job reached, and (#1949) those that could not
+        # run, spread again over at most JOBS.
         plan_tests = [t for t in json.loads(os.environ.get("TESTS") or "[]") if isinstance(t, dict) and "test" in t]
-        _, unreached = gathered([t["test"] for t in plan_tests], read_results(os.environ.get("RESULTS_DIR")))
-        left = [t for t in plan_tests if t["test"] in unreached]
+        results, unreached = gathered([t["test"] for t in plan_tests], read_results(os.environ.get("RESULTS_DIR")))
+        limited = [r["test"] for r in results if no_verdict(r)]
+        left = [t for t in plan_tests if t["test"] in unreached or t["test"] in limited]
         jobs = os.environ.get("JOBS") or ""
         split = shards(left, int(jobs) if jobs.isdigit() else 1)
-        print("Test first: " + (f"{', '.join(f'`{p}`' for p in unreached)} not reached: they run again." if unreached else "every test was reached."))
+        said = [f"{', '.join(f'`{p}`' for p in paths)} {what}" for paths, what in ((unreached, "not reached"), (limited, "could not run")) if paths]
+        print("Test first: " + (f"{'; '.join(said)}: they run again, once." if said else "every test was reached and gave a result."))
         emit({"count": str(len(left)), "shards": json.dumps(split, separators=(",", ":"))})
         return 0
     if args == ["gather"]:
