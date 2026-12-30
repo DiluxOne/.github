@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """The issue schema (policy/issue-schema.yml): check an issue's PRD and Spec.
 
-  issue-schema.py check [--stage prd|spec] [--type TYPE] [--kind KIND]   check the issue body on stdin;
+  issue-schema.py check [--stage prd|spec] [--type TYPE] [--kind KIND]
+                        [--checkout DIR --commit SHA]   check the issue body on stdin;
         print what is missing or out of place as JSON; exit 0 when it passes.
         prd (G1, the default): the report sections, then every PRD section.
         spec (G3): the same, and every Spec section after them. With --kind
         (#958), the threat trigger runs on the Spec (scripts/impact.py, the
         organisation's entries and KIND's; "" for none): when it fires,
         `Spec: threats` is required whatever the Type, and the error says why.
+        With --checkout and --commit (#1880, both or neither), what the
+        Spec says of the code in `Spec: facts` is checked against that
+        commit, DIR's HEAD (scripts/spec-facts.py): each fact that does not
+        hold is one error, `<fact id>: <code>: <found>`.
   issue-schema.py g1                         gate G1 on the body on stdin, as
         {ok, errors, criteria}: the one check issue-accepted.yml and the
         autopilot's start (autopilot.py may_start) both run (#699); exit 0
@@ -485,11 +490,25 @@ def impact_errors(spec_text, impact_map):
             for p, why in found.items() if p not in named]
 
 
-def check(body, stage="prd", sch=None, issue_type=None, threats=None):
+def facts_errors(body, facts):
+    """#1880: what does not hold of BODY's `Spec: facts`, checked against the
+    commit of FACTS ({"checkout", "commit"}) by scripts/spec-facts.py: its
+    refusal lines, `<fact id>: <code>: <found>`."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("spec_facts", os.path.join(HERE, "spec-facts.py"))
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    return checker.lines(checker.check(body, facts["checkout"], facts["commit"]))
+
+
+def check(body, stage="prd", sch=None, issue_type=None, threats=None, facts=None):
     """The body against the schema. threats (#958): why the change needs its
     `Spec: threats` section (scripts/impact.py threats), one line per entry
     that fired; when any, the section is required at the spec stage
-    whatever the Type. None or empty (the callers that pass none): as before."""
+    whatever the Type. None or empty (the callers that pass none): as before.
+    facts (#1880): {"checkout", "commit"}, the checkout what the Spec says of
+    the code is checked against, its errors in facts_errors' own form; None,
+    the section is neither asked for nor checked."""
     sch = sch or schema()
     threats = [t for t in (threats or []) if t]
     errors = []
@@ -537,6 +556,10 @@ def check(body, stage="prd", sch=None, issue_type=None, threats=None):
     for s in wanted:
         h = s["heading"]
         t = text.get(h)
+        if s.get("format") == "facts":
+            if facts and h in text:
+                errors += facts_errors(body, facts)
+            continue
         if t is None or t.strip().lower() in EMPTY:
             # A section for some Types (a feature's phases) is required of
             # those only; with no Type given, of none.
@@ -1271,6 +1294,10 @@ def main(argv):
     if argv[:1] == ["check"]:
         stage = argv[argv.index("--stage") + 1] if "--stage" in argv[:-1] else "prd"
         issue_type = argv[argv.index("--type") + 1] if "--type" in argv[:-1] else None
+        checkout, commit = (argv[argv.index(o) + 1] if o in argv[:-1] else "" for o in ("--checkout", "--commit"))
+        if bool(checkout) != bool(commit) or (not checkout and {"--checkout", "--commit"} & set(argv)):
+            print("check takes --checkout and --commit together, or neither", file=sys.stderr)
+            return 64
         body = sys.stdin.read()
         threats = None
         if "--kind" in argv[:-1]:
@@ -1281,7 +1308,7 @@ def main(argv):
             except (ValueError, OSError) as err:
                 print(json.dumps({"ok": False, "errors": [f"the threat trigger could not be read: {err}"], "criteria": []}, indent=2))
                 return 1
-        result = check(body, stage, issue_type=issue_type, threats=threats)
+        result = check(body, stage, issue_type=issue_type, threats=threats, facts={"checkout": checkout, "commit": commit} if checkout else None)
         print(json.dumps(result, indent=2))
         return 0 if result["ok"] else 1
     if argv == ["g1"]:

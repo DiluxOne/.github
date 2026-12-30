@@ -1,0 +1,216 @@
+"""#1880 (P1 of #1361): what a Spec says of today's code is checked against
+the commit it cites, by the pinned copy of dilux-agentic-workflow's checker
+(scripts/spec-facts/) behind scripts/spec-facts.py. G3 at the spec stage
+refuses a false fact with its ID, its code and what was found, and the
+autopilot's `spec` helper hands that back to its author, who has two
+corrections in the same run."""
+import contextlib
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "spec-facts.py"
+SCHEMA = ROOT / "scripts" / "issue-schema.py"
+MISSING = "scripts/spec-facts.py is missing"
+
+PRD = """### Problem
+
+The report is written in two places.
+
+### Scope
+
+- One place.
+
+### Out of scope
+
+- The rest.
+
+### Acceptance criteria
+
+- C1: Given a store, when it saves, then one file is written.
+
+### Criticality
+
+Normal
+"""
+FILES = {
+    "app/main.py": "import sys\n\n\ndef main(argv=None):\n    return run(argv)\n",
+    "app/store.py": "import json\n\n\ndef save(fh, data):\n    json.dump(data, fh)\n",
+    "app/report.py": "def report(fh):\n    fh.write('x')\n",
+    "docs/guide.md": "A guide.\n",
+}
+
+
+def load(name):
+    path = ROOT / "scripts" / f"{name}.py"
+    assert path.exists(), f"scripts/{name}.py is missing"
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_") + "_1880", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def git(cwd, *args):
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_NAME="t", GIT_AUTHOR_EMAIL="t@t",
+               GIT_COMMITTER_NAME="t", GIT_COMMITTER_EMAIL="t@t")
+    return subprocess.run(["git", *args], cwd=cwd, env=env, check=True, capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture()
+def repo(tmp_path):
+    """A small repository, committed, and its HEAD's sha."""
+    root = tmp_path / "repo"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    for path, text in FILES.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "chore: base")
+    return root, git(root, "rev-parse", "HEAD")
+
+
+def quote(file="app/main.py", line=4, text="def main(argv=None):", fid="FACT-01"):
+    return f"- {fid} quote supports: C1\n  file: {file}\n  line: {line}\n  text: `{text}`\n"
+
+
+def spec_text(facts=None):
+    middle = f"### Spec: facts\n\n{facts}\n" if facts is not None else ""
+    return ("### Spec: approach\n\nWrite one file.\n\n### Spec: files\n\n- app/store.py\n\n"
+            f"### Spec: tests\n\n- C1 → tests/test_store.py\n\n{middle}")
+
+
+def checked(repo, facts, commit=None):
+    """`spec-facts.py check` as its contract says it is called."""
+    assert SCRIPT.exists(), MISSING
+    root, sha = repo
+    ran = subprocess.run([sys.executable, str(SCRIPT), "check", "--checkout", str(root), "--commit", commit or sha],
+                         input=spec_text(facts), capture_output=True, text=True, timeout=120)
+    assert ran.stdout.startswith("{"), ran.stdout + ran.stderr
+    return ran.returncode, json.loads(ran.stdout)
+
+
+def g3(repo, facts, typ="Bug"):
+    """G3 at the spec stage, with the checkout its facts are about."""
+    assert SCRIPT.exists(), MISSING
+    root, sha = repo
+    ran = subprocess.run([sys.executable, str(SCHEMA), "check", "--stage", "spec", "--type", typ, "--checkout", str(root), "--commit", sha],
+                         input=PRD + "\n" + spec_text(facts), capture_output=True, text=True, timeout=120)
+    assert ran.stdout.startswith("{"), ran.stdout + ran.stderr
+    got = json.loads(ran.stdout)
+    assert ran.returncode == (0 if got["ok"] else 1)
+    return got["errors"]
+
+
+# --- C1: a path or words that are not at the commit ---------------------------
+
+def test_c1_a_path_or_words_not_at_the_commit_are_refused_with_the_id_and_what_was_found(repo):
+    assert g3(repo, quote()) == []
+    assert g3(repo, quote(file="app/gone.py")) == ["FACT-01: E-NO-FILE: app/gone.py is not in HEAD"]
+    assert g3(repo, quote() + quote(text="def start(argv):", fid="FACT-02")) == ["FACT-02: E-NO-TEXT: the text is not in app/main.py"]
+
+
+def test_c1_words_that_moved_pass_and_words_in_two_other_places_say_where(repo):
+    root, _ = repo
+    assert g3(repo, quote(line=1)) == [], "the line is a hint: the text is once in the file"
+    (root / "app" / "twice.py").write_text("x = 1\n\nx = 1\n", encoding="utf-8")
+    git(root, "add", "-A")
+    git(root, "commit", "-qm", "chore: twice")
+    again = (root, git(root, "rev-parse", "HEAD"))
+    assert g3(again, quote("app/twice.py", 2, "x = 1")) == ["FACT-01: E-AMBIGUOUS: app/twice.py:1, app/twice.py:3"]
+
+
+def test_c1_the_working_tree_confirms_nothing_the_commit_does_not_hold(repo):
+    root, _ = repo
+    (root / "app" / "new.py").write_text("def new():\n", encoding="utf-8")
+    assert g3(repo, quote("app/new.py", 1, "def new():")) == ["FACT-01: E-NO-FILE: app/new.py is not in HEAD"]
+
+
+def test_c1_the_command_gives_the_pinned_report_and_its_exit_code(repo):
+    code, got = checked(repo, quote())
+    assert (code, got["ok"], got["commit"], got["facts"][0]["state"]) == (0, True, repo[1], "confirmed")
+    code, got = checked(repo, quote(file="app/gone.py"))
+    assert (code, got["ok"]) == (1, False)
+    schema = json.loads((ROOT / "scripts" / "spec-facts" / "check-facts.schema.json").read_text(encoding="utf-8"))
+    assert set(got) == set(schema["required"])
+    assert set(got["errors"][0]) == set(schema["properties"]["errors"]["items"]["required"])
+
+
+def test_c1_a_checkout_at_another_commit_is_never_a_pass(repo):
+    code, got = checked(repo, quote(), commit="0" * 40)
+    assert (code, got["ok"], got["facts"]) == (2, False, [])
+    assert got["errors"][0]["code"] == "E-PATH" and got["errors"][0]["id"] is None
+
+
+def test_c1_a_check_that_runs_out_of_time_is_never_a_pass(repo, monkeypatch):
+    facts = load("spec-facts")
+    monkeypatch.setattr(facts, "TIMEOUT", 0.001)
+    got = facts.check(spec_text(quote()), str(repo[0]), repo[1])
+    assert got["ok"] is False and facts.lines(got)[0].startswith("Spec: facts: E-PATH: ")
+
+
+def test_c1_without_a_checkout_g3_answers_as_it_did():
+    ran = subprocess.run([sys.executable, str(SCHEMA), "check", "--stage", "spec", "--type", "Bug"],
+                         input=PRD + "\n" + spec_text(quote(file="app/gone.py")), capture_output=True, text=True, timeout=120)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    half = subprocess.run([sys.executable, str(SCHEMA), "check", "--stage", "spec", "--checkout", "."],
+                          input=PRD, capture_output=True, text=True, timeout=120)
+    assert half.returncode == 64, "a checkout with no commit is a wrong call, never a check left out"
+
+
+# --- C1: its author corrects it in the same run --------------------------------
+
+@pytest.fixture()
+def run(repo, tmp_path, monkeypatch):
+    """The `spec` helper as the agent runs it, at the top of the checkout."""
+    ap = load("autopilot")
+    assert SCRIPT.exists(), MISSING
+    d = tmp_path / "io"
+    d.mkdir()
+    (d / "g3.json").write_text(json.dumps({"type": "Bug", "kind": "", "prd": PRD}), encoding="utf-8")
+    monkeypatch.chdir(repo[0])
+
+    def spec(facts):
+        path = d / "spec.md"
+        path.write_text(spec_text(facts), encoding="utf-8")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = ap.agent_helper(["spec", str(path)], str(d))
+        return code, out.getvalue()
+    spec.ap, spec.dir = ap, str(d)
+    spec.box = lambda: ap.read_outbox(str(d / "outbox.jsonl"))[0]
+    return spec
+
+
+def test_c1_the_author_gets_the_refusal_and_corrects_it_in_the_same_run(run):
+    code, said = run(quote(file="app/gone.py"))
+    assert code == 1 and "FACT-01: E-NO-FILE: app/gone.py is not in HEAD" in said, said
+    assert run.box() == []
+    code, said = run(quote())
+    assert code == 0 and [i["kind"] for i in run.box()] == ["spec"], said
+
+
+def test_c1_two_corrections_at_most_then_the_run_stops_with_the_reason(run):
+    for _ in range(2):
+        code, said = run(quote(file="app/gone.py"))
+        assert code == 1 and run.box() == [], said
+    code, said = run(quote(text="def start(argv):"))
+    got = run.box()
+    assert code == 1 and "End now" in said and [i["kind"] for i in got] == ["stop"]
+    assert "FACT-01: E-NO-TEXT: the text is not in app/main.py" in got[0]["text"], "the last refusal's reason"
+
+
+def test_c1_an_agent_that_ends_after_a_refusal_leaves_the_stop(run):
+    run(quote(file="app/gone.py"))
+    assert run.ap.threats_left(run.dir) is True
+    got = run.box()
+    assert [i["kind"] for i in got] == ["stop"] and "FACT-01: E-NO-FILE" in got[0]["text"]
+    assert run.ap.threats_left(run.dir) is False
