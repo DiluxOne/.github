@@ -39,7 +39,12 @@
 # the repository's to read the verdict again (G7, auto-merge.yml, #397).
 #
 #   repro-run.sh run SRC DIR   SPEC (the way, JSON from repro-ways.py
-#                              resolve), TEST (where the test goes), THEME
+#                              resolve), TEST (where the test goes), THEME,
+#                              RUN_BY (#1965, optional: epoch seconds, a
+#                              whole number) an end before the way's
+#                              `minutes` do, never after them: the "Test
+#                              first" check's second run of a file, which
+#                              shares its first one's minutes
 #   repro-run.sh run-ref REF PATH [DIR]
 #                              the test at PATH as committed at REF, run the
 #                              same way against a clean copy of REF's tree
@@ -51,8 +56,9 @@
 #                              issue-repro.yml does) and its .dx-central/
 #                              (#409), and beside it each folder of BESIDE
 #                              (#1506, the plugins it requires); SPEC or REPRO_SPEC,
-#                              THEME or REPRO_THEME; TEST_REF (default REF),
-#                              the ref the test file is read from, placed at
+#                              THEME or REPRO_THEME; RUN_BY, as for run;
+#                              TEST_REF (default REF), the ref the test file
+#                              is read from, placed at
 #                              its own path over REF's copy: the "Test
 #                              first" check (#734, scripts/test-first.py)
 #                              runs a pull request's test at its base. The
@@ -279,8 +285,11 @@ run() {
   fi
   case "$test" in /* | *..* | "") echo "::error::Not a test path: $test" >&2; return 2 ;; esac
   [ -f "$src" ] || { echo "::error::No test at $src" >&2; return 2; }
+  [[ "${RUN_BY:-0}" =~ ^[0-9]{1,15}$ ]] || { echo "::error::RUN_BY is not a whole number of seconds: $RUN_BY" >&2; return 2; }
   minutes=$(jq -r '.minutes // 15' <<<"$spec")
   deadline=$(( $(date +%s) + minutes * 60 ))
+  # #1965: an earlier end the caller gives; 10#, as a leading 0 is octal.
+  if [ -n "${RUN_BY:-}" ] && [ "$((10#$RUN_BY))" -lt "$deadline" ]; then deadline=$((10#$RUN_BY)); fi
   remaining() { left=$(( deadline - $(date +%s) )); [ "$left" -gt 0 ] || left=1; }
   limit() { printf '%s\n' "$1" > "$dir/reason.txt"; echo "$1"; say limit; }
 
@@ -512,6 +521,16 @@ self_test() {
   t "C8 a run past the way's minutes is no verdict (limit)" limit '{"run":"sleep 5","junit":"build/j.xml","minutes":0}'
   t "C8 a setup past the way's minutes is no verdict (limit)" limit '{"setup":["sleep 5"],"run":"true","junit":"build/j.xml","minutes":0}'
   if grep -q "longer than" "$d/out/reason.txt"; then echo "ok   C8 its reason names the time"; else echo "FAIL C8 its reason names the time"; fail=1; fi
+  # #1965: RUN_BY ends a run before the way's minutes do, never after them.
+  local slow='{"setup":["sleep 5"],"run":"true","junit":"build/j.xml","minutes":1}'
+  RUN_BY=$(( $(date +%s) - 1 )) t "#1965 a run whose RUN_BY is past is no verdict (limit)" limit "$slow"
+  if grep -qF "longer than the way's 1 minutes" "$d/out/reason.txt"; then echo "ok   #1965 its reason names the way's minutes"; else echo "FAIL #1965 its reason names the way's minutes"; fail=1; fi
+  RUN_BY=$(( $(date +%s) + 3600 )) t "#1965 a RUN_BY after the way's minutes does not lengthen the run" limit "$(jq -c '.minutes = 0' <<<"$slow")"
+  RUN_BY=$(( $(date +%s) + 3600 )) t "#1965 nor changes one that ends in time" passed "$(jq -nc --arg x "$pass" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml"), junit: "build/j.xml", minutes: 1}')"
+  for got in soon 1.5 -1; do
+    if (DX_REPRO_UNCONFINED=1 RUN_BY=$got SPEC=$slow TEST=a/b run "$d/src.ts" "$d/out" >/dev/null 2>"$d/err") || ! grep -q "RUN_BY is not a whole number" "$d/err"; then
+      echo "FAIL #1965 a RUN_BY of $got is refused"; fail=1; else echo "ok   #1965 a RUN_BY of $got is refused"; fi
+  done
   # #841: a `runs-step` way's test that runs no step is broken whatever its
   # report says, and the reason leads what the retry comment quotes.
   t "#841 a runs-step way's test that runs no step is broken" broken "$(jq -nc --arg x "$fails" '{run: ("printf %s " + ($x|@sh) + " > build/j.xml; exit 1"), junit: "build/j.xml", minutes: 1, "runs-step": true, test: "tests/e2e/repro/issue-1.spec.ts"}')"

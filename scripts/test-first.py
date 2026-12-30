@@ -42,7 +42,9 @@ request cannot exempt itself:
              the BASE; one that has no such target runs nothing more), with
              the commands `setup` after the way's own, in a fresh tree; the
              file has one verdict from both runs (scripts/repro-ways.py
-             verdict_of_runs)
+             verdict_of_runs), which keep to the way's `minutes` together
+             (#1965): the second ends when the first one's would have, and
+             one cut there is `limit`
   folder     {glob, pattern} (#1136): the root file whose name, without its
              extension, names the folder each tree runs in (a plugin's
              slug); left out, the checkout's own name
@@ -96,8 +98,7 @@ The verdict:
                          kept out of the base's tree too), STARTED (#1349:
                          the job's start, epoch seconds; past the first, a
                          test whose way's minutes no longer fit the job's
-                         budget is not started, and is unreached, and so is
-                         one whose `skipped:` run no longer fits), GATHERED
+                         budget is not started, and is unreached), GATHERED
                          (#1349: 1 for one job of several, which gives no
                          verdict and exits 0), AGAIN (#1949: 1 with GATHERED
                          for the job that runs a second time what could not
@@ -155,9 +156,8 @@ DEFAULT_MINUTES = 15
 # What a test's path may hold: it reaches a shell through the scripts.
 SAFE_PATH = re.compile(r"[A-Za-z0-9_@+.-]+(?:/[A-Za-z0-9_@+.-]+)*")
 OUTCOMES = ("reproduced", "passed", "broken", "limit")
-# #1966: what run_one gives when the time left does not hold a test's run on
-# the target its skipped cases need; and that run's folder, in the test's own.
-UNREACHED = "unreached"
+# #1966: the folder, in the test's own, of its run on the target its skipped
+# cases need.
 SECOND_RUN = "skipped"
 # A run that could not run (#1047): its reason, and its last error lines
 # (those that say an error, else its last lines), cut and scrubbed.
@@ -763,14 +763,15 @@ def why_folder(out_dir):
     return second if os.path.isdir(second) else out_dir
 
 
-def run_one(root, central, test, ref, test_ref, out_dir, support=(), start_by=None):
+def run_one(root, central, test, ref, test_ref, out_dir, support=()):
     """The outcome of TEST (plan's entry) as committed at TEST_REF, run
     against REF's tree, with SUPPORT (paths) from TEST_REF over it, through
     the way's sandbox or command. When the plan has another target for its
     skipped cases (#1966) and the run skipped some, it runs once more there,
-    and the outcome is that of both; UNREACHED when that run would start
-    after START_BY (epoch seconds), too late to end in the job's time."""
-    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "TEST_SUPPORT")}
+    and the outcome is that of both, which keep to the way's minutes
+    together (#1965): that run ends, through RUN_BY, when they do."""
+    run_by = int(time.time()) + 60 * minutes_of(test)
+    env = {k: v for k, v in os.environ.items() if k not in ("GITHUB_OUTPUT", "TEST_SUPPORT", "RUN_BY")}
     env["TEST_REF"] = test_ref
     if support:
         env["TEST_SUPPORT"] = "\n".join(support)
@@ -791,11 +792,10 @@ def run_one(root, central, test, ref, test_ref, out_dir, support=(), start_by=No
     name, junit = os.path.basename(test["test"]), os.path.join(out_dir, "junit.xml")
     if not second or test["sandbox"] or found == "limit" or not ways_mod.has_skipped(junit, name):
         return found
-    if start_by is not None and time.time() > start_by:
-        return UNREACHED
     again = os.path.join(out_dir, SECOND_RUN)
     sys.stderr.write(f"Test first: {test['test']} skipped some of its cases: it runs once more on the target {second['target']}.\n")
     env["SPEC"] = json.dumps(second["spec"], separators=(",", ":"))
+    env["RUN_BY"] = str(run_by)
     if run_way([*cmd[:-1], again], root, env) == "limit":
         return "limit"
     found = ways_mod.verdict_of_runs([junit, os.path.join(again, "junit.xml")], name, second["spec"].get("assertion"))
@@ -813,9 +813,8 @@ def run_reaching(root, central, tests, kind_of_pr, base, head, others=(), deadli
     other tests (another job's, #1349), stay out of the base's tree as
     these do. DEADLINE (epoch seconds): a test past the job's first whose
     way's minutes, at the base and at the head, no longer fit is not
-    started, and is unreached, and so is one whose run on another target
-    (#1966) no longer fits. SAVED: a file the results so far are written to
-    after each test, the rest as unreached."""
+    started, and is unreached. SAVED: a file the results so far are written
+    to after each test, the rest as unreached."""
     results, unreached = [], []
     files = changed(root, base, head)
     every = {t["test"] for t in tests} | set(others or ())
@@ -837,19 +836,10 @@ def run_reaching(root, central, tests, kind_of_pr, base, head, others=(), deadli
                 unreached.append(test["test"])
                 keep()
                 continue
-            # #1966: past the first too, the latest a run on another target
-            # may start: its minutes left, and at the base the head's after it.
-            last = None if deadline is None or not results else deadline - 60 * minutes_of(test)
             # #1847: a head-only test needs no base, and its base is not run.
             at_base = "skipped" if kind_of_pr == HEAD_ONLY else run_one(
-                root, central, test, base, head, os.path.join(tmp, f"{i}-base"), support_files(files, test["test"], every),
-                start_by=None if last is None else last - 60 * minutes_of(test))
-            at_head = UNREACHED if at_base == UNREACHED else run_one(
-                root, central, test, head, head, os.path.join(tmp, f"{i}-head"), start_by=last)
-            if at_head == UNREACHED:
-                unreached.append(test["test"])
-                keep()
-                continue
+                root, central, test, base, head, os.path.join(tmp, f"{i}-base"), support_files(files, test["test"], every))
+            at_head = run_one(root, central, test, head, head, os.path.join(tmp, f"{i}-head"))
             result = {"test": test["test"], "base": at_base, "head": at_head}
             # #1047: why a side could not run, read before its folder goes.
             why = {side: unrunnable(why_folder(os.path.join(tmp, f"{i}-{side}"))) for side, _ in SIDES if result[side] == "limit"}

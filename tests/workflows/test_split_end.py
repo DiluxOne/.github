@@ -287,7 +287,30 @@ def test_a_check_nothing_says_an_issue_started_counts():
     listed = [(1, "push"), (2, "issues")]
     assert met([ran(1), {"status": "completed", "conclusion": "failure"}], listed) is False
     assert met([ran(1), ran(9, "failure")], listed) is False
-    assert met([ran(1), ran(3, "failure")], listed + [(3, "schedule")]) is False
+    assert met([ran(1), ran(3, "failure")], listed + [(3, "dynamic")]) is False
+
+
+def test_a_check_of_the_code_still_counts_beside_a_dispatch_s():
+    # #1973: only the runs that bring no code are left out; a check of the
+    # push, or one whose workflow run is not known (suite 3), is judged as it was.
+    listed = [(1, "push"), (2, "workflow_dispatch")]
+    for suite in (1, 3):
+        for conclusion, want in (("success", True), ("failure", False), ("cancelled", False), (None, None)):
+            assert met([ran(suite, conclusion), ran(2, "cancelled")], listed) is want, (suite, conclusion)
+    # A check with no suite is never taken for a run listed with none.
+    assert met([{"status": "completed", "conclusion": "failure"}], [(None, "schedule")]) is False
+
+
+def test_only_checks_that_bring_no_code_reads_the_pull_request_s_head():
+    # #1973: a dispatch's success at the merge commit proves nothing.
+    listed = [(2, "workflow_dispatch"), (4, "pull_request")]
+    for conclusion in ("cancelled", "success"):
+        assert met([ran(2, conclusion)], listed, head_runs=[ran(4)]) is True
+        assert met([ran(2, conclusion)], listed, head_runs=[ran(4, "failure")]) is False
+        assert met([ran(2, conclusion)], listed) == split.UNCHECKED
+        # At the head only an issue's round is left out: a dispatch's run
+        # there may hold a verdict on the code.
+        assert met([ran(2)], listed, head_runs=[ran(2, conclusion)]) is (conclusion == "success")
 
 
 def test_an_issue_comment_s_round_is_left_out_too():
