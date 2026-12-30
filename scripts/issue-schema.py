@@ -12,7 +12,8 @@
         With --checkout and --commit (#1880, both or neither), what the
         Spec says of the code in `Spec: facts` is checked against that
         commit, DIR's HEAD (scripts/spec-facts.py): each fact that does not
-        hold is one error, `<fact id>: <code>: <found>`.
+        hold is one error, `<fact id>: <code>: <found>`; the section, with
+        one fact at least, is required as facts_required says.
   issue-schema.py g1                         gate G1 on the body on stdin, as
         {ok, errors, criteria}: the one check issue-accepted.yml and the
         autopilot's start (autopilot.py may_start) both run (#699); exit 0
@@ -490,15 +491,43 @@ def impact_errors(spec_text, impact_map):
             for p, why in found.items() if p not in named]
 
 
-def facts_errors(body, facts):
+def facts_required(issue_type, threat_fires, sch=None):
+    """Which facts about today's code a Spec gives (#1880): `all` it rests
+    on, for a Feature; those behind the `cause`, for the other Types of the
+    schema's `Spec: facts` (a Bug) and for any Type whose threat trigger
+    fires; `none` otherwise. Both ask G3 for the section with one fact at
+    least; they differ in what the Spec's prompt asks for."""
+    section = next((s for s in (sch or schema())["spec"] if s.get("format") == "facts"), None)
+    if not section:
+        return "none"
+    if issue_type in (section.get("types") or []):
+        return "all" if issue_type == "Feature" else "cause"
+    return "cause" if threat_fires else "none"
+
+
+# How facts_errors opens a line about the section itself, and its code.
+NO_FACT = "Spec: facts: E-SECTION: "
+
+
+def facts_errors(body, facts, need, written):
     """#1880: what does not hold of BODY's `Spec: facts`, checked against the
     commit of FACTS ({"checkout", "commit"}) by scripts/spec-facts.py: its
-    refusal lines, `<fact id>: <code>: <found>`."""
+    refusal lines, `<fact id>: <code>: <found>`. NEED is facts_required's
+    answer: a section not WRITTEN, or with no fact, is refused only when
+    facts are asked for; one that is written is checked either way."""
+    if not written:
+        return [] if need == "none" else [NO_FACT + "the Spec has no `### Spec: facts` section, or an empty one, and this issue needs it"]
     import importlib.util
     spec = importlib.util.spec_from_file_location("spec_facts", os.path.join(HERE, "spec-facts.py"))
     checker = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(checker)
-    return checker.lines(checker.check(body, facts["checkout"], facts["commit"]))
+    report = checker.check(body, facts["checkout"], facts["commit"])
+    lines = checker.lines(report)
+    if need == "none":
+        return [l for l in lines if not l.startswith(NO_FACT)]
+    if not lines and not report["facts"]:
+        return [NO_FACT + "the section states an assumption and no fact, and this issue needs one fact at least"]
+    return lines
 
 
 def check(body, stage="prd", sch=None, issue_type=None, threats=None, facts=None):
@@ -507,8 +536,9 @@ def check(body, stage="prd", sch=None, issue_type=None, threats=None, facts=None
     that fired; when any, the section is required at the spec stage
     whatever the Type. None or empty (the callers that pass none): as before.
     facts (#1880): {"checkout", "commit"}, the checkout what the Spec says of
-    the code is checked against, its errors in facts_errors' own form; None,
-    the section is neither asked for nor checked."""
+    the code is checked against, its errors in facts_errors' own form; None
+    (every caller but the autopilot's `spec` helper), the section is neither
+    asked for nor checked."""
     sch = sch or schema()
     threats = [t for t in (threats or []) if t]
     errors = []
@@ -557,8 +587,8 @@ def check(body, stage="prd", sch=None, issue_type=None, threats=None, facts=None
         h = s["heading"]
         t = text.get(h)
         if s.get("format") == "facts":
-            if facts and h in text:
-                errors += facts_errors(body, facts)
+            if facts:
+                errors += facts_errors(body, facts, facts_required(issue_type, bool(threats), sch), (t or "").strip().lower() not in EMPTY)
             continue
         if t is None or t.strip().lower() in EMPTY:
             # A section for some Types (a feature's phases) is required of
@@ -1044,6 +1074,13 @@ A class on <html> and a cookie.
     phases = "\n### Spec: impact\n\nThe header only.\n\n### Spec: threats\n\n- Spoofing: none, no input.\n\n### Spec: architecture\n\nA class on <html>.\n"
     check_("#193: a Feature's Spec needs its impact, threats and architecture", check(spec, "spec", issue_type="Feature")["ok"], False)
     check_("#193: and passes with them", check(spec.rstrip("\n") + "\n" + phases, "spec", issue_type="Feature")["ok"], True)
+    check_("#1880 facts_required: a Feature's, a Bug's cause, any Type's whose threat fires",
+           [facts_required(*a) for a in (("Feature", False), ("Bug", False), ("Docs", True), ("Docs", False), (None, False))], ["all", "cause", "cause", "none", "none"])
+    here = {"checkout": ROOT, "commit": ""}
+    check_("#1880: facts asked for and not written are refused only with a checkout",
+           ([e[:len(NO_FACT)] for e in check(spec, "spec", issue_type="Bug", facts=here)["errors"]], check(spec, "spec", issue_type="Docs", facts=here)["ok"]), ([NO_FACT], True))
+    check_("#1880: facts that could not be checked are refused",
+           check(spec + "\n### Spec: facts\n\n- FACT-01 quote supports: C1\n  file: a.py\n  line: 1\n  text: `x`\n", "spec", issue_type="Docs", facts=here)["ok"], False)
     check_("#193: a Bug's Spec needs none of them", check(spec, "spec", issue_type="Bug")["ok"], True)
     check_("#193: without a Type, none are asked for", check(spec, "spec")["ok"], True)
     import subprocess as _sp

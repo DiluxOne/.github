@@ -11087,6 +11087,54 @@ def asks_threats(answer):
     return bool(ASKS_THREATS.search(answer or ""))
 
 
+# #1880: how a Spec writes what it says of today's code, as the pinned
+# checker reads it (scripts/spec-facts/examples/README.md). Its example is
+# read by that checker in tests/workflows/test_spec_facts_types.py.
+SPEC_FACTS_FORMAT = """The format of `### Spec: facts`. Each fact is a bullet with its ID, its kind and, after `supports:`, the criteria (or the Spec's sections) that rest on it; its `key: value` lines follow, indented. A text is one line of 1 to 200 characters between backticks, compared as literal text, never a pattern; a path is relative to the top of the repository, never through a link. Every search runs again at this commit, line by line. Never quote a credential.
+
+`quote`: the words of `text` are on one line of `file`; `line` is a hint.
+
+- FACT-01 quote supports: C1, C2
+  file: app/main.py
+  line: 6
+  text: `def main(argv=None):`
+
+`absent`: `text` is on no line under `in`, and `control`, words you saw there, is on one at least, so a search in the wrong place proves nothing. It says those words are not there, never that nobody does it in others.
+
+- FACT-02 absent supports: C2
+  text: `print(`
+  in: app/
+  control: `LOG.info(`
+
+`writers`: the files under `in` with a line that holds `search` are exactly `files`, all of them.
+
+- FACT-03 writers supports: C1
+  search: `json.dump(`
+  in: app/
+  files: app/report.py, app/store.py
+
+What you could not check is an assumption, never a fact: `unverified`, or `confirmed` with the fact that shows it.
+
+- ASSUME-01 unverified supports: C2
+  text: `the caller always passes argv`
+- ASSUME-02 confirmed fact: FACT-01 supports: C1
+  text: `main takes an argv`
+"""
+
+
+def spec_facts_ask(need):
+    """The Spec's prompt on its facts (#1880), by what facts_required says
+    the issue NEEDs: (the section's line in the list, its format under it),
+    both "" for `none`. Pure."""
+    if need == "none":
+        return "", ""
+    what = ("every claim about today's code that the Spec rests on, each a fact" if need == "all"
+            else "the facts of today's code behind the cause, or behind what the change touches, one at least")
+    return (f"\n   ### Spec: facts     ({what}, in the format below: copied from the code you read, never from memory. `spec` checks each one "
+            f"against this commit and refuses the Spec while one does not hold; you may correct it {FACTS_CORRECTIONS} times, then the run stops)",
+            "\n\n" + SPEC_FACTS_FORMAT.rstrip("\n"))
+
+
 def prompt_spec(repo, number, prd_text, ev=None, issue_type="", mode="full", answered="", answer="", threats=(), watch=(), sealed_at="", impact="",
                 repro_test=""):
     # A feature's phases (#193), before any code: what it touches and can
@@ -11109,6 +11157,8 @@ def prompt_spec(repo, number, prd_text, ev=None, issue_type="", mode="full", ans
         # touch one of these needs its threats though the PRD did not.
         phases = (THREATS_PHASE[:-1] + "; required whatever the issue's Type if your Spec's files or text touch "
                   + "; ".join(watch or THREAT_WATCH)[:300] + ": G3 refuses the Spec without it then, otherwise leave it out)")
+    # #1880: the facts G3 will ask for, never one it does not.
+    facts, facts_format = spec_facts_ask(schema.facts_required(issue_type, bool(threats)))
     who = f"which the `{REPRO}` lane of the autonomy policy accepted" if ev else "which a maintainer accepted"
     # #734: the "Test first" check runs each test at the base, from the
     # paths the repository declares (`test-first:`, scripts/test-first.py).
@@ -11131,7 +11181,7 @@ First, judge the PRD (G1's rubric, #193): is the problem clear, is every criteri
 Your task in this step is the Spec, nothing else. Read the code you need to plan the change, then write these sections, and nothing else, into the file `{IO_DIR}/spec.md`, and run `NUMBER={number} {HELPER} spec {IO_DIR}/spec.md` (the workflow appends them to the issue when you end):
    ### Spec: approach  (how, in a few lines)
    ### Spec: files     (the files you will touch, one per line; for a Python file of the engine's core (org.yml `core`), each top-level function you will change on its own line as `path::function`, e.g. `scripts/autopilot.py::core_busy`, so other changes to that file's other functions are not held; the path alone for the whole file, or for a change outside any function)
-   ### Spec: tests     ({tests}){phases}{guided_spec(mode)}
+   ### Spec: tests     ({tests}){facts}{phases}{guided_spec(mode)}{facts_format}
 
 {protected_rule(ev, number, repo)}
 
@@ -17787,7 +17837,7 @@ def facts_ask(lines, left):
     corrections are LEFT. Pure."""
     return ("No: the Spec is not appended: what it says of the code does not hold at this commit:\n" + "\n".join(f"- {l}" for l in lines)
             + "\nRead the code again, correct the facts and whatever of the Spec rested on them, and run spec again "
-            f"({left} correction{'' if left == 1 else 's'} left, then the run stops).")
+            f"({left} correction{'' if left == 1 else 's'} left, then the run stops).\n\n{SPEC_FACTS_FORMAT}")
 
 
 def facts_stop(lines):
@@ -18651,7 +18701,7 @@ def agent_helper(argv, io):
                 fh.write("".join(h + "\n" for h in g3[1]))
             print(threats_ask(g3[1]))
             if false:
-                print("Correct what it says of the code too: " + "; ".join(false))
+                print("Correct what it says of the code too:\n" + "\n".join(f"- {l}" for l in false) + "\n\n" + SPEC_FACTS_FORMAT)
             return 1
         # #1880: what it says of the code that does not hold goes back to it,
         # twice at most. With any other error the draft's G3 refuses it.
