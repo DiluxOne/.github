@@ -181,13 +181,13 @@ def test_c1_without_a_checkout_g3_answers_as_it_did():
 def run(repo, tmp_path, monkeypatch):
     """The `spec` helper as the agent runs it, at the top of the checkout."""
     ap = load("autopilot")
-    assert SCRIPT.exists(), MISSING
     d = tmp_path / "io"
     d.mkdir()
     (d / "g3.json").write_text(json.dumps({"type": "Bug", "kind": "", "prd": PRD}), encoding="utf-8")
     monkeypatch.chdir(repo[0])
 
     def spec(facts):
+        assert SCRIPT.exists(), MISSING
         path = d / "spec.md"
         path.write_text(spec_text(facts), encoding="utf-8")
         out = io.StringIO()
