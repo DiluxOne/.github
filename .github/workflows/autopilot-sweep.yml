@@ -116,6 +116,11 @@ name: Autopilot in step with main
 # issue's board once the limit reset) gets its
 # `autopilot:continue` once that reset passed (scripts/autopilot.py sweep
 # rate-limited); the run it starts clears the key.
+# An accepted report whose reproduction the `bugfix-reproduced` lane fixes
+# (#1763) waits for that fix's pull request, and is started once it merges
+# or closes on the criteria no test on the default branch covers, or closed
+# when none is left and no fix of it is open (scripts/autopilot.py sweep
+# repro-reports, the step "Go on with a reproduced report").
 # A job the model refused for its usage limit (#1330: the review's verdict
 # step or the run's end wrote `model_limited` on the board of an open
 # autopilot pull request or an accepted issue) runs again once its reset
