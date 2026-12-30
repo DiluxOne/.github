@@ -197,3 +197,24 @@ def test_no_fix_round_starts_and_nobody_is_asked(tmp_path, caller, repo):
     assert started[review.limited] == {"autopilot-fix": False, "auto-merge": False}
     said = review.said()
     assert "needs-human" not in said and "label" not in said and "comment" not in said, said
+
+
+# --- C3 (the sweep itself: test_sweep_pr_rate_limited.py) -------------------
+
+def test_the_sweep_runs_the_review_of_that_board_again_once(tmp_path):
+    board = board_of(Review(tmp_path, {"claude": REFUSED}), tmp_path)
+    spec = importlib.util.spec_from_file_location("autopilot_1980", ROOT / "scripts" / "autopilot.py")
+    ap = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ap)
+    assert ap.pr_rate_limit_step(board, HEAD)[0] == "rerun"
+    assert ap.pr_rate_limit_step({**board, "rate_limited_rerun": RESET}, HEAD)[0] == "", "once for that reset"
+
+
+def test_the_partial_answer_of_a_cut_continuation_is_not_kept_for_the_rerun():
+    """The sweep's re-run is an automatic one, which reuses a kept answer
+    and calls no model (#694): the partial one would leave the same files
+    unexamined, with no limit to name, and a fix round would start."""
+    kept = {limited: bool(evaluate(step(WF, "keep")["if"], {
+        "steps.cached.outputs.key": "k", "steps.whole.outputs.answer": "{}", "steps.claude-next.outputs.structured_output": "",
+        "steps.claude.outputs.structured_output": "{}", "steps.cut.outputs.reset": limited})) for limited in ("", str(RESET))}
+    assert kept == {"": True, str(RESET): False}

@@ -1548,10 +1548,11 @@ jobs:
       # One it rejects stays in the summary as a minor marked not confirmed,
       # and in the record; one it confirms is posted inline by the verdict.
       # No answer rejects nothing (scripts/review-verify.py).
-      # Kept for an automatic re-run of this run (#694).
+      # Kept for an automatic re-run of this run (#694), but not the partial
+      # one of a continuation the limit cut (#1980): that re-run reviews it whole.
       - name: Keep the review's answer for an automatic re-run
         id: keep
-        if: steps.cached.outputs.key != '' && (steps.whole.outputs.answer != '' || (steps.claude-next.outputs.structured_output || steps.claude.outputs.structured_output) != '')
+        if: steps.cached.outputs.key != '' && (steps.whole.outputs.answer != '' || (steps.claude-next.outputs.structured_output || steps.claude.outputs.structured_output) != '') && steps.cut.outputs.reset == ''
         continue-on-error: true
         env:
           ANSWER: ${{ steps.whole.outputs.answer || (steps.claude-next.outputs.structured_output || steps.claude.outputs.structured_output) }}
