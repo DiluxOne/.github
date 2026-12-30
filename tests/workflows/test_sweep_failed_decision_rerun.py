@@ -58,9 +58,10 @@ def test_not_when_another_check_is_red_or_runs_or_the_release_is_unknown():
     assert ap.decision_rerun(pr(running), {}, LATEST)[0] == ""
     assert ap.decision_rerun(pr(), {}, "")[0] == ""
     assert ap.decision_rerun(pr(draft=True), {}, LATEST)[0] == ""
-    # A decision that did not fail (green, nothing expected): nothing.
+    # A decision that did not fail (green, nothing expected) and recorded how it ended at this head (#1855): nothing.
     green = [dict(c, conclusion="SUCCESS") if c.get("__typename") == "CheckRun" else c for c in FAILED_DECISION]
-    assert ap.decision_rerun(pr(green, state="SUCCESS"), {}, LATEST)[0] == ""
+    merged = {"decision": "merge", "decision_ref": LATEST, "decision_head": HEAD}
+    assert ap.decision_rerun(pr(green, state="SUCCESS"), merged, LATEST)[0] == ""
 
 
 class World:
