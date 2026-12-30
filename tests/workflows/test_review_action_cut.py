@@ -149,8 +149,9 @@ def test_the_limit_is_read_before_any_step_that_can_wait_it_out():
     ids = [s.get("id") for s in steps]
     cut, first = steps.index(cut_step()), ids.index("claude")
     assert ids.index("more3-next") < cut < ids.index("whole") < ids.index("overlap") < ids.index("verdict")
-    between = [s.get("name") for s in steps[first + 1:cut] if CALLS_GH.search(str(s.get("run") or ""))]
-    assert between == [], "no gh call between the action and the read"
+    calls_gh = {at: s.get("name") for at, s in enumerate(steps) if CALLS_GH.search(str(s.get("run") or ""))}
+    assert ids.index("verdict") in calls_gh, "a step that calls gh is seen"
+    assert [name for at, name in calls_gh.items() if first < at < cut] == [], "no gh call between the action and the read"
     assert steps[cut]["env"]["GH_TOKEN"] == steps[first]["with"]["github_token"], "the limit of the token the action used"
     assert step(WF, "verdict")["env"]["LIMIT_CUT"] == "${{ steps.cut.outputs.reset }}"
     assert "${{" not in steps[cut]["run"]
