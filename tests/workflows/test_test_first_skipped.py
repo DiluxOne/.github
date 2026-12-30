@@ -175,7 +175,8 @@ def test_a_bug_only_a_network_shows_is_reproduced_at_the_base_and_passed_at_the_
 def test_a_file_that_skips_nothing_runs_once_a_side(world):
     done = world.run(world.plan(), ("failed", "failed", "ran", "ran"))
     assert outcome(done) == ("reproduced", "passed")
-    assert len(world.calls("phpunit")) == 2 and not world.calls("multisite-convert")
+    assert len(world.calls("phpunit")) == 2
+    assert not world.calls("multisite-convert") and not world.calls("--network")
 
 
 def test_a_case_skipped_on_both_sites_is_broken(world):
