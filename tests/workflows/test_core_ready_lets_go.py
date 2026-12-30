@@ -1,0 +1,93 @@
+"""#1770: a ready autopilot pull request that nothing will move (it waits on
+a person, `needs-human`, or an open issue blocks its issue) lets go of the
+engine's core and keeps its branch, so an accepted issue that waited only
+for it starts. Runs `autopilot.py core-wait`, what the sweep asks for each
+issue that waits for the core, with GitHub stood in: it prints the pull
+request the issue still waits for, or nothing when it starts."""
+import importlib.util
+import inspect
+import json
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SHARED = ".github/workflows/autopilot.yml"
+READY, ISSUE, WAITER = 1753, 1738, 1745
+
+
+def autopilot():
+    spec = importlib.util.spec_from_file_location("autopilot_core_ready", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def ready(labels=("autopilot",), number=READY, issue=ISSUE, draft=False):
+    out = {"number": number, "isDraft": draft, "files": [{"path": SHARED}], "author": {"login": "app/dilux-bot"},
+           "closingIssuesReferences": [{"number": issue}]}
+    if labels is not None:
+        out["labels"] = [{"name": l} for l in labels]
+    return out
+
+
+class World:
+    """GitHub as the sweep reads it: the open pull requests, the blockers of
+    each issue (a RuntimeError is raised) and each issue's board."""
+
+    def __init__(self, monkeypatch, capsys, tmp_path, prs, blocked=None):
+        self.ap, self.capsys = autopilot(), capsys
+        self.prs, self.blocked = prs, blocked or {}
+        self.boards, self.written, self.calls = {}, [], []
+        body = tmp_path / "body.md"
+        body.write_text(f"### Spec: files\n\n{SHARED}\n", encoding="utf-8")
+        monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+        monkeypatch.setenv("BODY", str(body))
+        for name in ("PR", "FILES", "NUMBER", "GITHUB_OUTPUT"):
+            monkeypatch.delenv(name, raising=False)
+        self.setenv = monkeypatch.setenv
+        monkeypatch.setattr(self.ap.org, "core_of", lambda *a, **k: [SHARED])
+        for name in ("gh", "blockers", "board_state", "set_board"):
+            monkeypatch.setattr(self.ap, name, getattr(self, "_" + name))
+        monkeypatch.setattr(self.ap, "policy_lane_labels", lambda *a, **k: [])
+
+    def _gh(self, *args, **kw):
+        self.calls.append(args[:2])
+        if args[:2] == ("pr", "list"):
+            asked = args[args.index("--json") + 1].split(",")
+            return json.dumps([{k: v for k, v in p.items() if k in asked} for p in self.prs])
+        assert args[:2] == ("issue", "view"), args
+        return json.dumps({"state": "OPEN", "labels": [{"name": "accepted"}], "body": ""})
+
+    def _blockers(self, repo, number):
+        got = self.blocked.get(int(number), [])
+        if isinstance(got, Exception):
+            raise got
+        return got
+
+    def _board_state(self, repo, number, item="issue"):
+        return dict(self.boards.get(int(number), {})), True
+
+    def _set_board(self, repo, number, item="issue", body=None, **keys):
+        self.written.append((int(number), keys))
+        self.boards.setdefault(int(number), {}).update(keys)
+
+    def waits_for(self, number=WAITER):
+        """(the pull request NUMBER waits for or "" when it starts, the log)."""
+        self.setenv("NUMBER", str(number))
+        self.capsys.readouterr()
+        assert self.ap.main(["core-wait"]) == 0
+        got = self.capsys.readouterr()
+        return got.out.strip(), got.err
+
+
+def test_c1_a_ready_one_with_needs_human_lets_the_waiter_start(monkeypatch, capsys, tmp_path):
+    w = World(monkeypatch, capsys, tmp_path, [ready(["autopilot", "needs-human"])])
+    busy, log = w.waits_for()
+    assert busy == ""
+    assert f"o/r#{READY}: its ready pull request lets go of the core (needs-human); its branch is kept." in log
+    # It is only read: not closed, not turned into a draft, not edited.
+    assert set(w.calls) <= {("pr", "list"), ("issue", "view")}
+    # The rule itself: its own labels, never a draft's.
+    rule = w.ap.core_can_move
+    assert "pr_labels" in inspect.signature(rule).parameters, "the rule reads no label of the pull request"
+    assert rule(False, [], [], [], pr_labels=["autopilot", "needs-human"]) is False
+    assert rule(False, [], [], [], pr_labels=["autopilot"]) is True

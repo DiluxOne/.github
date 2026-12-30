@@ -6225,15 +6225,16 @@ def blockers(repo, number):
     return dep.blockers(dep.Reader(repo), repo, number, dep.receipts().sealed_depends(repo, number))
 
 
-def core_can_move(draft, labels, lane_labels, blocked):
+def core_can_move(draft, labels, lane_labels, blocked, pr_labels=None):
     """#1392 C6, C7: whether an open autopilot pull request holds the core.
-    A ready one always does. A draft does while it can move: its issue
+    A ready one does unless its own labels (`pr_labels`; None, unread,
+    counts as none) carry `needs-human` (#1770). A draft does while it can move: its issue
     accepted (`accepted`, or a label of `lane_labels`, the lanes that
     accept by policy) and no open issue blocking it (`blocked`, blockers(),
     #1347; None, unread, counts as none: the draft keeps holding, never
     released on a read that failed). Pure."""
     if not draft:
-        return True
+        return "needs-human" not in set(pr_labels or [])
     labels = set(labels or [])
     if "accepted" not in labels and not labels & set(lane_labels or []):
         return False
@@ -19442,18 +19443,20 @@ def core_others(repo, bots, mine=0, read=None, blocked_of=None, board_of=None, w
         issues = [c.get("number") for c in p.get("closingIssuesReferences") or [] if c.get("number")]
         holds, released = True, False
         body = None
-        if n != int(mine or 0) and "needs-human" in {l.get("name") for l in p.get("labels") or [] if isinstance(l, dict)}:
+        draft = bool(p.get("isDraft"))
+        own_labels = {l.get("name") for l in p.get("labels") or [] if isinstance(l, dict)}
+        if n != int(mine or 0) and "needs-human" in own_labels:
             # #1486 C2: one that waits on a person holds nothing, and its
             # board gets no core_released: once needs-human comes off, it
             # takes its old place in the queue again.
-            print(f"{repo}#{n}: it holds nothing of the core (it waits on a person: needs-human).", file=sys.stderr)
+            print(f"{repo}#{n}: it holds nothing of the core (it waits on a person: needs-human)." if draft else
+                  f"{repo}#{n}: its ready pull request lets go of the core (needs-human); its branch is kept.", file=sys.stderr)
             out.append({"number": n, "files": files, "entries": list(files), "holds": False, "released": False})
             continue
         if issues and n != int(mine or 0):
             # One read of its issue, draft or ready (#1812): a closed issue's
             # pull request holds nothing, and its board gets no core_released.
             issue = issues[0]
-            draft = bool(p.get("isDraft"))
             try:
                 got = json.loads(read("issue", "view", str(issue), "--repo", repo, "--json", "labels,state" + (",body" if core else "")) or "{}")
                 body = got.get("body") if core else None
