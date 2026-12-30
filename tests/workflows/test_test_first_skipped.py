@@ -195,6 +195,7 @@ def test_what_the_network_run_says_wins_over_the_single_sites_pass(world, case, 
     done = world.run(world.plan(), ("skipped", "failed", "skipped", case))
     assert outcome(done) == ("reproduced", want)
     assert not done[0]
+    assert ("could not run at the head" if want == "limit" else f"does not pass at the head ({want})") in done[1]
 
 
 def test_a_network_that_cannot_be_made_could_not_run_with_its_own_reason(world):
