@@ -270,7 +270,9 @@
                              the accepted reports of the repository whose
                              reproduction has a fix of its own (#1763): once
                              that fix merged or closed, the autopilot starts
-                             on the criteria it does not cover
+                             on the criteria it does not cover, which the
+                             report's board names; with REPORT, FIX and
+                             LANE_ISSUE, the one report whose fix just merged
   autopilot.py sweep model-limited
                              the hourly sweep's pass: a job the model's
                              usage limit refused runs again once its reset
@@ -1136,7 +1138,8 @@ def repro_report_step(report_ok, lane_open, board, unmet, fix_open):
     whether a pull request that closes the report is open. `wait` while the
     lane's fix is on its way; `start` once it ended, on what is left: once,
     as `repro_started` on the board says (a start the engine lost is asked
-    again as any missed one, by `swept_start`); else "". Pure."""
+    again as any missed one, by `swept_start`); `unmet` while the autopilot
+    works on what is left: the board names it; else "". Pure."""
     board = board if isinstance(board, dict) else {}
     if not report_ok:
         return "", "nobody who decides accepted it as it stands"
@@ -1144,11 +1147,12 @@ def repro_report_step(report_ok, lane_open, board, unmet, fix_open):
         return "wait", "its lane's fix is on its way"
     if not unmet:
         return "", "a test on the default branch covers each of its criteria"
+    left = f"{', '.join(unmet)} {'is' if len(unmet) == 1 else 'are'} left"
     if fix_open:
-        return "", "a pull request that closes it is open"
+        return "unmet", f"{left}, and a pull request that closes it is open"
     if board.get("repro_started"):
-        return "", f"the autopilot was started on it ({board['repro_started']})"
-    return "start", f"its lane's fix ended, and {', '.join(unmet)} {'is' if len(unmet) == 1 else 'are'} left"
+        return "unmet", f"{left}, and the autopilot was started on it ({board['repro_started']})"
+    return "start", f"its lane's fix ended, and {left}"
 
 
 def repro_report_start(repo, number, board, labels):
@@ -1158,7 +1162,7 @@ def repro_report_start(repo, number, board, labels):
     it (`repro_started` instead), so a later pass starts nothing twice; when
     the label cannot be added the board is put back, and it is raised. (True,
     "") when asked for, (False, why) when a person holds it, a question
-    waits, or a run of it is on its way."""
+    waits, or a run of it is on its way or could not be read."""
     for label in ("autopilot:continue", "needs-human"):
         if label in labels:
             return False, f"it carries `{label}`"
@@ -1167,7 +1171,12 @@ def repro_report_start(repo, number, board, labels):
     holder = held_by(*read_holder(repo, number))
     if holder:
         return False, holder
-    if runs_busy(repo, number):
+    try:
+        busy = runs_busy(repo, number)
+    except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
+        # The job a merge starts may not read the runs: the next sweep does.
+        return False, f"its autopilot runs could not be read ({one_line(str(err), 100)}): the next sweep starts it"
+    if busy:
         return False, "an autopilot run of it is queued or in progress"
     at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     keys = {"repro_waits": None, "repro_takes": None, "repro_started": at, "swept_start": at, "swept_tries": swept_tries(board) + 1}
@@ -1185,39 +1194,60 @@ def repro_report_start(repo, number, board, labels):
     return True, ""
 
 
-def sweep_repro_reports(repo):
+def repro_report_close(repo, number, said):
+    """Report NUMBER closed as completed, SAID why (#1763)."""
+    gh("issue", "close", str(number), "--repo", repo, "--reason", "completed", "--comment", f"{said}\n\n{AI_LINE}")
+
+
+def sweep_repro_reports(repo, only=0, fix="", lane_issue=""):
     """The sweep's `repro-reports` (#1763): each open report a reproduction
     lane's issue was opened for (lane_report) whose acceptance counts, by
-    repro_report_step. Returns the reports it could not decide; raises when
-    the lane's issues cannot be read."""
+    repro_report_step; its board names what is left (`repro_unmet`). ONLY: that
+    report alone, once its lane's fix, the pull request FIX of LANE_ISSUE,
+    merged; one nobody who decides accepted is then closed with it, as the
+    lane always did (#271). Returns the reports it could not decide; raises
+    when the lane's issues cannot be read."""
     of = {}
     for lane in repro_lanes_of(repro_read(repo, repro_lanes_query("OPEN, CLOSED"))["issues"]["nodes"]):
         number = lane_report(lane)
-        if number:
+        if number and only in (0, number):
             of.setdefault(number, []).append(lane)
+    if only and not of:
+        raise RuntimeError(f"no lane issue of the report #{only} is among the last")
     if not of:
         return []
     states = repro_read(repo, "query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { "
                         + " ".join(f"r{n}: issue(number: {n}) {{ number state labels(first: 100) {{ nodes {{ name }} }} }}" for n in of) + " } }")
-    mine = [n for n in of if (states.get(f"r{n}") or {}).get("state") == "OPEN" and "accepted" in _labels(states[f"r{n}"])]
+    mine = [n for n in of if (states.get(f"r{n}") or {}).get("state") == "OPEN" and (only or "accepted" in _labels(states[f"r{n}"]))]
     files, failed = None, []
     for number in mine:
         try:
             report = read_report(repo, number)
             ok, why = report_accepted(of[number][0], report, report_may(repo, number))
-            what = ""
-            if ok:
-                board, intact = board_state(repo, number)
-                if not intact:
-                    print(f"#{number}: its board was edited by hand: nothing is done.")
-                    continue
-                lane_open = bool(taken_by(number, of[number], []))
-                files = tree_files(repo, "HEAD") if files is None else files
-                fix_open = any(p.get("state") == "OPEN" for p in (report.get("closedByPullRequestsReferences") or {}).get("nodes") or [])
-                what, why = repro_report_step(ok, lane_open, board, repro_takes(report.get("body") or "", files), fix_open)
+            if not ok:
+                if only:
+                    repro_report_close(repo, number, f"Fixed by #{fix}, through #{lane_issue}: the test this report became passes there, and it ships with the next release.")
+                print(f"#{number}: {'closed with its fix' if only else 'nothing'}: {why}.")
+                continue
+            board, intact = board_state(repo, number)
+            if not intact:
+                print(f"#{number}: its board was edited by hand: nothing is done.")
+                continue
+            lane_open = bool(taken_by(number, of[number], []))
+            files = tree_files(repo, "HEAD") if files is None else files
+            unmet = repro_takes(report.get("body") or "", files)
+            fix_open = any(p.get("state") == "OPEN" for p in (report.get("closedByPullRequestsReferences") or {}).get("nodes") or [])
+            what, why = repro_report_step(ok, lane_open, board, unmet, fix_open)
+            if what in ("start", "unmet"):
+                # What is left, on the board, whether or not it starts now;
+                # a record of the wait is over once its fix is on its way.
+                keys = {"repro_unmet": unmet, **({"repro_waits": None, "repro_takes": None} if what == "unmet" else {})}
+                if any(board.get(k) != v for k, v in keys.items()):
+                    set_board(repo, number, **keys)
+                    board = {**board, **keys}
             if what == "start":
                 started, held = repro_report_start(repo, number, board, _labels(report))
-                what, why = ("start", why) if started else ("", held)
+                what, why = ("start", why) if started else ("not started", held)
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
             print(f"::error::The report #{number} could not be followed ({one_line(str(err), 200)}); the next sweep tries again.")
             failed.append(number)
@@ -5712,13 +5742,17 @@ def draft(number, issue_type, title, body):
     head = draft_title(issue_type, title)
     title = title_type(title, kind)[1]
     approach = dict(schema.parse(body)[0]).get("Spec: approach", "").strip()
+    # #1763: a reproduced bug's fix names the report, and never closes it:
+    # an accepted one stays open until all its criteria are met.
+    ev = repro.evidence(body)
+    refs = f"\n\nRefs #{ev['report']}, the report it was reproduced from." if ev else ""
     text = f"""## 📝 What changes
 
 {approach}
 
 ## 💡 Why
 
-Closes #{number}. The autopilot works it here in the open: one commit per criterion, each box ticked once its commit is pushed.
+Closes #{number}. The autopilot works it here in the open: one commit per criterion, each box ticked once its commit is pushed.{refs}
 
 ## 🎯 Acceptance criteria
 
@@ -15379,7 +15413,7 @@ Clamp the value in Sum::add.
     check("#1763 C4 repro_report_step: it waits for the lane's fix, starts once on what is left, and only an accepted report",
           [repro_report_step(*a)[0] for a in ((True, True, {}, ["C1"], False), (True, False, {"repro_waits": 21}, ["C1"], False), (True, False, {}, ["C1"], False),
                                               (True, False, {"repro_started": "t"}, ["C1"], False), (True, False, {}, ["C1"], True), (False, False, {}, ["C1"], False))],
-          ["wait", "start", "start", "", "", ""])
+          ["wait", "start", "start", "unmet", "unmet", ""])
     # #807 C2: the skipped acceptance says so once on the report, with the
     # links to the lane's issue and its pull request.
     comment_of = globals().get("taken_comment") or (lambda found: "")
@@ -22302,10 +22336,12 @@ def main(argv):
         return 1 if failed else 0
     if argv[:2] == ["sweep", "repro-reports"]:
         # #1763: the open accepted reports of GITHUB_REPOSITORY whose fix a
-        # reproduction lane's issue carried (sweep_repro_reports). Exit 1
-        # when they could not be read, or one could not be decided.
+        # reproduction lane's issue carried (sweep_repro_reports); with
+        # REPORT, that one alone, whose lane's fix, the pull request FIX of
+        # LANE_ISSUE, just merged (issue-accepted.yml). Exit 1 when they
+        # could not be read, or one could not be decided.
         try:
-            failed = sweep_repro_reports(repo)
+            failed = sweep_repro_reports(repo, int(os.environ.get("REPORT") or 0), os.environ.get("FIX", ""), os.environ.get("LANE_ISSUE", ""))
         except (RuntimeError, OSError, ValueError, KeyError, TypeError) as err:
             print(f"::error::The reproduced reports of {repo} could not be read ({one_line(str(err), 200)}); the next sweep tries again.")
             return 1
