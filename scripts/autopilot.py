@@ -10940,8 +10940,9 @@ def composer_update_type(name, version, manifest_text):
     another ecosystem's names too), a requirement that is not one plain `^`,
     `~` or exact version (each stays in one major), a VERSION that is not
     text (YAML reads an unquoted 7.10 as 7.1) or not above it. A major is a
-    change of the first number, 0.9.0 to 1.0.0 included; 0.4.0 to 0.5.0 is a
-    minor (#2038). From a 0.0.x every bump is a major. Pure."""
+    change of the first number, 0.9.0 to 1.0.0 included, a minor of the
+    second and a patch of any after it, inside 0.x as above it (#2038):
+    0.4.0 to 0.5.0 is a minor and 0.0.3 to 0.0.4 a patch. Pure."""
     if not isinstance(name, str) or "/" not in name or not isinstance(version, str):
         return ""
     try:
@@ -10959,8 +10960,7 @@ def composer_update_type(name, version, manifest_text):
     if new <= old:
         return ""
     major, minor, patch = UPDATE_TYPES
-    kept = 1 if any(old[:2]) else 3
-    return major if new[:kept] != old[:kept] else minor if new[1] != old[1] else patch
+    return major if new[0] != old[0] else minor if new[1] != old[1] else patch
 
 
 def dependabot_update(commits, head, pushes, manifest=None):
@@ -15845,8 +15845,8 @@ Clamp the value in Sum::add.
     ctype = lambda want, to, key="require": composer_update_type("a/b", to, json.dumps({key: {"A/b": want}}))
     check("#1943 C1 composer_update_type: against the version the requirement starts at",
           [ctype("^7.53.0", "7.54.0"), ctype("^6.20", "7.4.0", "require-dev"), ctype("~1.2", "1.2.1"), ctype("1", "1.0.0.1")], [minor, major, patch, patch])
-    check("#1943 C1 composer_update_type: inside 0.x the second number is the minor (#2038)",
-          [ctype("^0.4.0", "0.5.0"), ctype("^0.0.3", "0.0.4"), ctype("^0", "0.0.1"), ctype("^0.4.0", "0.4.1"), ctype("^0.0.3", "0.0.3.1")], [minor, major, major, patch, patch])
+    check("#1943 C1 composer_update_type: inside 0.x the numbers are read by their position too (#2038)",
+          [ctype("^0.4.0", "0.5.0"), ctype("^0.0.3", "0.0.4"), ctype("^0", "0.0.1"), ctype("^0.4.0", "0.4.1"), ctype("^0.0.3", "0.0.3.1")], [minor, patch, patch, patch, patch])
     check("#1943 C1 composer_update_type: what cannot be compared is unknown",
           [ctype(w, t) for w, t in ((">=7.1", "7.2.0"), ("^6 || ^7", "7.2.0"), ("7.*", "7.2.0"), ("^7.1@beta", "7.2.0"), ("^7.2", "7.2.0"), ("^7.2", "7.1.0"), ("^7.1", 7.2))]
           + [composer_update_type("a/b", "7.2.0", t) for t in ("{", "[]", "{}", None, '{"require": {"a/b": "^7.1"}, "require-dev": {"a/b": "^7.1"}}')], [""] * 12)

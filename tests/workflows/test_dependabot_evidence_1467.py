@@ -390,7 +390,7 @@ def from_base(commits, text=PSALM, pushes=None):
     ("^6.20", "7.4.0", MAJOR), ("^9.9", "10.0.0", MAJOR), ("1.2.3.4", "1.2.3.5", PATCH),
     # #2038: inside 0.x the numbers are read by their position, as above 1.0.
     ("^0.4.0", "0.5.0", MINOR), ("~0.4", "0.5.0", MINOR), ("0.4.0", "0.5.0", MINOR), ("^0.4", "1.0.0", MAJOR), ("^0.4.0", "0.4.1", PATCH),
-    ("^0.0.3", "0.0.4", MAJOR), ("^0.0.3", "0.1.0", MAJOR), ("^0.0.3", "0.0.3.1", PATCH), ("^0", "0.0.1", MAJOR), ("^0.0", "0.1.0", MAJOR)])
+    ("^0.0.3", "0.0.4", PATCH), ("^0.0.3", "0.1.0", MINOR), ("^0.0.3", "0.0.3.1", PATCH), ("^0", "0.0.1", PATCH), ("^0.0", "0.1.0", MINOR)])
 def test_1943_the_type_is_told_from_where_the_requirement_starts(requirement, to, want):
     assert ap.composer_update_type("vimeo/psalm", to, requires({"vimeo/psalm": requirement})) == want
     assert ap.composer_update_type("Vimeo/Psalm", to, requires(require={"vimeo/psalm": requirement})) == want
