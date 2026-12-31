@@ -194,7 +194,7 @@ ROWS = {
             {**OURS, "merge_state": "yes", "required_started": "yes", "dropped": "yes:check"}, why="drop", then=("start",)),
         row("enqueue", "dropped", "the merge queue dropped it with no check of its own failed",
             {**OURS, "merge_state": "yes", "required_started": "yes", "dropped": ("yes:other", "yes:engine")}),
-        row("round", "checks_green", "a check failed at its head", {**GOOD, "checks_green": "no:others"}, why="checks", then=("run-check", "start")),
+        row("round", "checks_green", "a check failed at its head", {**GOOD, "checks_green": "no:others"}, why="checks", then=("run-check",)),
         row("round", "review", "the review blocks it at its head",
             {**GOOD, "checks_green": ("yes", "no:review", "no:decision"), "review": "no"}, why="review", then=("review",)),
         row("review", "checks_green", "the review's check is red, and its verdict does not block", {**REVIEWED, "checks_green": "no:review"}),
