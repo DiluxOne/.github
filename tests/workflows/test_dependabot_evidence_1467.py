@@ -386,11 +386,7 @@ def from_base(commits, text=PSALM, pushes=None):
 
 
 @pytest.mark.parametrize("requirement, to, want", [
-    ("^7", "7.0.1", PATCH),
-    ("1.2.3.4", "1.2.3.5", PATCH),
-    # Below 1.0 Composer's `^` stops at the first number that is not 0: past it is a major.
-    ("^0.4.0", "0.5.0", MAJOR), ("~0.4", "0.5.0", MAJOR), ("0.4.0", "0.5.0", MAJOR), ("^0.4", "1.0.0", MAJOR), ("^0.4.0", "0.4.1", PATCH),
-    ("^0.0.3", "0.0.4", MAJOR), ("^0.0.3", "0.1.0", MAJOR), ("^0.0.3", "0.0.3.1", PATCH), ("^0", "0.0.1", MAJOR), ("^0.0", "0.1.0", MAJOR)])
+    ("^7", "7.0.1", PATCH), ("1.2.3.4", "1.2.3.5", PATCH)])
 def test_1943_the_type_is_told_from_where_the_requirement_starts(requirement, to, want):
     assert ap.composer_update_type("vimeo/psalm", to, requires({"vimeo/psalm": requirement})) == want
     assert ap.composer_update_type("Vimeo/Psalm", to, requires(require={"vimeo/psalm": requirement})) == want
@@ -455,8 +451,6 @@ def test_1943_with_no_reader_or_one_that_fails_the_type_is_unknown():
 
 def test_1943_the_step_reads_the_manifest_at_the_base(tmp_path):
     files = ["composer.json", "composer.lock"]
-    ran = decision(tmp_path / "zero", commits=[bare(("a/zero", "0.5.0"))], files=files, composer=requires({"a/zero": "^0.4.0"}))
-    assert merged(ran) == [] and "major version" in person_for(ran)[0]
     # Not there at the base, or no base to read it at: a person's.
     ran = decision(tmp_path / "none", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files)
     assert merged(ran) == [] and "no known type" in person_for(ran)[0]
@@ -490,6 +484,27 @@ def test_1942_c2_another_major_part_is_a_major(requirement, to):
 def test_1942_c2_the_step_leaves_a_major_to_a_person(tmp_path):
     ran = decision(tmp_path, commits=[bare(("a/one", "7.4.0"))], files=COMPOSER, composer=requires({"a/one": "^6.20"}))
     assert merged(ran) == [] and "major version" in person_for(ran)[0]
+
+
+# The maintainer's answer on #1942 replaces what its C3 says of 0.x: a bump
+# inside it is typed by its plain numbers, and only one to 1.0 is a major.
+@pytest.mark.parametrize("requirement, to, want", [
+    ("^0.4.0", "0.5.0", MINOR), ("~0.4", "0.5.0", MINOR), ("0.4.0", "0.5.0", MINOR), ("^0.4.0", "0.4.1", PATCH),
+    ("^0.0.3", "0.0.4", PATCH), ("^0.0.3", "0.1.0", MINOR), ("^0.0", "0.1.0", MINOR), ("^0.0", "0.0.1", PATCH),
+    ("^0.4", "1.0.0", MAJOR), ("^0.4.0", "1.4.0", MAJOR), ("^0.0.3", "1.0.3", MAJOR)])
+def test_1942_c3_below_1_0_the_plain_numbers_say_the_type(requirement, to, want):
+    assert ap.composer_update_type("a/zero", to, requires({"a/zero": requirement})) == want
+
+
+def test_1942_c3_the_step_merges_inside_0_x_and_leaves_1_0_to_a_person(tmp_path):
+    zero = requires({"a/zero": "^0.4.0"})
+    ran = decision(tmp_path / "minor", commits=[bare(("a/zero", "0.5.0"))], files=COMPOSER, composer=zero)
+    assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
+    ran = decision(tmp_path / "major", commits=[bare(("a/zero", "1.0.0"))], files=COMPOSER, composer=zero)
+    assert merged(ran) == [] and "major version" in person_for(ran)[0]
+    # What holds any bump holds this one: a review that blocks is a person's.
+    ran = decision(tmp_path / "blocked", commits=[bare(("a/zero", "0.5.0"))], files=COMPOSER, composer=zero, BLOCKING="true")
+    assert merged(ran) == [] and "blocking" in person_for(ran)[0]
 
 
 def test_c4_no_permission_is_widened():
