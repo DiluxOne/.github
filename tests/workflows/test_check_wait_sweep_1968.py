@@ -117,3 +117,79 @@ def test_c2_any_run_of_the_head_not_finished_keeps_it(tmp_path, monkeypatch, sta
     w = World(tmp_path, monkeypatch)
     assert w.sweep([check_run(LINT)], [a_run(status=status)]) == (0, False)
     assert "check_wait_rerun_head" not in w.board()
+
+
+# C4: the other runs of the head ended and the check never came.
+
+def decided_again(w, tmp_path):
+    """G7's answer when that decision runs again, from the runs the head has
+    now: `pipeline` runs the test of C1 and has no check run."""
+    import yaml
+    ap = w.ap
+    product = f"{ap.org.ORG}/plugin"
+    body = yaml.safe_load((ROOT / "tests/release/scenarios.yml").read_text(encoding="utf-8"))["bodies"]["bug-by-person-merges"] + (
+        "\n### Spec: approach\n\nFix the word.\n\n### Spec: files\n\n- footer.md\n\n### Spec: tests\n\n- C1 → tests/test_footer.py\n")
+
+    def lines(name, rows):
+        (tmp_path / name).write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+        return str(tmp_path / name)
+    # The decision's own run is in progress while it decides.
+    own = {"id": 55, "status": "in_progress", "event": "pull_request", "path": ".github/workflows/pull-request.yml", "check_suite_id": 7}
+    evidence = ap.check_evidence({
+        "HEAD_CHECKS": lines("checks", [{"name": ap.TEST_FIRST_CHECK, "status": "completed", "conclusion": "success", "id": 1,
+                                         "started_at": "2026-12-30T15:40:00Z", "check_suite": {"id": 7}}]),
+        "REQUIRED_CHECKS": lines("required", [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+            {"context": PIPELINE}, {"context": ap.TEST_FIRST_CHECK}]}}]),
+        "HEAD_RUNS": lines("runs", [own, *w.others]), "TITLE": "fix: the word", "HEAD": SHA, "GITHUB_RUN_ID": "55"}, product)
+    evidence["decl"] = {"tests": [{"paths": ["tests/test_*.py"], "check": PIPELINE}]}
+    policy = ap.autonomy.merge(ap.autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {}, product)
+    files = ["footer.md", "tests/test_footer.py"]
+    return ap.decide(policy, body, "low", "low", "false", "true", files, files, "", ap.BOT, ap.LANE, issue_type="Bug",
+                     criteria_verdict={"C1": True}, widening=[], **evidence)
+
+
+def test_c4_the_first_sweep_with_no_run_going_decides_it_again_and_a_person_is_asked(tmp_path, monkeypatch, capsys):
+    w = World(tmp_path, monkeypatch)
+    assert w.sweep([check_run(LINT)], [a_run()]) == (0, False)
+    assert decided_again(w, tmp_path)[1].startswith("waits for a required check: "), "a decision there would only wait again"
+    # That run ended and the check still has no run; a run of another event does not count.
+    ended = [a_run(status="completed"), a_run(id=67, event="schedule"), a_run(id=68, event="issue_comment")]
+    assert w.sweep([check_run(LINT)], ended) == (0, True)
+    assert w.board()["check_wait_rerun_head"] == SHA
+    merges, why = decided_again(w, tmp_path)
+    assert merges is False and why == f"C1: `{PIPELINE}` did not run at {SHA} (G6)"
+    mm = load("merge_method_1968_sweep", "merge-method.py")
+    capsys.readouterr()
+    assert mm.person("o/r", 8, SHA, why) == 0
+    assert "A human merges this one: " in capsys.readouterr().out
+    assert w.board()["decision"] == "person" and w.board()["person_merges"] == why
+    # Asked once: no later sweep decides that head again.
+    assert w.sweep([check_run(LINT)], ended) == (0, False)
+
+
+def test_c4_a_failed_check_of_the_head_is_handled_as_before(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch)
+    assert w.sweep([check_run(LINT, conclusion="FAILURE")], [a_run(status="completed")])[1] is False
+    assert "check_wait_rerun_head" not in w.board()
+
+
+def test_c4_runs_that_cannot_be_read_mark_nothing_and_are_read_again(tmp_path, monkeypatch, capsys):
+    w = World(tmp_path, monkeypatch)
+    w.unread = True
+    assert w.sweep([check_run(LINT)]) == (1, False)
+    assert "::warning::#8" in capsys.readouterr().out
+    assert "check_wait_rerun_head" not in w.board()
+    w.unread = False
+    assert w.sweep([check_run(LINT)]) == (0, True)
+
+
+@pytest.mark.parametrize("why", [
+    f"C1: `{PIPELINE}` did not run at {SHA} (G6)",
+    f"C1: `tests/test_footer.py` did not pass in `{PIPELINE}` (did not run at {SHA}) (G6)",
+])
+def test_c4_a_person_asked_before_that_wait_existed_keeps_its_one_new_decision_too(tmp_path, monkeypatch, why):
+    w = World(tmp_path, monkeypatch, board={"person_merges": why, "person_merges_head": SHA, "decision": "person", "decision_head": SHA})
+    assert w.sweep([check_run(LINT)], [a_run()]) == (0, False)
+    assert "check_wait_rerun_head" not in w.board()
+    assert w.sweep([check_run(LINT)], [a_run(status="completed")]) == (0, True)
+    assert w.board()["check_wait_rerun_head"] == SHA

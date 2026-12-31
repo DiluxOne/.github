@@ -3607,33 +3607,41 @@ def elsewhere_rerun_key(now=None):
 CHECK_WAIT_RERUN = "its decision waited for a required check that has finished: it is decided again"
 
 
+def check_wait_names(board, head):
+    """The required checks the board's decision at HEAD waited for (#1623:
+    `check_wait` at `check_wait_head` = HEAD, `decision` = wait), or (C4)
+    those it asked a person for before that wait existed, only for required
+    checks still pending or (#1873) that did not run there, a check GitHub
+    had not created yet (`person_merges` at `person_merges_head` = HEAD made
+    only of such parts, merge-method.py pending_names with not_run). None
+    when it waited for none. Pure."""
+    board = board if isinstance(board, dict) else {}
+    if not head:
+        return None
+    if board.get("check_wait_head") == head and board.get("decision") == "wait":
+        names = board.get("check_wait")
+        return [n for n in names if isinstance(n, str)] if isinstance(names, list) else []
+    asked = board.get("person_merges")
+    if board.get("person_merges_head") != head or not isinstance(asked, str):
+        return None
+    return _merge_method().pending_names(asked, not_run=True)
+
+
 def check_wait_due(board, head):
     """Whether the board's decision at HEAD waited for a required check
-    (#1623: `check_wait_head` = HEAD, `decision` = wait), or (C4), before
-    that wait existed, asked a person only for required checks still
-    pending or (#1873) that did not run there, a check GitHub had not
-    created yet (`person_merges` at `person_merges_head` = HEAD made only
-    of such parts, merge-method.py pending_names with not_run), and was not
-    decided again at that head yet (`check_wait_rerun_head`). Pure."""
-    board = board if isinstance(board, dict) else {}
-    if not head or board.get("check_wait_rerun_head") == head:
-        return False
-    if board.get("check_wait_head") == head and board.get("decision") == "wait":
-        return True
-    asked = board.get("person_merges")
-    return (board.get("person_merges_head") == head and isinstance(asked, str)
-            and _merge_method().pending_names(asked, not_run=True) is not None)
+    (check_wait_names) and was not decided again at that head yet
+    (`check_wait_rerun_head`). Pure."""
+    names = check_wait_names(board, head)
+    return names is not None and board.get("check_wait_rerun_head") != head
 
 
 def check_wait_missing(board, head, rollup):
-    """The checks the board's decision at HEAD waited for (`check_wait`)
+    """The checks the board's decision at HEAD waited for (check_wait_names)
     that have no check run in the head's ROLLUP (#1968, merge-method.py
     not_created): while another run of the head is going (runs_going) they
     may still come, and a decision taken before would spend the head's one
     re-run (`check_wait_rerun_head`) to wait again. Pure."""
-    board = board if isinstance(board, dict) else {}
-    names = board.get("check_wait") if board.get("check_wait_head") == head and board.get("decision") == "wait" else None
-    return _merge_method().not_created(rollup, [n for n in names if isinstance(n, str)] if isinstance(names, list) else [])
+    return _merge_method().not_created(rollup, check_wait_names(board, head) or [])
 
 
 def decision_rerun(pr, board, latest_ref, now=None):
