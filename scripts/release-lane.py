@@ -673,29 +673,77 @@ def github_own_error(text):
     return mod.transient(text)
 
 
-def open_release_pull(repo, pr, run=sh, sleep=time.sleep, tries=3, wait=10):
-    """Opens the release pull request PR (release_pull's) and returns its
-    number. GitHub's own error (github_own_error) is tried again (#1997),
-    TRIES times in all, after WAIT seconds, then twice that: gh-wait.sh
-    never repeats a write, which GitHub may have done before it failed, so
-    each new try looks for the lane's pull request first and creates one
-    only when none is there. An "already exists" after a failed try is that
-    pull request, not listed yet: the next try finds it. Any other error,
-    or someone else's pull request there (own_open_pull), raises at once."""
-    for attempt in range(1, tries + 1):
+# #1995: the seconds waited between the tries of one write of the release.
+WRITE_WAITS = (5, 10, 20)
+WRITE_TRIES = len(WRITE_WAITS) + 1
+
+
+class WriteFailed(RuntimeError):
+    """A write GitHub failed on each of its tries (#1995). `unread`: what it
+    leaves could not be read at the end either, so it may have been done."""
+
+    def __init__(self, message, unread=False):
+        super().__init__(message)
+        self.unread = unread
+
+
+def github_write(what, write, done, sleep=time.sleep):
+    """WRITE() a step of the release to GitHub (WHAT, as its error names it)
+    and return what it returns, tried again when it fails with GitHub's own
+    error (github_own_error, #1995): WRITE_TRIES tries in all, WRITE_WAITS
+    seconds between them. GitHub may have done a write before it failed, so
+    each new try reads first what the write leaves: DONE() returns it (true)
+    when it is there, which is returned with nothing written again, False
+    when it is not, or None when the answer does not say, which uses up the
+    try as a read that fails with GitHub's own error does. An "already
+    exists" after a failed try is that try's work, not shown yet: from then
+    on it is only looked for. Any other error, of the write or of the read,
+    is raised at once. After the last try it is read once more; not there,
+    WriteFailed names the write and GitHub's last answer."""
+    last, exists = None, False
+    for attempt in range(1, WRITE_TRIES + 1):
+        if attempt > 1:
+            wait = WRITE_WAITS[attempt - 2]
+            print(f"::warning::{what} failed; try {attempt} of {WRITE_TRIES} in {wait} seconds: {' '.join(str(last).split())}", file=sys.stderr)
+            sleep(wait)
+            try:
+                found = done()
+            except RuntimeError as err:
+                if not github_own_error(str(err)):
+                    raise
+                last = err
+                continue
+            if found:
+                return found
+            if found is None or exists:
+                continue
         try:
-            number = own_open_pull(repo, pr["branch"], run) if attempt > 1 else None
-            if number:
-                return str(number)
-            url = run("gh", "pr", "create", "--repo", repo, "--base", "main", "--head", pr["branch"], "--title", pr["title"], "--body", pr["body"]).strip()
-            return url.rstrip("/").rsplit("/", 1)[-1]
+            return write()
         except RuntimeError as err:
-            late = attempt > 1 and "already exists" in str(err)
-            if not late and not github_own_error(str(err)):
+            exists = attempt > 1 and "already exists" in str(err)
+            if not exists and not github_own_error(str(err)):
                 raise
-            if attempt == tries:
-                raise RuntimeError(f"opening the release pull request failed {tries} times, nothing tagged; GitHub's last answer: {err}") from err
-            sleep(wait * attempt)
+            last = err
+    try:
+        found = done()
+    except RuntimeError as err:
+        if not github_own_error(str(err)):
+            raise
+        found = None
+    if found:
+        return found
+    raise WriteFailed(f"{what} failed {WRITE_TRIES} times; GitHub's last answer: {last}", unread=found is None) from last
+
+
+def open_release_pull(repo, pr, run=sh, sleep=time.sleep):
+    """Opens the release pull request PR (release_pull's) and returns its
+    number. GitHub's own error is tried again (github_write, #1997), each
+    new try looking first for the lane's pull request, which GitHub may have
+    opened before it failed; someone else's there (own_open_pull) stops it."""
+    def create():
+        url = run("gh", "pr", "create", "--repo", repo, "--base", "main", "--head", pr["branch"], "--title", pr["title"], "--body", pr["body"]).strip()
+        return url.rstrip("/").rsplit("/", 1)[-1]
+    return github_write("opening the release pull request", create, lambda: str(own_open_pull(repo, pr["branch"], run) or ""), sleep)
 
 
 DONE = ("COMPLETED", "SUCCESS", "FAILURE", "ERROR")
@@ -1975,20 +2023,20 @@ def self_test():
         url = "https://github.com/O/.github/pull/700\n"
         out, made, waits, _, fake = creating([RuntimeError(graphql)], ["[]", its_own])
         check("#1997: a create that failed but opened the pull request is found, never created twice, and merged",
-              (out, made, waits, fake.has("gh", "pr", "merge", "700")), ("release", 1, [10], True))
+              (out, made, waits, fake.has("gh", "pr", "merge", "700")), ("release", 1, [5], True))
         out, made, waits, tags, _ = creating([RuntimeError("gh pr create: HTTP 403: Resource not accessible by integration")], ["[]"])
         check("#1997: an error that is not GitHub's own is raised at once, nothing tagged", ("HTTP 403" in out, made, waits, tags), (True, 1, [], []))
         out, made, waits, tags, _ = creating([RuntimeError(exists)], ["[]"])
         check("#1997: \"already exists\" on the first try is raised at once", (out, made, waits, tags), (exists, 1, [], []))
-        out, made, waits, tags, _ = creating([RuntimeError(graphql)] * 3, ["[]"] * 3)
-        check("#1997: GitHub's error every time: three creates, raised with its last answer and the tries, nothing tagged",
-              ("failed 3 times" in out, graphql in out, made, waits, tags), (True, True, 3, [10, 20], []))
+        out, made, waits, tags, _ = creating([RuntimeError(graphql)] * 4, ["[]"] * 5)
+        check("#1995: GitHub's error every time: four creates, raised with its last answer and the tries, nothing tagged",
+              ("failed 4 times" in out, graphql in out, made, waits, tags), (True, True, 4, [5, 10, 20], []))
         out, made, waits, tags, _ = creating([RuntimeError(graphql)], ["[]", theirs])
         check("#1997: someone else's pull request found on the second try stops the lane, nothing tagged", ("#701" in out, made, tags), (True, 1, []))
         out, made, waits, _, fake = creating([RuntimeError(graphql), RuntimeError(exists)], ["[]", "[]", its_own])
-        check("#1997: \"already exists\" on the second try is found on the third", (out, made, waits, fake.has("gh", "pr", "merge", "700")), ("release", 2, [10, 20], True))
+        check("#1997: \"already exists\" on the second try is found on the third", (out, made, waits, fake.has("gh", "pr", "merge", "700")), ("release", 2, [5, 10], True))
         out, made, waits, _, _ = creating([RuntimeError(graphql), url], ["[]", RuntimeError("gh pr list: HTTP 502: Bad Gateway"), "[]"])
-        check("#1997: a lookup that fails with GitHub's own error uses up its try and creates nothing", (out, made, waits), ("release", 2, [10, 20]))
+        check("#1997: a lookup that fails with GitHub's own error uses up its try and creates nothing", (out, made, waits), ("release", 2, [5, 10]))
         check("#1997: which errors are GitHub's own",
               [github_own_error(t) for t in (graphql, "HTTP 502: Bad Gateway", "read: connection reset by peer", "HTTP 422: Validation Failed", "API rate limit exceeded", "")],
               [True, True, True, False, False, False])
