@@ -164,6 +164,24 @@ def test_a_check_that_failed_or_was_skipped_beside_it_is_refused_whatever_runs(t
         f"C1: `{PIPELINE}` did not run at {SHA}; C2: `{LINT}` concluded {conclusion} at {SHA} (G6)")
 
 
+def test_test_first_with_no_run_and_no_other_run_going_is_refused_as_before(tmp_path):
+    ended = [a_run(id=int(OWN)), a_run(status="completed")]
+    assert why_of(tmp_path, ended, test_first=False) == (
+        f"C1: `tests/test_footer.py` did not pass in `{ap.TEST_FIRST_CHECK}` (did not run at {SHA}) (G6)")
+
+
+def test_with_no_other_run_going_a_person_is_asked_and_the_board_says_why(tmp_path, monkeypatch, capsys):
+    why = why_of(tmp_path, [a_run(id=int(OWN)), a_run(status="completed")])
+    # No round of the autopilot takes it, so the decide step asks a person.
+    assert ap.fixable_refusal(why) == ""
+    said = {}
+    monkeypatch.setattr(mm, "board", lambda repo, pr, *pairs: (said.update(p.split("=", 1) for p in pairs), (True, ""))[1])
+    monkeypatch.setattr(mm, "read_board", lambda repo, pr: ({}, True))
+    assert mm.person(PRODUCT, 9, SHA, why) == 0
+    assert "A human merges this one: " in capsys.readouterr().out
+    assert json.loads(said["person_merges"]) == why and said["decision"] == '"person"'
+
+
 def test_a_pending_check_beside_it_waits_for_both_and_only_while_a_run_is_going(tmp_path):
     assert why_of(tmp_path, [a_run()], lint=None) == f"{WAIT}`{PIPELINE}`, `{LINT}` at {SHA}"
     assert why_of(tmp_path, [a_run(status="completed")], lint=None) == (
