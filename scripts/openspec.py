@@ -31,11 +31,11 @@ name as that file has it, to the end of the line:
         warning. The repository is GITHUB_REPOSITORY, else its remote's
         name, else its folder's.
         Each requirement added or changed is asked for more, whatever files
-        changed: a name with no issue number nor criterion id, a scenario, a TEST line in every scenario, whose file is at
-        the head and has the test's name, and one of its tests touched by
-        the change, unless a line `Behaviour: corrected "<requirement>",
-        <what the code does>` names it. At most 20 findings are printed, the
-        rest counted
+        changed: a name with no issue number nor criterion id, a scenario, a
+        TEST line in every scenario, whose file is at the head and has the
+        test's name, and one of its tests touched by the change, unless a
+        line `Behaviour: corrected "<requirement>", <what the code does>`
+        names it. At most 20 findings are printed, the rest counted
   openspec.py validate --head REF
         whether OpenSpec's own validator, 2.4.1 as scripts/openspec/ pins it,
         takes the description at REF with --strict: its openspec/ files, read
@@ -525,10 +525,10 @@ def corrected(name, lines):
 
 def held(written, changed, body, read_base, read_head):
     """The errors, in order, of the requirements WRITTEN, those the change
-    adds or alters (#2040): each has a name that lasts and a scenario, each scenario a TEST line,
-    each test is there at the head, and the change touched one of them or
-    the description BODY says the requirement was corrected. Pure but for
-    the two readers."""
+    adds or alters (#2040): each has a name that lasts and a scenario, each
+    scenario a TEST line, each test is there at the head, and the change
+    touched one of them or the description BODY says the requirement was
+    corrected. Pure but for the two readers."""
     out, lines = [], behaviour_lines(body)
     rule = "(rules/behaviour-description.md)"
     for r in written:
@@ -699,7 +699,8 @@ def reported(code, out, err, paths, folder):
             messages += [f"{said(path)}: {said(s.get('path'))}: {said(s.get('message'))}" for s in issues]
     left = [p for p in paths if SPEC.fullmatch(p) and p.split("/")[2] not in [i.get("id") for i in items if i.get("type") == "spec"]]
     if not messages and (code or left):
-        raise Unread(f"OpenSpec's validator says nothing is invalid and " + (f"ended with {code}: {said(err)}" if code else f"did not read {listed([said(p) for p in left])}"))
+        why = f"ended with {code}: {said(err)}" if code else f"did not read {listed([said(p) for p in left])}"
+        raise Unread(f"OpenSpec's validator says nothing is invalid and {why}")
     return messages
 
 
@@ -796,11 +797,13 @@ def self_test():
        [True, True, True, True, False, False, False, False, False])
     ok("few: the rest counted, an error among them kept one", [few([("warning", "w")] * FINDINGS + rest)[-1] for rest in ([], [("warning", "w")], [("error", "e")])],
        [("warning", "w"), ("warning", "And 1 more like these."), ("error", "And 1 more like these.")])
+
     def unread(call):
         try:
             return call()
         except Unread as e:
             return str(e)
+
     start = time.monotonic()
     ok("run: a process, and what it started, ends at its limit",
        unread(lambda: run("it", [sys.executable, "-c", "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])"], HERE, dict(os.environ), 1)),
