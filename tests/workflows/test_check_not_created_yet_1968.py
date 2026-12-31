@@ -164,6 +164,15 @@ def test_a_check_that_failed_or_was_skipped_beside_it_is_refused_whatever_runs(t
         f"C1: `{PIPELINE}` did not run at {SHA}; C2: `{LINT}` concluded {conclusion} at {SHA} (G6)")
 
 
+@pytest.mark.parametrize("conclusion", ["failure", "skipped"])
+def test_a_failed_check_beside_test_first_with_no_run_is_refused_whatever_runs(tmp_path, conclusion):
+    why = why_of(tmp_path, [a_run()], lint=conclusion, test_first=False)
+    assert why == (f"C1: `tests/test_footer.py` did not pass in `{ap.TEST_FIRST_CHECK}` (did not run at {SHA}); "
+                   f"C2: `{LINT}` concluded {conclusion} at {SHA} (G6)")
+    # The round of the autopilot it goes to, as before: a test that is red.
+    assert ap.fixable_refusal(why) == "test-red"
+
+
 def test_test_first_with_no_run_and_no_other_run_going_is_refused_as_before(tmp_path):
     ended = [a_run(id=int(OWN)), a_run(status="completed")]
     assert why_of(tmp_path, ended, test_first=False) == (
