@@ -1,0 +1,11 @@
+{
+  "kind": "prd-seal",
+  "issue": 2055,
+  "prd_sha256": "6f02e1ed5dd41511bdc22b78ee5ad3c676efd5addc6de758e9b39f133cbcf760",
+  "prd": "### Problem\n\nEvery issue that depends on a split one with a dropped part stops and asks a person about work that is done, naming an issue that was not dropped.\n\n### Scope\n\n- How `judge` in `scripts/depends.py` reads the parts of a blocker closed as completed.\n- Its tests.\n- Answered by @soydiloreto (https://github.com/DiluxOne/.github/issues/2055#issuecomment-8266172459): Done by #2061, which carries the fix and its tests on `main`. The autopilot's stop says the same: nothing is left to write here, so it closes as completed.\n\n### Out of scope\n\n- A blocker that is itself closed as not planned: a person is still asked.\n- How a split parent is ended (`scripts/split.py`).\n- Removing the question already written on an issue.\n\n### Acceptance criteria\n\nC1: Given a blocker closed as completed with one part closed as completed and one closed as not planned, when it is judged, then it is done and nobody is asked.\nC2: Given a blocker closed as completed with a part still open, when it is judged, then the issue waits, as today.\nC3: Given a blocker closed as completed with a part closed as completed whose change was reverted, when it is judged, then a person is asked, as today.\nC4: Given a blocker that is itself closed as not planned, when it is judged, then a person is asked, as today.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T21:45:07Z",
+  "policy": "DiluxOne/.github@e0d290cd1ca3",
+  "how": "answer",
+  "answer": "https://github.com/DiluxOne/.github/issues/2055#issuecomment-8266172459"
+}
