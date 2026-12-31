@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What a repository says of how it behaves stays true: a pull request that changes a behaviour changes the requirement that describes it, so the next change starts from a description that holds. Each requirement names the tests that prove it. `scripts/openspec.py check` asks both, in the conventions check and in the local review.
+What a repository says of how it behaves stays true: a pull request that changes a behaviour changes the requirement that describes it, so the next change starts from a description that holds. Each requirement names the tests that prove it. `scripts/openspec.py check` asks both, in the conventions check and in the local review, and its `validate` runs OpenSpec's own validator.
 
 ## Requirements
 
@@ -139,9 +139,46 @@ Where `behaviour-description` is `required` an error of the check SHALL fail the
 - **TEST** tests/workflows/test_openspec_check.py::test_mode_is_the_repositorys_else_the_organisations
 
 ### Requirement: A check that cannot run is never a pass
-When the check cannot read the commits or a description, it SHALL say so as it says an error, never as a change that is well described.
+When the check cannot read the commits or a description, or run the validator, it SHALL say so as it says an error, never as a change that is well described.
 
 #### Scenario: A description too large to read
 - **WHEN** a description is larger than the check reads, or a commit is not there
 - **THEN** the check ends as one that could not run, which fails where the setting is `required`
 - **TEST** tests/workflows/test_openspec_check.py::test_c2_a_check_that_cannot_run_is_never_a_pass
+
+#### Scenario: The validator could not run
+- **WHEN** npm or Node is missing, the install fails, the time runs out or the report is not one it knows
+- **THEN** the check says the description could not be validated, never that it is invalid
+- **TEST** tests/workflows/test_openspec_check.py::test_c8_a_validator_that_could_not_run_is_never_an_invalid_description_nor_a_pass
+
+### Requirement: A description that changes passes OpenSpec's own validator
+When a pull request changes `openspec/`, the conventions check SHALL run OpenSpec's validator with `--strict` on the description at the head, and each message of the validator SHALL be an error. The version is the one `scripts/openspec/` pins. A repository that describes nothing is asked nothing, and nothing is installed for it.
+
+#### Scenario: This engine's own description
+- **WHEN** the validator runs on a repository this engine describes, its own included
+- **THEN** it passes
+- **TEST** tests/workflows/test_openspec_check.py::test_c8_this_repositorys_description_goes_through_the_validator
+- **TEST** tests/workflows/test_openspec_check.py::test_c8_the_validator_is_pinned_and_the_workflows_run_it
+
+#### Scenario: The validator refuses it
+- **WHEN** the validator reports a description or a change as not valid
+- **THEN** each of its messages is said with the file it is about, a few of them, the rest counted
+- **TEST** tests/workflows/test_openspec_check.py::test_c8_an_invalid_description_is_said_with_the_validators_messages
+
+#### Scenario: The description did not change
+- **WHEN** the pull request leaves `openspec/` as it was, or is Dependabot's
+- **THEN** the conventions check does not run the validator
+- **TEST** tests/workflows/test_openspec_check.py::test_c8_the_conventions_check_installs_nothing_when_it_did_not
+
+### Requirement: The validator reads a copy and gets nothing of the job
+The validator SHALL run on a copy of the head's files, in a temporary folder that goes when it ends, with a time limit and an environment that holds no variable of the job but the path and, for its install, the proxy and certificates. A path that would leave the copy, a link where the description is, and more files than the check reads SHALL be refused before anything is installed.
+
+#### Scenario: A job with a token
+- **WHEN** the job has tokens and settings in its environment
+- **THEN** neither the install nor the validator gets them
+- **TEST** tests/workflows/test_openspec_check.py::test_c8_the_validator_gets_nothing_of_the_job
+
+#### Scenario: A path with two dots
+- **WHEN** the head has a file whose path leaves the folder, or a link in place of a description
+- **THEN** nothing is installed, and the check says it could not run
+- **TEST** tests/workflows/test_openspec_check.py::test_c8_a_path_that_leaves_the_copy_and_a_link_are_refused

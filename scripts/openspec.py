@@ -36,6 +36,15 @@ name as that file has it, to the end of the line:
         the change, unless a line `Behaviour: corrected "<requirement>",
         <what the code does>` names it. At most 20 findings are printed, the
         rest counted
+  openspec.py validate --head REF
+        whether OpenSpec's own validator, 2.4.1 as scripts/openspec/ pins it,
+        takes the description at REF with --strict: its openspec/ files, read
+        from git, are copied to a temporary folder, npm installs the
+        validator in another (no install script), and both run with an
+        environment of their own and a time limit. Exit 0 when it is valid,
+        or there is nothing to validate; 1 with one of the validator's
+        messages a line, at most 20, the rest counted; 2 when it could not
+        run (the reason on stderr), never said as an invalid description
   openspec.py mode REPOSITORY
         what an error does in REPOSITORY: `required` fails the conventions
         check, `warn` only warns. Its repos.yml `behaviour-description`,
@@ -44,17 +53,22 @@ name as that file has it, to the end of the line:
         self-test
 
 Everything is read from git, between two commits, as text: nothing of the
-repository is imported or run. scripts/conventions.sh runs `check`, so the
-conventions check and the local review give the same answer; the rule is
+repository is imported or run. scripts/conventions.sh runs `check`, and
+`validate` when openspec/ changed, so the conventions check and the local
+review give the same answer; the rule is
 rules/behaviour-description.md. `parse` and `behaviour_lines` are the
 readers every other script goes through.
 """
 import functools
+import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CENTRAL = os.path.join(HERE, "..")
@@ -68,6 +82,14 @@ SPEC = re.compile(r"openspec/specs/[^/]+/spec\.md")
 # past them cannot be read, which is never a pass; a test file past MAX_TEST
 # counts as changed whole.
 MAX_SPEC, MAX_SPECS, MAX_TEST = 1 << 20, 1000, 2 << 20
+# What `validate` copies at most, and the seconds each of its two processes has.
+MAX_FILES, MAX_COPY = 5000, 32 << 20
+INSTALL_LIMIT, VALIDATE_LIMIT = 120, 60
+# The pinned validator, and where npm leaves its command.
+PINNED = os.path.join(HERE, "openspec")
+COMMAND = os.path.join("node_modules", "@fission-ai", "openspec", "bin", "openspec.js")
+# How the machine reaches the network, for the install alone.
+NETWORK = [v for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY") for v in (name, name.lower())] + ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 # The most names one finding lists, and the most findings; the rest are counted.
 NAMED, FINDINGS = 5, 20
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
@@ -330,8 +352,8 @@ def block_of(path, text, name):
 
 # --- what changed, from git ---------------------------------------------------
 
-def git(*args):
-    got = subprocess.run(["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args], capture_output=True, timeout=120, check=False)
+def git(*args, stdin=b""):
+    got = subprocess.run(["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args], input=stdin, capture_output=True, timeout=120, check=False)
     if got.returncode:
         raise Unread(f"git {args[0]}: {got.stderr.decode('utf-8', 'replace')}")
     return got.stdout
@@ -585,6 +607,120 @@ def check(base, head, title, body):
     return few(errors + [f for f in found if f[0] or not errors])
 
 
+# --- OpenSpec's own validator ---------------------------------------------------
+
+def copied(sha, folder):
+    """The paths under openspec/ at the commit SHA, once written in FOLDER;
+    [] when it describes nothing. Only regular files: a path with a part `.`
+    or `..`, or a link where the description is, cannot be read."""
+    files, total = [], 0
+    for entry in git("ls-tree", "-r", "-l", "-z", "--full-tree", sha, "--", "openspec").split(b"\0"):
+        meta, _, path = entry.partition(b"\t")
+        if not path.startswith(b"openspec/"):
+            continue
+        if any(part in (b"", b".", b"..") for part in path.split(b"/")):
+            raise Unread(f"{os.fsdecode(path)} is no path of a file")
+        mode, _, blob, size = meta.split()
+        if not mode.startswith(b"100"):  # a link, a submodule
+            if path.startswith((b"openspec/specs/", b"openspec/changes/")):
+                raise Unread(f"{os.fsdecode(path)} is a link or a submodule, which is not followed")
+            continue
+        files.append((path, blob))
+        total += int(size)
+    if not any(path.startswith((b"openspec/specs/", b"openspec/changes/")) for path, _ in files):
+        return []
+    if len(files) > MAX_FILES or total > MAX_COPY:
+        raise Unread(f"openspec/ is {len(files)} files and {total} bytes, more than the {MAX_FILES} and {MAX_COPY} it reads")
+    data, at = git("cat-file", "--batch", stdin=b"".join(blob + b"\n" for _, blob in files)), 0
+    for path, _ in files:  # each `<id> blob <size>`, its bytes, a line break
+        end = data.index(b"\n", at)
+        size = int(data[at:end].split()[2])
+        target = os.path.join(os.fsencode(folder), path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "xb") as fh:
+            fh.write(data[end + 1:end + 1 + size])
+        at = end + size + 2
+    return [os.fsdecode(path) for path, _ in files]
+
+
+def run(what, argv, cwd, env, limit):
+    """(exit code, stdout, stderr) of ARGV, WHAT it is; with the processes it
+    started, it is killed after LIMIT seconds."""
+    try:
+        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except FileNotFoundError:
+        raise Unread(f"{argv[0]} is not installed") from None
+    with process:
+        try:
+            out, err = process.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            raise Unread(f"{what} took more than {limit} seconds") from None
+        finally:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+    return process.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def reported(code, out, err, paths, folder):
+    """The messages of the validator's report, [] when it takes every
+    description of PATHS, copied to FOLDER. Its exit CODE is 1 for an
+    invalid description and for an error of its own, so what is invalid is
+    read from the report OUT; one that does not say is Unread. Pure."""
+    def said(text):
+        return clean(str(text).replace(folder + os.sep, "").replace(folder, "."), 400)
+    try:
+        got = json.loads(out)
+    except ValueError:
+        raise Unread(f"OpenSpec's validator gave no report (exit {code}): {said(err or out)}") from None
+    got = got if isinstance(got, dict) else {}
+    status, items = got.get("status"), got.get("items")
+    if isinstance(status, list) and status and all(isinstance(s, dict) for s in status):
+        messages = [said(s.get("message")) for s in status]
+        # The head's own openspec/config.yaml.
+        if all(s.get("code") == "unparseable_config" for s in status):
+            return messages
+        raise Unread(f"OpenSpec's validator could not run ({', '.join(said(s.get('code')) for s in status)}): {'; '.join(messages)}")
+    if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("valid"), bool) and isinstance(i.get("issues"), list)
+                                              and all(isinstance(s, dict) for s in i["issues"]) for i in items):
+        raise Unread(f"OpenSpec's validator gave a report of another form (exit {code})")
+    messages = []
+    for item in items:
+        kind, name = item.get("type"), item.get("id")
+        path = {"spec": f"openspec/specs/{name}/spec.md", "change": f"openspec/changes/{name}", "config": "openspec/config.yaml"}.get(kind, name)
+        if not item["valid"]:
+            issues = [s for s in item["issues"] if s.get("level") != "INFO"] or [{"path": "file", "message": "it is not valid, with no reason given"}]
+            messages += [f"{said(path)}: {said(s.get('path'))}: {said(s.get('message'))}" for s in issues]
+    left = [p for p in paths if SPEC.fullmatch(p) and p.split("/")[2] not in [i.get("id") for i in items if i.get("type") == "spec"]]
+    if not messages and (code or left):
+        raise Unread(f"OpenSpec's validator says nothing is invalid and " + (f"ended with {code}: {said(err)}" if code else f"did not read {listed([said(p) for p in left])}"))
+    return messages
+
+
+def validate(head):
+    """(what is invalid, [message], the line that says there is nothing) of
+    the description at HEAD, by the pinned validator."""
+    sha = commit(head)
+    with tempfile.TemporaryDirectory(prefix="dx-openspec-") as root:
+        copy, tool, home = (os.path.join(os.path.realpath(root), name) for name in ("head", "tool", "home"))
+        for folder in (copy, tool, home):
+            os.mkdir(folder)
+        paths = copied(sha, copy)
+        if not paths:
+            return [], "Nothing to validate: no file under openspec/specs/ or openspec/changes/."
+        # Nothing of the job's: the validator is somebody else's code.
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": home, "CI": "true", "NO_COLOR": "1", "OPENSPEC_TELEMETRY": "0", "DO_NOT_TRACK": "1",
+               "OPENSPEC_NO_UPDATE_CHECK": "1"}
+        for name in ("package.json", "package-lock.json"):
+            shutil.copyfile(os.path.join(PINNED, name), os.path.join(tool, name))
+        code, out, err = run("npm ci", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], tool,
+                             {**env, **{name: os.environ[name] for name in NETWORK if name in os.environ}}, INSTALL_LIMIT)
+        if code:
+            raise Unread(f"OpenSpec's validator could not be installed (npm ci, exit {code}): {err or out}")
+        code, out, err = run("OpenSpec's validator", ["node", os.path.join(tool, COMMAND), "validate", "--all", "--strict", "--no-interactive", "--json"],
+                             copy, env, VALIDATE_LIMIT)
+        return reported(code, out, err, paths, copy), "The description in openspec/ is valid (OpenSpec's validator, --strict)."
+
+
 # --- the setting --------------------------------------------------------------
 
 def mode_of(conf, repos, name):
@@ -650,6 +786,19 @@ def self_test():
        [True, False, True, False])
     ok("few: the rest counted, an error among them kept one", [few([("warning", "w")] * FINDINGS + rest)[-1] for rest in ([], [("warning", "w")], [("error", "e")])],
        [("warning", "w"), ("warning", "And 1 more like these."), ("error", "And 1 more like these.")])
+    def unread(call):
+        try:
+            return call()
+        except Unread as e:
+            return str(e)
+    start = time.monotonic()
+    ok("run: a process, and what it started, ends at its limit",
+       unread(lambda: run("it", [sys.executable, "-c", "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])"], HERE, dict(os.environ), 1)),
+       "it took more than 1 seconds")
+    ok("run: and is not waited for", time.monotonic() - start < 30, True)
+    item = {"id": "a", "type": "spec", "valid": False, "issues": []}
+    ok("reported: not valid with no reason, and an id that is no text", [reported(1, json.dumps({"items": [item | more]}), "", ["openspec/specs/a/spec.md"], "/x") for more in ({}, {"id": ["b"]})],
+       [["openspec/specs/a/spec.md: file: it is not valid, with no reason given"], ["openspec/specs/['b']/spec.md: file: it is not valid, with no reason given"]])
     lists = lists_of(policy.load_yaml(os.path.join(CENTRAL, "policy", "behaviour.yml")))
     ok("is_behaviour: a path in no list is", [is_behaviour(p, lists, False) for p in ("src/a.py", "Makefile", "a/tests/x.py", "tests/x.py", "docs/a.md", ".github/workflows/a.yml")],
        [True, True, False, False, False, False])
@@ -681,6 +830,11 @@ def main(argv):
         import org
         print(mode_of(org.load(), org.load(os.path.join(CENTRAL, "repos.yml")), argv[1]))
         return 0
+    if argv[:2] == ["validate", "--head"] and len(argv) == 3:
+        invalid, well = validate(argv[2])
+        for _, text in few([("error", message) for message in invalid]) or [("", well)]:
+            print(text)
+        return 1 if invalid else 0
     given = options(argv[1:]) if argv[:1] == ["check"] else None
     if given is None:
         print(__doc__, file=sys.stderr)

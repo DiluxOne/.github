@@ -3,11 +3,15 @@ scripts/openspec.py reads the requirements of `openspec/specs/`, and its
 `check`, which scripts/conventions.sh runs for the conventions check and the
 local review, asks a pull request that changes behaviour to change the
 requirement that describes it, and each requirement it adds or changes to
-name tests that are there (#2040). Every case runs the command, or
-conventions.sh, on a scratch repository."""
+name tests that are there (#2040); its `validate` runs OpenSpec's own
+validator. Every case runs the command, or conventions.sh, on a scratch
+repository, with `npm` and `node` stubbed: "Test first" has no network, and
+pull-request.yml runs the real validator on this repository's description."""
 import importlib.util
+import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -131,12 +135,72 @@ def only(out, level):
     return found[0]
 
 
+# npm and node, as `validate` finds them on PATH: each leaves what it was given
+# in <name>.json, says REPLY and ends with CODE. A REPLY of None is npm's
+# install, or a report where every description is valid.
+STUB = """#!{python}
+import json, os, sys
+name, reply, code, kept = {name!r}, {reply!r}, {code!r}, {kept!r}
+files = {{}}
+for folder, _, found in os.walk("."):
+    for file in found:
+        path = os.path.relpath(os.path.join(folder, file))
+        with open(path, encoding="utf-8") as fh:
+            files[path] = fh.read()
+with open(os.path.join(kept, name + ".json"), "w", encoding="utf-8") as fh:
+    json.dump({{"argv": sys.argv[1:], "env": dict(os.environ), "cwd": os.getcwd(), "files": files}}, fh)
+if reply is None and name == "node":
+    ids = sorted(p.split("/")[2] for p in files if p.startswith("openspec/specs/") and p.endswith("/spec.md"))
+    reply = json.dumps({{"items": [{{"id": i, "type": "spec", "valid": True, "issues": []}} for i in ids], "version": "1.0"}})
+print((reply or "").replace("ROOT", os.getcwd()), file=sys.stderr if name == "npm" else sys.stdout)
+sys.exit(code)
+"""
+
+
+def tools(folder, npm=(None, 0), node=(None, 0)):
+    """A PATH whose npm and node are stubs, each (what it says, its exit
+    code), None for one that is not installed; nothing else but git, bash's
+    tools and python."""
+    kept = folder / "tools"
+    shutil.rmtree(kept, ignore_errors=True)
+    kept.mkdir()
+    for name, stub in (("npm", npm), ("node", node)):
+        if stub:
+            path = kept / name
+            path.write_text(STUB.format(python=sys.executable, name=name, reply=stub[0], code=stub[1], kept=str(kept)), encoding="utf-8")
+            path.chmod(0o755)
+    if npm and node:
+        return f"{kept}{os.pathsep}{os.environ['PATH']}"
+    (kept / "git").symlink_to(shutil.which("git"))
+    return str(kept)
+
+
+def given(folder, name):
+    """What the stub NAME was given, None when it was not run."""
+    path = folder / "tools" / f"{name}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+
+
+def validate(root, path=None, head="HEAD", **env):
+    """(exit code, output, stderr) of `openspec.py validate` on ROOT."""
+    got = subprocess.run([sys.executable, "-I", script(), "validate", "--head", head], cwd=root, capture_output=True, text=True,
+                         env=environment(PATH=path or tools(root.parent), **env))
+    return got.returncode, got.stdout, got.stderr
+
+
+def report(*items):
+    """The validator's: (type, id, [(level, where, message)]) of each."""
+    return json.dumps({"items": [{"id": i, "type": t, "valid": not issues, "issues": [{"level": a, "path": b, "message": c} for a, b, c in issues]}
+                                 for t, i, issues in items], "version": "1.0"})
+
+
 def conventions(root, text, mode, title="feat: a thing", branch="feat/a-thing", **env):
     """(exit code, output, the errors kept for the fix round) of
     conventions.sh, as conventions.yml runs it."""
     script()
     kept = root.parent / "errors.tsv"
     kept.write_text("", encoding="utf-8")
+    env = {"PATH": env.pop("PATH", None) or tools(root.parent), **env}
     got = subprocess.run(["bash", str(CONVENTIONS)], cwd=root, capture_output=True, text=True,
                          env=environment(BRANCH=branch, TITLE=title, BODY=text, BASE=git(root, "rev-parse", "main"), HEAD_REF=git(root, "rev-parse", "HEAD"),
                                          REVIEW_BOT="bot[bot]", ERRORS_FILE=str(kept), BEHAVIOUR=mode, **env))
@@ -391,8 +455,9 @@ def test_c4_a_test_is_a_path_from_the_root_and_a_text_of_that_file(tmp_path):
 def test_c4_a_scenario_with_no_test_line_and_a_requirement_with_no_scenario(tmp_path):
     form = "- **TEST** <file>::<name>"
     old = GREETS.replace("tests/test_app.py::test_greets_by_name", "`tests/test_app.py` `test_greets_by_name`")
+    alone = "### Requirement: It greets a person by name\nThe app SHALL greet with the name it is given, aloud.\n"
     bare = re.sub(r"(?m)^- \*\*TEST\*\* .*\n", "", GREETS)
-    for n, (text, scenario) in enumerate(((old, True), (bare, True), (GREETS.split("\n#### ")[0] + "\n", False))):
+    for n, (text, scenario) in enumerate(((old, True), (bare, True), (alone, False))):
         assert text != GREETS
         (tmp_path / str(n)).mkdir()
         code, out = check(repo(tmp_path / str(n), {**SHOUT, SPEC: described(text, LEAVES)}), body())
@@ -445,6 +510,153 @@ def test_c4_what_it_prints_is_held_to_a_few(tmp_path):
     code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(*many, LEAVES)}), body())
     said = findings(out, "error")
     assert code == 1 and len(said) == 21 and "30 more" in said[-1] and len(out.splitlines()) == 21, out
+
+
+# --- C8: OpenSpec's own validator passes on what this engine describes -----------
+
+def test_c8_this_repositorys_description_goes_through_the_validator(tmp_path):
+    files = {str(p.relative_to(ROOT)): p.read_text(encoding="utf-8") for p in (ROOT / "openspec").rglob("*") if p.is_file()}
+    root = repo(tmp_path, {**files, "openspec/changes/a/proposal.md": "x\n"}, {"app.py": HELLO})
+    # What stands in the folder and is not committed is not the head's.
+    (root / "openspec/specs/draft").mkdir()
+    (root / "openspec/specs/draft/spec.md").write_text("x\n", encoding="utf-8")
+    code, out, err = validate(root)
+    assert code == 0 and "valid" in out, out + err
+    npm, node = given(tmp_path, "npm"), given(tmp_path, "node")
+    assert npm["argv"] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
+    assert npm["files"] == {name: (ROOT / "scripts/openspec" / name).read_text(encoding="utf-8") for name in ("package.json", "package-lock.json")}
+    assert node["argv"] == [npm["cwd"] + "/node_modules/@fission-ai/openspec/bin/openspec.js", "validate", "--all", "--strict", "--no-interactive", "--json"]
+    assert node["files"] == {**files, "openspec/changes/a/proposal.md": "x\n"}
+    assert not os.path.exists(npm["cwd"]) and not os.path.exists(node["cwd"]), "the temporary folders stay"
+
+
+def test_c8_the_validator_gets_nothing_of_the_job(tmp_path):
+    root = repo(tmp_path, {})
+    code, out, err = validate(root, GITHUB_TOKEN="t", GH_TOKEN="t", NPM_TOKEN="t", NODE_OPTIONS="--x", npm_config_registry="https://x", HTTPS_PROXY="http://proxy:1")
+    assert code == 0, out + err
+    npm, node = given(tmp_path, "npm"), given(tmp_path, "node")
+    ours = {"PATH", "HOME", "CI", "NO_COLOR", "OPENSPEC_TELEMETRY", "DO_NOT_TRACK", "OPENSPEC_NO_UPDATE_CHECK"}
+    # What Python itself sets in a process with no locale, the stub's.
+    added = {"LC_CTYPE", "__CF_USER_TEXT_ENCODING"}
+    assert set(node["env"]) - added == ours, node["env"]
+    assert set(npm["env"]) - added == ours | {"HTTPS_PROXY"}, npm["env"]
+    assert node["env"]["OPENSPEC_TELEMETRY"] == "0" and node["env"]["HOME"] != os.environ.get("HOME")
+
+
+def test_c8_an_invalid_description_is_said_with_the_validators_messages(tmp_path):
+    root = repo(tmp_path, {"openspec/changes/shout/proposal.md": "x\n"})
+    said = report(("spec", "greeting", [("ERROR", "requirements[0]", "Must have\nat least one \x1b[31mscenario"), ("INFO", "overview", "Short")]),
+                  ("change", "shout", [("WARNING", "file", "No deltas in ROOT/openspec/changes/shout")]), ("config", "lifecycle", []))
+    code, out, err = validate(root, tools(tmp_path, node=(said, 1)))
+    assert code == 1, out + err
+    assert out.splitlines() == [f"{SPEC}: requirements[0]: Must have at least one [31mscenario",
+                                "openspec/changes/shout: file: No deltas in openspec/changes/shout"], out
+    broken = json.dumps({"status": [{"severity": "error", "code": "unparseable_config", "message": "Could not parse ROOT/openspec/config.yaml (x)."}]})
+    code, out, err = validate(root, tools(tmp_path, node=(broken, 1)))
+    assert (code, out) == (1, "Could not parse openspec/config.yaml (x).\n"), out + err
+    many = report(("spec", "greeting", [("ERROR", f"requirements[{n}]", "x") for n in range(50)]))
+    code, out, err = validate(root, tools(tmp_path, node=(many, 1)))
+    assert code == 1 and len(out.splitlines()) == 21 and "30 more" in out, out
+
+
+def test_c8_a_validator_that_could_not_run_is_never_an_invalid_description_nor_a_pass(tmp_path):
+    root = repo(tmp_path, {})
+    valid = report(("spec", "greeting", []))
+    for name, path in (("npm is not installed", dict(npm=None)), ("node is not installed", dict(node=None)),
+                       ("npm ci", dict(npm=("no network", 1))), ("exit 1", dict(node=("Error: Node 18 is too old", 1))),
+                       ("", dict(node=("", 0))), ("", dict(node=("[]", 0))), ("", dict(node=('{"items": [{"id": "greeting"}]}', 1))),
+                       ("unknown_store", dict(node=(json.dumps({"status": [{"code": "unknown_store", "message": "x"}]}), 1))),
+                       # It says all is valid and ends as a failure, or leaves a description out.
+                       ("", dict(node=(valid, 1))), (SPEC, dict(node=(report(), 0)))):
+        code, out, err = validate(root, tools(tmp_path, **path))
+        assert code == 2 and not out and err.strip() and name in err, (path, code, out, err)
+        assert len(err.splitlines()) == 1, err
+    assert validate(root, head="nowhere")[0] == 2
+
+
+def test_c8_with_nothing_described_nothing_is_installed(tmp_path):
+    root = repo(tmp_path, {"openspec/README.md": "x\n"}, {"app.py": HELLO})
+    code, out, err = validate(root)
+    assert code == 0 and "othing to validate" in out, out + err
+    assert given(tmp_path, "npm") is None and given(tmp_path, "node") is None
+
+
+def test_c8_a_path_that_leaves_the_copy_and_a_link_are_refused(tmp_path):
+    root = repo(tmp_path, {})
+    blob = git(root, "rev-parse", f"HEAD:{SPEC}")
+
+    def tree(kind, sha, name):
+        """A tree of one entry; git writes a name no checkout would."""
+        return subprocess.run(["git", "mktree"], cwd=root, check=True, capture_output=True, text=True, input=f"{kind} {sha}\t{name}\n").stdout.strip()
+
+    file, link, folder = "100644 blob", "120000 blob", "040000 tree"
+    for specs in (tree(folder, tree(file, blob, "spec.md"), ".."), tree(folder, tree(link, blob, "spec.md"), "a"), tree(link, blob, "a")):
+        hostile = git(root, "commit-tree", "-m", "x", tree(folder, tree(folder, specs, "specs"), "openspec"))
+        code, out, err = validate(root, head=hostile)
+        assert code == 2 and err.strip(), out
+        assert given(tmp_path, "npm") is None
+    again = tmp_path / "again"
+    again.mkdir()
+    huge = {f"openspec/changes/a/{n}.md": "x" * (9 << 20) for n in range(4)}
+    code, out, err = validate(repo(again, huge))
+    assert code == 2 and "more than" in err and given(again, "npm") is None, out + err
+
+
+def test_c8_the_conventions_check_runs_it_when_the_description_changed(tmp_path):
+    changed = {**SHOUT, SPEC: described(GREETS.replace("SHALL greet", "SHALL greet, in capitals,"), LEAVES)}
+    root = repo(tmp_path, changed)
+    invalid = tools(tmp_path, node=(report(("spec", "greeting", [("ERROR", "file", "No Purpose")])), 1))
+    code, out, kept = conventions(root, body(), "required", PATH=invalid)
+    assert code == 1 and kept == f"description\t{kept.partition(chr(9))[2]}" and f"{SPEC}: file: No Purpose" in kept, out
+    code, out, kept = conventions(root, body(), "warn", PATH=invalid)
+    assert code == 0 and not kept and [line for line in out.splitlines() if line.startswith("::warning::") and "No Purpose" in line], out
+    # One that could not run is never said as an invalid description.
+    code, out, kept = conventions(root, body(), "required", PATH=tools(tmp_path, npm=("no network", 1)))
+    assert code == 1 and len(kept.splitlines()) == 1 and "could not be validated" in kept and "no network" in kept, out
+    code, out, kept = conventions(root, body(), "required")
+    assert code == 0 and given(tmp_path, "node") and not kept, out
+
+
+def test_c8_the_conventions_check_installs_nothing_when_it_did_not(tmp_path):
+    root = repo(tmp_path, SHOUT)
+    git(root, "checkout", "-q", "main")
+    write(root, {SPEC: described(GREETS)})
+    git(root, "commit", "-qam", "feat: main's own")
+    git(root, "checkout", "-q", "feat/a-thing")
+    conventions(root, body(), "required")
+    assert given(tmp_path, "npm") is None, "openspec/ changed on main, not in this change"
+    again = tmp_path / "again"
+    again.mkdir()
+    root = repo(again, {SPEC: described(GREETS)})
+    code, out, _ = conventions(root, "Bumps x.", "required", title="feat: bump x", branch="dependabot/npm/x", AUTHOR_TYPE="Bot")
+    assert code == 0 and given(again, "npm") is None, out
+
+
+def test_c8_the_validator_is_pinned_and_the_workflows_run_it():
+    folder = ROOT / "scripts/openspec"
+    assert folder.is_dir(), "scripts/openspec: OpenSpec is not pinned"
+    assert sorted(p.name for p in folder.iterdir() if p.name != "node_modules") == ["package-lock.json", "package.json"]
+    package, lock = (json.loads((folder / name).read_text(encoding="utf-8")) for name in ("package.json", "package-lock.json"))
+    assert package["dependencies"] == {"@fission-ai/openspec": "2.4.1"} == lock["packages"][""]["dependencies"]
+    assert lock["packages"]["node_modules/@fission-ai/openspec"]["version"] == "2.4.1"
+    for path, entry in lock["packages"].items():
+        assert not path or (entry["resolved"].startswith("https://registry.npmjs.org/") and entry["integrity"].startswith("sha512-")), path
+    # The real one runs on this repository in a required check, after Node.
+    jobs = yaml.safe_load((ROOT / ".github/workflows/pull-request.yml").read_text(encoding="utf-8"))["jobs"]
+    steps = jobs["scripts-1"]["steps"]
+    [at] = [n for n, s in enumerate(steps) if s.get("run") == "python3 scripts/openspec.py validate --head HEAD"]
+    assert any(str(s.get("uses")).startswith("actions/setup-node@") for s in steps[:at]) and "scripts-1" in jobs["scripts"]["needs"]
+    # The conventions job has Node for it, only when openspec/ changed, and a
+    # setup that fails leaves `validate` to say it could not run.
+    steps = yaml.safe_load((ROOT / ".github/workflows/conventions.yml").read_text(encoding="utf-8"))["jobs"]["conventions"]["steps"]
+    [node] = [n for n, s in enumerate(steps) if str(s.get("uses")).startswith("actions/setup-node@")]
+    [changed] = [n for n, s in enumerate(steps) if s.get("id") == "described"]
+    [conv] = [n for n, s in enumerate(steps) if str(s.get("run", "")).endswith("scripts/conventions.sh")]
+    assert changed < node < conv and steps[node]["if"] == "steps.described.outputs.changed == 'true'"
+    assert steps[node]["continue-on-error"] is True and steps[node]["with"] == {"node-version": "24", "package-manager-cache": False}
+    assert "${{" not in steps[changed]["run"]
+    person = yaml.safe_load((ROOT / "policy/autonomy.yml").read_text(encoding="utf-8"))["person-only"]
+    assert "scripts/openspec/**" in person
 
 
 # --- C9: what an agent follows is behaviour, never documentation ---------------
