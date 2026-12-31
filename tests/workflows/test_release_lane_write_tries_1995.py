@@ -287,6 +287,7 @@ def test_c2_an_earlier_lanes_branch_is_never_taken_for_the_push_that_failed(tmp_
 
 def test_c2_the_remote_is_read_and_never_the_checkouts_own_tags(tmp_path):
     # On a real git: a local tag the remote lacks stays after a fetch.
+    assert hasattr(lane, "remote_tag"), "the lane has no read of the remote's own tags"
     def git(*argv, at="work"):
         return lane.sh("git", "-C", str(tmp_path / at), "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", *argv).strip()
     work = str(tmp_path / "work")
@@ -330,7 +331,7 @@ def test_c3_a_write_that_fails_its_four_tries_ends_the_job_naming_it_and_the_las
     assert "no longer at" not in said
     if key.startswith("release"):
         # `vN` is at the commit the scenarios tried, and the watch still runs.
-        assert world.remote["v7"] == "m1" and out["moved_at"]
+        assert world.remote["v7"] == "m1" and out.get("moved_at", "")
         return
     assert (world.remote["v7"], world.remote["v7-canary"]) == ("c0", "k0")
     assert not out.get("moved_at") and not world.releases
@@ -343,23 +344,23 @@ def test_c3_a_move_that_cannot_be_read_at_the_end_says_so(tmp_path, monkeypatch,
     out, world = play(tmp_path, monkeypatch, key, [(False, HTTP)], unread=GIT)
     assert world.tries[key] == 1  # never written again without knowing
     tag = "v7" if key == "move" else "v7-canary"
-    assert f"where {tag} is could not be read" in out["error"], out
-    assert "did not move" not in out["error"] and not out.get("moved_at")
-    assert f"moving {tag} failed 4 times" in out["error"] and GIT in out["error"]
+    assert f"where {tag} is could not be read" in out.get("error", ""), out
+    assert "did not move" not in out.get("error", "") and not out.get("moved_at")
+    assert f"moving {tag} failed 4 times" in out.get("error", "") and GIT in out.get("error", "")
 
 
 @pytest.mark.parametrize("key", ["move", "canary"])
 def test_c3_only_a_refused_lease_says_the_tag_was_elsewhere(tmp_path, monkeypatch, key):
     out, _ = play(tmp_path, monkeypatch, key, [(False, "! [rejected] v7 -> v7 (stale info)")])
-    assert "did not move: it was no longer at" in out["error"] and not out.get("moved_at")
+    assert "did not move: it was no longer at" in out.get("error", "") and not out.get("moved_at")
     out, _ = play(tmp_path, monkeypatch, key, [(False, "remote: error: GH013: Repository rule violations found")])
-    assert "did not move" in out["error"] and "GH013" in out["error"] and "no longer at" not in out["error"]
+    assert "did not move" in out.get("error", "") and "GH013" in out.get("error", "") and "no longer at" not in out.get("error", "")
 
 
 def test_c3_a_move_whose_read_is_refused_is_not_said_to_have_stayed(tmp_path, monkeypatch):
     out, world = play(tmp_path, monkeypatch, "move", [(True, HTTP)], unread="fatal: Authentication failed")
     assert world.tries_waits() == [5] and world.remote["v7"] == "m1"
-    assert "where v7 is could not be read" in out["error"] and "did not move" not in out["error"]
+    assert "where v7 is could not be read" in out.get("error", "") and "did not move" not in out.get("error", "")
 
 
 # C4
@@ -398,13 +399,13 @@ def test_c4_a_refusal_after_a_failed_try_ends_the_tries(tmp_path, monkeypatch, k
 def test_c4_a_release_that_cannot_be_looked_at_is_not_created(tmp_path, monkeypatch):
     out, world = play(tmp_path, monkeypatch, "look", [(False, REFUSALS["permission"])])
     assert not world.releases and world.tries["release"] == 0
-    assert "HTTP 403" in out["error"] and out["moved_at"]
+    assert "HTTP 403" in out.get("error", "") and out.get("moved_at", "")
 
 
 def test_c4_a_release_made_by_the_workflow_first_is_edited(tmp_path, monkeypatch):
     # Not there when it is looked for, there when it is created.
     out, world = play(tmp_path, monkeypatch, "look", [(False, "release not found")], released=True)
-    assert out["moved_at"] and "error" not in out, out
+    assert out.get("moved_at", "") and "error" not in out, out
     assert (world.tries["release"], world.tries["release-edit"]) == (1, 1)
     assert world.releases == [{"name": "v7.10.1", "body": "notes\n"}]
 
@@ -414,10 +415,10 @@ def test_c4_an_already_exists_after_a_failed_try_is_looked_for_and_never_created
     out, world = play(tmp_path, monkeypatch, "create", [(False, GRAPHQL), (False, exists)])
     assert world.tries["create"] == 2
     assert world.tries_waits() == [5, 10, 20]
-    assert "opening the release pull request failed 4 times" in out["raised"] and exists in out["raised"]
+    assert "opening the release pull request failed 4 times" in out.get("raised", "") and exists in out.get("raised", "")
     # On the first try it is a refusal.
     out, world = play(tmp_path, monkeypatch, "create", [(False, exists)])
-    assert (world.tries["create"], world.tries_waits(), out["raised"]) == (1, [], exists)
+    assert (world.tries["create"], world.tries_waits(), out.get("raised", "")) == (1, [], exists)
 
 
 @pytest.mark.parametrize("text", [
@@ -440,6 +441,6 @@ def test_c4_a_release_there_but_not_shown_yet_is_looked_for(tmp_path, monkeypatc
     # The first create made it and failed; every read is a moment late.
     gone = (False, "release not found")
     out, world = play(tmp_path, monkeypatch, "release", {"release": [(True, HTTP)], "look": [gone] * 3, "release-edit": [gone]})
-    assert out["moved_at"] and "error" not in out, out
+    assert out.get("moved_at", "") and "error" not in out, out
     assert (world.tries["release"], world.landed["release"], len(world.releases)) == (2, 1, 1)
     assert world.tries_waits() == [5, 10]
