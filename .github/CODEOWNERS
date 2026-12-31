@@ -3,3 +3,9 @@
 # the maintainer's queue. Kept in step by DiluxOne/.github
 # (scripts/sync-repos.py).
 * @soydiloreto
+
+# This repository's own lines (its `code-owners` in repos.yml).
+/scripts/facts.py @soydiloreto
+/scripts/facts-boundary.py @soydiloreto
+/policy/waits.yml @soydiloreto
+/tests/table/ @soydiloreto

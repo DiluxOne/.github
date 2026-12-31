@@ -34,6 +34,7 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
   repos-config.py --test         self-test
 """
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,7 +50,10 @@ LEGACY = {"projects": "project", "design-system": "design-system", "dependabot":
 # Who decides (#588, scripts/deciders.py): a repository's exception.
 WHO_DECIDES = ("codeowners", "acceptor", "writers")
 ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks",
-              "callers-hold-release", "agents", "instruction-coherence", "canary", "max-jobs-per-run"}
+              "callers-hold-release", "agents", "instruction-coherence", "canary", "max-jobs-per-run", "code-owners"}
+# A line of a repository's own CODEOWNERS (#2027): a path from its root, never
+# the catch-all, which is the organisation's, and who owns it.
+OWNERS_LINE = re.compile(r"/\S+(?: @[A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9._-]+)?)+")
 
 
 def load(path):
@@ -141,6 +145,10 @@ def attribute_problems(name, entry, systems):
     if "required-checks" in entry and (not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c for c in checks)
                                        or len(set(checks)) != len(checks)):
         out.append(f"{where}.required-checks: a list of check names, none twice")
+    lines = entry.get("code-owners")
+    if "code-owners" in entry and (not isinstance(lines, list) or not lines or not all(isinstance(l, str) and OWNERS_LINE.fullmatch(l) for l in lines)
+                                   or len(set(lines)) != len(lines)):
+        out.append(f"{where}.code-owners: a list of CODEOWNERS lines, each `/path @owner`, none twice")
     limit = entry.get("max-jobs-per-run")
     if "max-jobs-per-run" in entry and (not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0):
         out.append(f"{where}.max-jobs-per-run: a positive whole number")
@@ -215,6 +223,9 @@ def self_test():
     check("#842 required checks are a list of check names, none twice",
           [problems(with_b(**{"required-checks": v}), kinds, systems) for v in (["a", "b / c"], "a", [], ["a", "a"], [""])],
           [[]] + [["repos.b.required-checks: a list of check names, none twice"]] * 4)
+    check("#2027 a repository's own CODEOWNERS lines: a path from the root and its owners, none twice",
+          [problems(with_b(**{"code-owners": v}), kinds, systems) for v in (["/a.py @o", "/b/ @o @o/team"], ["* @o"], ["/a.py"], ["/a @o", "/a @o"])],
+          [[]] + [["repos.b.code-owners: a list of CODEOWNERS lines, each `/path @owner`, none twice"]] * 3)
     check("#1809 the most jobs at once is a positive whole number",
           [problems(with_b(**{"max-jobs-per-run": v}), kinds, systems) for v in (150, 0, "150", True)],
           [[]] + [["repos.b.max-jobs-per-run: a positive whole number"]] * 3)
