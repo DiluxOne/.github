@@ -484,3 +484,20 @@ def test_1788_c1_the_test_repository_has_no_capacity_gate(tmp_path):
                            env=dict(os.environ, GITHUB_REPOSITORY=f"{owner}/.github"), timeout=120)
         assert r.returncode == 0, r.stderr
         assert r.stdout.strip().split("\t", 1)[:1] == want, (repo, r.stdout)
+
+
+def test_1955_c1_the_test_repositorys_runs_fill_no_organisation_cap():
+    mod = load()
+    conf = mod.org.load()
+    owner = conf.get("org") or "o"
+    test_repo = f"{owner}/{mod.org.test_repo(conf)}"
+    waiting = {"id": 9, "status": "queued", "jobs": [{"name": "CI / test", "status": "queued", "labels": ["diluxone"]}]}
+    # A repository whose name only starts like the test repository's counts.
+    read = fake_actions({f"{owner}/site": [autopilot_run(1, 7)], f"{test_repo}-other": [autopilot_run(2, 8)],
+                         test_repo: [autopilot_run(3, 9), autopilot_run(4, 10), autopilot_run(5, 11), waiting]})
+    assert mod.autopilot_runs_in_use(owner, read=read, org=True) == 2
+    # Its queued jobs take runners, so they still count.
+    assert mod.pool_snapshot(owner, read=read) == (1, 2)
+    assert mod.queued_jobs(owner, read=read) == 1
+    # The repository's own count is as before.
+    assert mod.autopilot_runs_in_use(test_repo, read=read) == 3
