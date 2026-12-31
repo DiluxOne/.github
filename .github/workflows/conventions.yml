@@ -194,7 +194,7 @@ jobs:
         env:
           REPO: ${{ github.event.repository.name }}
         run: |
-          mode=$(python3 -I .dx-central/scripts/openspec.py mode "$REPO")
+          mode=$(python3 .dx-central/scripts/openspec.py mode "$REPO")
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
       - name: The title, the labels and the review's comments, as they are now
