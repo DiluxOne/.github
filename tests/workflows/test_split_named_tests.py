@@ -63,3 +63,9 @@ def parent(line, on_main=(), unreadable=None):
 def test_two_files_on_main_close_the_parent_with_no_extra_part():
     # C1
     assert parent(f" {A}, {B}", (A, B)) == (CLOSED, [A, B])
+
+
+def test_one_of_two_files_missing_on_main_opens_one_more_part():
+    # C2: whichever of the two it is.
+    assert parent(f" {A}, {B}", (A,)) == (EXTRA, [A, B])
+    assert parent(f" {A}, {B}", (B,)) == (EXTRA, [A])
