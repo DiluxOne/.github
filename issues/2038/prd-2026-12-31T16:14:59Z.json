@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2038,
+  "prd_sha256": "0b5db2682e771aa3cc7dbc6c35942e9571eee8bad8aad38d9ca244e797fe8938",
+  "prd": "### Problem\n\nA product's green bump of a `0.x` dependency asks the maintainer for a merge they already decided is not theirs.\n\n### Scope\n\n- `composer_update_type` in `scripts/autopilot.py`: a different major part is a major, `0.x` to `1.0` included; else a different minor part is a minor; else a different patch part is a patch. A bump from `0.0.x` follows the same rule.\n- Its docstring, its cases in the script's `--test`, the ones in `tests/workflows/test_dependabot_evidence_1467.py`, and `docs/pull-requests.md`, which say a bump inside `0.x` is a major.\n- What cannot be told stays unknown, as today.\n\n### Out of scope\n\n- The other conditions of the merge of a Dependabot pull request: who pushed the branch, the signature, the review, the required checks and a change to a control.\n- Major bumps: a person still merges them.\n- npm and any other ecosystem.\n- How a report is found covered by tests and closed.\n\n### Acceptance criteria\n\nC1: Given a Composer requirement of `^0.4.0` and Dependabot's version 0.5.0, when the update type is read, then it is a minor.\nC2: Given a requirement of `^0.0.3` and the version 0.0.4, when the update type is read, then it is a patch.\nC3: Given a requirement of `^0.9.0` and the version 1.0.0, when the update type is read, then it is a major and a person merges it.\nC4: Given a requirement of `^7.53.0` with the version 7.54.0, or of `^6.20` with the version 7.4.0, when the update type is read, then it is a minor and a major, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T16:14:59Z",
+  "policy": "DiluxOne/.github@e8719fed5ee7",
+  "blocked_by": []
+}
