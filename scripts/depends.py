@@ -6,7 +6,9 @@ An accepted issue waits for every issue that blocks it, in this repository
 or in another of the organisation, and starts on its own once each is done.
 A blocker is done when it is closed as completed; when the autopilot opened
 a pull request for it, that one is merged too; a parent split into parts,
-with no pull request of its own, is done when its parts are. A blocker of
+with no pull request of its own, is done when its parts are, a part closed
+as not planned aside: it was dropped, the parent closed as completed without
+it, and nobody is asked about it. A blocker of
 the engine's own repository (org.CENTRAL) that merged a released type
 (next-version.py's BUMP_OF_TYPE, or a `!`) is done for another repository
 only once the newest published release carries its merge commit; inside the
@@ -214,6 +216,14 @@ def released_type(title):
     return bool(m and (m.group(2) or m.group(1).lower() in RELEASED))
 
 
+def dropped(part):
+    """Whether PART, of a parent closed as completed, was closed as not
+    planned: it counts for nothing. One that could not be read never is, nor
+    one closed for another reason (a duplicate). Pure."""
+    return not part.get("unreadable") and str(part.get("state") or "").lower() == "closed" \
+        and str(part.get("state_reason") or "").lower() == "not_planned"
+
+
 def judge(b, home, central=None):
     """The verdict on one blocker B (as `read_blocker` reads it) for an
     issue of HOME: ("done", ""), ("wait", why) or ("ask", why). Pure.
@@ -237,6 +247,8 @@ def judge(b, home, central=None):
     if ours and not any(p.get("merged") for p in ours):
         return "wait", "pull request"
     for part in b.get("parts") or []:
+        if dropped(part):
+            continue
         verdict, why = judge(part, home, central)
         if verdict != "done":
             return verdict, why
@@ -754,6 +766,16 @@ def self_test():
     check_("an autopilot pull request unmerged waits",
            judge({**done, "prs": [{"merged": False, "labels": ["autopilot"]}]}, h, "o/.github"), ("wait", "pull request"))
     check_("a part open holds its parent", judge({**done, "parts": [{**done, "state": "open"}]}, h, "o/.github"), ("wait", "open"))
+    gone = {**done, "ref": "o/r#8", "state_reason": "not_planned"}
+    check_("a dropped part counts for nothing, alone, beside a done one or in a part of a part",
+           [judge({**done, "parts": parts}, h, "o/.github") for parts in ([gone], [done, gone], [{**done, "parts": [gone]}])],
+           [("done", "")] * 3)
+    check_("a dropped part beside one still open, reopened or unreadable: that one holds the parent",
+           [judge({**done, "parts": [gone, {**done, **other}]}, h, "o/.github")
+            for other in ({"state": "open"}, {"state": "open", "state_reason": "reopened"}, {"unreadable": "HTTP 500"})],
+           [("wait", "open"), ("ask", "reverted"), ("wait", "unreadable")])
+    check_("a part closed as a duplicate still asks", judge({**done, "parts": [{**gone, "state_reason": "duplicate"}]}, h, "o/.github"),
+           ("ask", "not planned"))
     feat = {**done, "ref": "o/.github#4", "prs": [{"merged": True, "title": "feat: x", "labels": []}]}
     check_("a feat of the engine waits for its release elsewhere, not at home",
            (judge(feat, h, "o/.github"), judge({**feat, "released": True}, h, "o/.github"), judge(feat, "o/.github", "o/.github"),
