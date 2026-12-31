@@ -6551,14 +6551,26 @@ def tick(pr_body, cid, commit_messages):
     return re.sub(rf"^- \[ \] \*\*{re.escape(cid)}\*\*", f"- [x] **{cid}**", pr_body, count=1, flags=re.M)
 
 
+def _tested_heading(line):
+    return line.startswith("## ") and _part_key(line[3:]) == "how i tested it"
+
+
 def set_tested(pr_body, text):
+    """The body with `text` as its How I tested it section, and nothing else
+    changed. The heading is the description's own, above the marker: one that
+    `text` starts with is dropped, and one an earlier call left under the
+    marker is part of the section it replaces, never its end (#1892). Pure."""
     if TESTED not in pr_body:
         return pr_body
     head, rest = pr_body.split(TESTED, 1)
-    tail = rest.split("\n## ", 1)
+    lines = text.strip().split("\n")
+    while lines and (not lines[0].strip() or _tested_heading(lines[0])):
+        lines.pop(0)
+    notes = "\n".join(lines)
+    end = next((m.start() for m in re.finditer(r"\n## [^\n]*", rest) if not _tested_heading(m.group(0)[1:])), None)
     signed = next((line for line in AI_LINES if line in rest), "")
-    after = ("\n## " + tail[1]) if len(tail) > 1 else ("\n\n" + signed if signed else "")
-    return f"{head}{TESTED}\n{text.strip()}\n{after}"
+    after = rest[end:] if end is not None else ("\n\n" + signed if signed else "")
+    return f"{head}{TESTED}\n{notes}\n{after}"
 
 
 # #924 C3: the sections of its own description the autopilot may rewrite,
@@ -15497,6 +15509,15 @@ A class on html.
     old_signed = f"## 🧪 How I tested it\n\n{TESTED}\n_later_\n\n{AI_LINE_5_5}\n"
     check("#1648 C3: a body signed as Opus 5.5 keeps its line at the end",
           set_tested(old_signed, "Ran it.").rstrip().endswith(AI_LINE_5_5), True)
+    plain1892 = f"## 🧪 How I tested it\n\n{TESTED}\n_later_\n\n{AI_LINE}\n"
+    check("#1892 C1 tested: a heading the text starts with is not written a second time, with its emoji or without",
+          [set_tested(plain1892, h + "Ran it.") == set_tested(plain1892, "Ran it.") for h in
+           ("## How I tested it\n\n", "## 🧪 How I tested it\n", "\n## How I tested it\n\n## 🧪 How I tested it\n\n")], [True] * 3)
+    twice1892 = plain1892.replace("_later_", "## How I tested it\n\nOld notes.")
+    check("#1892 C1 tested: a second section an earlier call left goes with the rewrite; the sections after it stay",
+          (set_tested(twice1892, "Ran it.") == set_tested(plain1892, "Ran it."),
+           set_tested(twice1892 + "\n## Notes\n\nKept.\n", "Ran it.")),
+          (True, f"## 🧪 How I tested it\n\n{TESTED}\nRan it.\n\n## Notes\n\nKept.\n"))
     # #126: the run's tokens and its end, read from the workflow itself.
     check("C4 (#126): the last resort's comment asks a person, and links the run", (last_resort_comment("u").startswith(SILENT), "needs-human" in last_resort_comment("u"), "(u)" in last_resort_comment("u")), (True, True, True))
     import tempfile
