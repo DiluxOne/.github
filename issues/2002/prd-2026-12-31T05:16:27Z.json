@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2002,
+  "prd_sha256": "d1fbbc98adc6895ef8de8164ed0c7185f21792e9c7b635c709bd19c6dc15ea32",
+  "prd": "### Problem\n\nAlmost every version is tested while something else merges, so a correct release can be blocked each time. The next lane starts again from nothing, and every fix already merged waits.\n\n### Scope\n\n- `release_pull` in `scripts/release-lane.py`: the body names the previous version, the commit the scenarios tried, which is the one the tag points at, and that what merged after it goes in the next version.\n- The lesson on release notes in `review-profiles/general.md`: the range ends at the commit the pull request says it tags, not at the release commit nor its parent.\n- The docs that describe the release pull request.\n\n### Out of scope\n\n- Which commit is tagged, when `vN` moves, and how a release pull request merges.\n- Whether the review runs on a release pull request, and what makes a finding block.\n- Every other lesson.\n\n### Acceptance criteria\n\nC1: Given a release plan whose commit is below main's head, when `release_pull` builds the pull request, then its body names the previous version and the full SHA of the commit the tag will point at.\nC2: Given the same plan, when the body is built, then it says that what merged after that commit is not in this version and goes in the next one.\nC3: Given `review-profiles/general.md`, when its lesson on release notes is read, then it compares them with the range from the previous tag to the commit the pull request says it tags, and says that a commit merged after it is not missing.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T05:16:27Z",
+  "policy": "DiluxOne/.github@334d4e68fcc7",
+  "blocked_by": []
+}
