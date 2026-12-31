@@ -205,13 +205,17 @@ DEFAULT_POLICY="$CENTRAL/policy/review-policy.default.yml" REPO_POLICY=.github/r
 gate_kind=$(sed -n 's/^kind=//p' "$work/gate.out" | tail -1)
 gate_trusted=''
 [ -z "$login" ] || gate_trusted=$(sed -n 's/^trusted=//p' "$work/gate.out" | tail -1)
-BRANCH=$branch TITLE=$title BODY=$body BASE=$BASE HEAD_REF=$HEAD SECTIONS=$sections KIND=$gate_kind TRUSTED=$gate_trusted \
+repo_name=$(git remote get-url origin 2>/dev/null | sed -E 's#.*/##; s#\.git$##' || true)
+[ -n "$repo_name" ] || repo_name=$(basename "$(git rev-parse --show-toplevel)")
+# Whether a behaviour left undescribed fails (#2039), as CI works it out.
+# With no --body-file it only warns: the reason it asks for would be there.
+behaviour=warn
+[ -z "$body_file" ] || behaviour=$(python3 -I "$CENTRAL/scripts/openspec.py" mode "$repo_name")
+BRANCH=$branch TITLE=$title BODY=$body BASE=$BASE HEAD_REF=$HEAD SECTIONS=$sections KIND=$gate_kind TRUSTED=$gate_trusted BEHAVIOUR=$behaviour \
   bash "$CENTRAL/scripts/conventions.sh" || conventions=1
 # The instructions agents read agree with the organisation's block (#1303),
 # as the "Docs (links and names)" check says on GitHub: a warning, or a
 # failure where `instruction-coherence` is `required`.
-repo_name=$(git remote get-url origin 2>/dev/null | sed -E 's#.*/##; s#\.git$##' || true)
-[ -n "$repo_name" ] || repo_name=$(basename "$(git rev-parse --show-toplevel)")
 python3 -I "$CENTRAL/scripts/agent-instructions.py" --root . --repo "$repo_name" || conventions=1
 # The accepted-issue gate asks GitHub whether the issue is accepted, which
 # only CI can do once the pull request exists; here, the description must at

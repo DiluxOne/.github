@@ -1,0 +1,77 @@
+# Which files of a repository are its behaviour (#2039, scripts/openspec.py
+# check, rules/behaviour-description.md): a pull request that changes one
+# changes the requirement of openspec/specs/ that describes it, or says why
+# none changes. Globs as the review policy's (scripts/policy.py `matches`):
+# `**` crosses directories, `*` does not. Read in this order, the first list
+# that names a path deciding; a path in none of them is behaviour, so a new
+# kind of file is asked about, never skipped. Read from the engine's
+# checkout, never from the pull request's.
+
+# What an agent or the review follows: always behaviour, never
+# documentation, whatever the title says and though most of it is Markdown.
+# A kind of project adds its own in its pack (`instructions:`,
+# kinds/README.md).
+instructions:
+  - "**/AGENTS.md"
+  - "**/CLAUDE.md"
+  - "**/GEMINI.md"
+  - "**/*.instructions.md"
+  - "**/rules/*.md"
+  - ".cursor/rules/**"
+  - ".github/copilot-instructions.md"
+  - ".claude/agents/**"
+  - ".claude/commands/**"
+  - ".claude/skills/**"
+  # What the organisation's repository writes into the others or gives the
+  # review to read.
+  - "agents-block.md"
+  - "review-profiles/**"
+  - "kinds/*/review-profile.md"
+  - "kinds/*/suppressions.md"
+  - "design-systems/**/*.md"
+  # The pages of docs/ read as the repository's rules.
+  - "docs/agents.md"
+  - "docs/architecture.md"
+  - "docs/model.md"
+  - "docs/testing-and-quality.md"
+
+# The product only in the organisation's central repository (org.yml
+# `central`), where every other repository runs them; plain CI, and so no
+# behaviour, in any other.
+central:
+  - ".github/workflows/**"
+  - "workflow-templates/**"
+
+# What no behaviour comes from: tests and their fixtures, other documentation,
+# images, licences, lock files, translations, issue forms, and the
+# description itself.
+none:
+  - "openspec/**"
+  - "**/tests/**"
+  - "**/test/**"
+  - "**/__tests__/**"
+  - "**/fixtures/**"
+  - "**/*.md"
+  - "**/readme.txt"
+  - "**/*.png"
+  - "**/*.jpg"
+  - "**/*.jpeg"
+  - "**/*.gif"
+  - "**/*.webp"
+  - "**/*.svg"
+  - "**/*.ico"
+  - "**/LICENSE"
+  - "**/LICENSE.*"
+  - "**/COPYING"
+  - "**/composer.lock"
+  - "**/package-lock.json"
+  - "**/yarn.lock"
+  - "**/pnpm-lock.yaml"
+  - "**/poetry.lock"
+  - "**/uv.lock"
+  - "**/Cargo.lock"
+  - "**/go.sum"
+  - "**/*.po"
+  - "**/*.pot"
+  - "**/*.mo"
+  - ".github/ISSUE_TEMPLATE/**"
