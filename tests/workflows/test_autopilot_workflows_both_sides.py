@@ -267,7 +267,7 @@ def test_c6_no_job_gets_a_permission_secret_or_token_it_did_not_have():
     # its parts are opened by a job with the key and no model.
     assert jobs["split"] == {"permissions": {"contents": "read"}, "secrets": model, "apps": []}
     # #2062: so do the agents that check what the Spec says of the code.
-    assert jobs["refute"] == {"permissions": {"contents": "read"}, "secrets": model, "apps": []}
+    assert jobs.get("refute") == {"permissions": {"contents": "read"}, "secrets": model, "apps": []}
     # #1369: in a family, the list read, every repository's metadata read,
     # and, for the opening alone, the parts' repositories with the same
     # two as the job's own token; a private split left half open reads its

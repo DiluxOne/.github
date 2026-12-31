@@ -13,7 +13,10 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steps  # noqa: E402
-import test_spec_refute as refute  # noqa: E402
+try:
+    import test_spec_refute as refute  # noqa: E402
+except ImportError:
+    refute = None  # this file alone, where the check does not exist: jobs() says so
 
 ROOT = Path(__file__).resolve().parents[2]
 WF = "autopilot.yml"
@@ -82,7 +85,7 @@ def check(tmp_path, spec, usd="1", **orders):
     return out
 
 
-FACTS = refute.spec_of([refute.fact(n, "threats") for n in range(1, 9)], after="", threats="- Spoofing: none.")
+FACTS = refute and refute.spec_of([refute.fact(n, "threats") for n in range(1, 9)], after="", threats="- Spoofing: none.")
 
 
 # --- C6: the cap ----------------------------------------------------------------
@@ -193,6 +196,7 @@ def downloads(job, ctx):
 
 
 def test_the_draft_applies_one_outbox_and_none_of_a_lost_job(tmp_path):
+    jobs()
     need = lambda result, took="": {"needs.refute.result": result, "needs.refute.outputs.took": took}
     assert downloads("draft", need("success", "true")) == ["autopilot-out-refute"]
     assert downloads("draft", need("success", "false")) == ["autopilot-out-spec"]
@@ -300,6 +304,7 @@ def test_c8_only_a_start_whose_spec_a_model_writes_is_asked_about(tmp_path):
 
 
 def test_c8_the_policy_says_on_or_off_and_nothing_else():
+    jobs()
     mod, pol = refute.autonomy(), refute.policy()
     assert pol["spec-refutation"].get("enabled") is True
     for value, fine in ((True, True), (False, True), ("yes", False), (1, False)):
