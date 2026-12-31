@@ -340,6 +340,16 @@ def test_a_run_of_any_other_event_in_progress_is_not_waited_for():
         assert met([], listed, head_runs=[ran(4, None), ran(2)]) is None, event
 
 
+def test_an_issue_s_round_that_failed_does_not_count():
+    # C3: as #1960 made it, whichever of the two events started it, and
+    # with both beside the push at once.
+    for event in ("issues", "issue_comment"):
+        assert met([ran(1), ran(2, "failure")], [(1, "push"), (2, event)]) is True, event
+        assert met([ran(2, "failure")], [(2, event)]) == split.UNCHECKED, event
+    listed = [(1, "push"), (2, "issues"), (3, "issue_comment")]
+    assert met([ran(1), ran(2, "failure"), ran(3, "failure")], listed) is True
+
+
 def test_an_issue_comment_s_round_is_left_out_too():
     listed = [(1, "push"), (2, "issue_comment")]
     assert met([ran(1), ran(2, None)], listed) is True
