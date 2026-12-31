@@ -213,7 +213,7 @@ def play(tmp_path, monkeypatch, key, faults, **more):
     """A release whose write KEY meets FAULTS: (what release() returned, or
     {"raised": its error}, the World)."""
     monkeypatch.delenv("DX_RELEASE_TOKEN", raising=False)
-    world = World(**{"faults": {key: faults}, **WRITES[key][0], **more})
+    world = World(**{"faults": {key: faults}, **WRITES.get(key, ({}, ""))[0], **more})
     canaries = {"canaries": ("O/a",), "canary_commit": "k1"} if key == "canary" else {}
     try:
         out = lane.release(PLAN, REPO, run=world, sleep=world.sleep, minutes=5, root=str(tmp_path), **canaries)
@@ -359,3 +359,86 @@ def test_c3_a_move_whose_read_is_refused_is_not_said_to_have_stayed(tmp_path, mo
     out, world = play(tmp_path, monkeypatch, "move", [(True, HTTP)], unread="fatal: Authentication failed")
     assert world.tries_waits() == [5] and world.remote["v7"] == "m1"
     assert "where v7 is could not be read" in out["error"] and "did not move" not in out["error"]
+
+
+# C4
+
+REFUSALS = {
+    "permission": "gh: Resource not accessible by integration (HTTP 403)",
+    "ruleset": "remote: error: GH013: Repository rule violations found for refs/tags/v7.\nremote: - Required status check \"connection timed out\" is expected.",
+    "check": "GraphQL: Required status check \"timeout\" is expected. (mergePullRequest)",
+    "conflict": "gh: Conflict (HTTP 409)",
+    "lease": " ! [rejected] v7 -> v7 (stale info)",
+    # What git prints after a refusal is not a connection cut.
+    "git-permission": "error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403\nsend-pack: unexpected disconnect while reading sideband packet\n"
+                      "fatal: the remote end hung up unexpectedly",
+}
+
+
+@pytest.mark.parametrize("refusal", list(REFUSALS))
+@each_write
+def test_c4_a_write_refused_for_any_other_reason_is_not_tried_again(tmp_path, monkeypatch, key, refusal):
+    out, world = play(tmp_path, monkeypatch, key, [(False, REFUSALS[refusal])] * 4)
+    assert world.tries[key] == 1
+    assert world.tries_waits() == []
+    assert REFUSALS[refusal] in (out.get("raised") or out.get("error") or ""), out
+    assert world.remote["v7"] == ("m1" if key.startswith("release") else "c0") and world.remote["v7-canary"] == "k0"
+    assert world.tries["release" if key == "release-edit" else "release-edit"] == 0, "the refusal of one is not hidden by the other"
+
+
+@each_write
+def test_c4_a_refusal_after_a_failed_try_ends_the_tries(tmp_path, monkeypatch, key):
+    out, world = play(tmp_path, monkeypatch, key, [(False, HTTP), (False, REFUSALS["permission"])])
+    assert world.tries[key] == 2
+    assert world.tries_waits() == [5]
+    assert "HTTP 403" in (out.get("raised") or out.get("error") or ""), out
+
+
+def test_c4_a_release_that_cannot_be_looked_at_is_not_created(tmp_path, monkeypatch):
+    out, world = play(tmp_path, monkeypatch, "look", [(False, REFUSALS["permission"])])
+    assert not world.releases and world.tries["release"] == 0
+    assert "HTTP 403" in out["error"] and out["moved_at"]
+
+
+def test_c4_a_release_made_by_the_workflow_first_is_edited(tmp_path, monkeypatch):
+    # Not there when it is looked for, there when it is created.
+    out, world = play(tmp_path, monkeypatch, "look", [(False, "release not found")], released=True)
+    assert out["moved_at"] and "error" not in out, out
+    assert (world.tries["release"], world.tries["release-edit"]) == (1, 1)
+    assert world.releases == [{"name": "v7.10.1", "body": "notes\n"}]
+
+
+def test_c4_an_already_exists_after_a_failed_try_is_looked_for_and_never_created_again(tmp_path, monkeypatch):
+    exists = "a pull request for branch \"chore/release-v7.10.1\" into branch \"main\" already exists"
+    out, world = play(tmp_path, monkeypatch, "create", [(False, GRAPHQL), (False, exists)])
+    assert world.tries["create"] == 2
+    assert world.tries_waits() == [5, 10, 20]
+    assert "opening the release pull request failed 4 times" in out["raised"] and exists in out["raised"]
+    # On the first try it is a refusal.
+    out, world = play(tmp_path, monkeypatch, "create", [(False, exists)])
+    assert (world.tries["create"], world.tries_waits(), out["raised"]) == (1, [], exists)
+
+
+@pytest.mark.parametrize("text", [
+    "HTTP 500: Internal Server Error (https://api.github.com/graphql)", "gh: Server Error (HTTP 503)", "HTTP 504: Gateway Timeout", "non-200 OK status code: 502 Bad Gateway",
+    "error: RPC failed; HTTP 502 curl 22 The requested URL returned error: 502", " ! [remote rejected] v7 -> v7 (Internal Server Error)",
+    "read tcp 10.0.0.1:1->140.82.112.5:443: read: connection reset by peer", "fatal: Recv failure: Connection was reset", "Post \"https://api.github.com/graphql\": EOF",
+    "unexpected EOF", "fatal: early EOF", "Failed to connect to github.com port 443: Connection timed out", "net/http: TLS handshake timeout", HTTP, GIT, CUT, GRAPHQL])
+def test_c4_what_counts_as_githubs_own_error(text):
+    assert lane.github_own_error(text)
+
+
+@pytest.mark.parametrize("text", list(REFUSALS.values()) + [
+    "", "HTTP 422: Validation Failed", "HTTP 404: Not Found", "API rate limit exceeded for installation ID 1", "HTTP 429: too many requests",
+    "Required status check \"timeout\" is expected", "release not found", "fatal: Authentication failed", "#502 is open on chore/release-v7.10.1"])
+def test_c4_what_does_not(text):
+    assert not lane.github_own_error(text)
+
+
+def test_c4_a_release_there_but_not_shown_yet_is_looked_for(tmp_path, monkeypatch):
+    # The first create made it and failed; every read is a moment late.
+    gone = (False, "release not found")
+    out, world = play(tmp_path, monkeypatch, "release", [], faults={"release": [(True, HTTP)], "look": [gone] * 3, "release-edit": [gone]})
+    assert out["moved_at"] and "error" not in out, out
+    assert (world.tries["release"], world.landed["release"], len(world.releases)) == (2, 1, 1)
+    assert world.tries_waits() == [5, 10]

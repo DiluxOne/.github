@@ -731,12 +731,16 @@ GITHUB_ERROR = re.compile(
     r"|connection (?:was )?reset|(?:unexpected|early) EOF\b|: EOF\b|remote end hung up|unexpected disconnect"
     r"|(?:connection|operation) timed out|\bi/o timeout\b|TLS handshake timeout", re.I)
 
+# A refusal wins over all of it (#1995): after an HTTP 403 git also says that
+# the remote end hung up, and a ruleset names the checks it asks for.
+REFUSED = re.compile(r"\bHTTP[ /]*(?:[\d.]+ )?4\d\d\b|returned error: 4\d\d\b|\bGH0\d\d\b|! \[rejected\]", re.I)
+
 
 def github_own_error(text):
     """Whether TEXT is an error of GitHub's own (GITHUB_ERROR), worth another
     try: never a permission, a ruleset, a conflict, a validation or a rate
     limit. Pure."""
-    return bool(GITHUB_ERROR.search(text or ""))
+    return bool(GITHUB_ERROR.search(text or "")) and not REFUSED.search(text or "")
 
 
 # #1995: the seconds waited between the tries of one write of the release.
@@ -980,36 +984,44 @@ def as_release(run, environ=None):
     return released
 
 
+NOT_FOUND = re.compile(r"not found", re.I)
+
+
 def publish(version, notes, repo, run=sh, sleep=time.sleep):
     """The GitHub Release of `version`: engine-release.yml also makes it on
     the tag's push, so the one that exists is edited, and a create that
-    lost the race edits the one the workflow made. GitHub's own error is
-    tried again (github_write, #1995), each try looking first. With
-    dilux-release's token (as_release, #1529)."""
+    lost the race ("already exists") edits the one the workflow made. Only
+    a look that says "not found" leads to a create: any other error is a
+    refusal, raised, or GitHub's own, tried again (github_write, #1995),
+    each try looking first. With dilux-release's token (as_release, #1529)."""
     run = as_release(run)
 
-    def write():
+    def view(fields):
+        """gh's JSON of the Release, or "" when there is none."""
         try:
-            run("gh", "release", "view", version, "--repo", repo, "--json", "tagName")
+            return run("gh", "release", "view", version, "--repo", repo, "--json", fields) or "{}"
         except RuntimeError as err:
-            if github_own_error(str(err)):
+            if not NOT_FOUND.search(str(err)):
                 raise
-            try:
-                run("gh", "release", "create", version, "--repo", repo, "--title", version, "--notes", notes, "--verify-tag", "--latest")
-                return
-            except RuntimeError as refused:
-                if github_own_error(str(refused)):
-                    raise
+            return ""
+
+    def edit():
         run("gh", "release", "edit", version, "--repo", repo, "--title", version, "--notes", notes, "--latest")
 
-    def done():
+    def write():
+        if view("tagName"):
+            return edit()
         try:
-            return shows(run("gh", "release", "view", version, "--repo", repo, "--json", "name,body"), name=version, body=notes)
+            run("gh", "release", "create", version, "--repo", repo, "--title", version, "--notes", notes, "--verify-tag", "--latest")
         except RuntimeError as err:
-            if github_own_error(str(err)):
+            if "already exists" not in str(err):
                 raise
-            return False
-    github_write(f"publishing the Release {version}", write, done, sleep)
+            try:
+                edit()
+            except RuntimeError as late:
+                # There, but not shown yet: github_write looks for it.
+                raise err if NOT_FOUND.search(str(late)) else late
+    github_write(f"publishing the Release {version}", write, lambda: shows(view("name,body"), name=version, body=notes), sleep)
 
 
 def version_key(tag):
