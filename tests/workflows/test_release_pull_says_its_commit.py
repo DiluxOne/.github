@@ -1,7 +1,8 @@
 """#2002: the release pull request says what it ships, so the review compares
 its changelog with the right range. Its body, from the plan alone, names the
 previous version and the full commit the scenarios tried, the one the tag
-points at (C1). The lane runs on `lane.Fake`, release-lane.py's fake gh and
+points at (C1), and says that what merged after it goes in the next version
+(C2). The lane runs on `lane.Fake`, release-lane.py's fake gh and
 git, with main past that commit."""
 import importlib.util
 import json
@@ -81,3 +82,18 @@ def test_c1_the_pull_request_opened_names_the_commit_that_is_tagged(tmp_path):
 def test_c1_an_earlier_lanes_pull_request_is_edited_to_name_it(tmp_path):
     body = body_given_to(released(tmp_path, [own_pull()]), "edit")
     assert f"`{TRIED}`" in body and "`v7.71.0`" in body
+
+
+NEXT = "What merged after that commit is not in this version: it goes in the next one."
+
+
+def test_c2_the_body_says_what_merged_after_goes_in_the_next_version():
+    body = lane.release_pull(PLAN)["body"]
+    assert NEXT in body
+    # "That commit" is the one tried, named before it, and no other is.
+    assert TRIED in body[:body.index(NEXT)]
+
+
+def test_c2_the_pull_request_opened_and_the_one_edited_say_it(tmp_path):
+    assert NEXT in body_given_to(released(tmp_path), "create")
+    assert NEXT in body_given_to(released(tmp_path, [own_pull()]), "edit")

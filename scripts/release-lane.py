@@ -963,7 +963,8 @@ def release_pull(p):
     body = (f"{MARK}\nThe release lane's release of {version}: every release scenario passed at `{major}-next`.\n\n"
             f"The tag `{version}` points at `{sha}`, the commit the scenarios tried; or, only if nothing merged after that commit, "
             f"at this pull request's merge, which adds `CHANGELOG.md` alone to it. "
-            f"The changelog's new section lists what merged since the previous version, `{previous}`: `{previous}..{sha}`.\n")
+            f"The changelog's new section lists what merged since the previous version, `{previous}`: `{previous}..{sha}`. "
+            f"What merged after that commit is not in this version: it goes in the next one.\n")
     return {"title": f"chore: release {version}", "branch": f"chore/release-{version}", "body": body}
 
 
