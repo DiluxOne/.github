@@ -2,7 +2,8 @@
 its changelog with the right range. Its body, from the plan alone, names the
 previous version and the full commit the scenarios tried, the one the tag
 points at (C1), and says that what merged after it goes in the next version
-(C2). The lane runs on `lane.Fake`, release-lane.py's fake gh and
+(C2). The review's lesson on release notes takes its range from there (C3).
+The lane runs on `lane.Fake`, release-lane.py's fake gh and
 git, with main past that commit."""
 import importlib.util
 import json
@@ -97,3 +98,26 @@ def test_c2_the_body_says_what_merged_after_goes_in_the_next_version():
 def test_c2_the_pull_request_opened_and_the_one_edited_say_it(tmp_path):
     assert NEXT in body_given_to(released(tmp_path), "create")
     assert NEXT in body_given_to(released(tmp_path, [own_pull()]), "edit")
+
+
+def lesson():
+    """The review's one lesson on release notes, a line of the profile."""
+    lines = (ROOT / "review-profiles/general.md").read_text(encoding="utf-8").splitlines()
+    found = [line for line in lines if line.startswith("- When a release pull request carries a generated changelog or release notes")]
+    assert len(found) == 1, found
+    return found[0]
+
+
+def test_c3_the_lesson_compares_with_the_range_to_the_commit_the_pull_request_says_it_tags():
+    text = lesson()
+    assert "`git log --no-merges <previous tag>..<the commit the pull request says it tags>`" in text
+    assert "not at the release commit nor at its parent" in text
+    assert "..<release commit>" not in text
+
+
+def test_c3_the_lesson_says_a_commit_merged_after_it_is_not_missing():
+    text = lesson()
+    assert "A commit merged after the one it tags is not missing: it goes in the next version." in text
+    # What is still a finding, and a pull request that names no commit.
+    assert "A commit inside that range with no entry is a finding." in text
+    assert "When the pull request names no commit, the range ends at the release commit." in text
