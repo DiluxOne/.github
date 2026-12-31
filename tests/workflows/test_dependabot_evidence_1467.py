@@ -385,13 +385,6 @@ def from_base(commits, text=PSALM, pushes=None):
     return ap.dependabot_update(commits, HEAD, [push()] if pushes is None else pushes, reader), reader.asked
 
 
-@pytest.mark.parametrize("requirement, to, want", [
-    ("^7", "7.0.1", PATCH), ("1.2.3.4", "1.2.3.5", PATCH)])
-def test_1943_the_type_is_told_from_where_the_requirement_starts(requirement, to, want):
-    assert ap.composer_update_type("vimeo/psalm", to, requires({"vimeo/psalm": requirement})) == want
-    assert ap.composer_update_type("Vimeo/Psalm", to, requires(require={"vimeo/psalm": requirement})) == want
-
-
 @pytest.mark.parametrize("requirement", [
     ">=7.53", "^6.0 || ^7.53", "^6.0|^7.53", "7.53.*", "*", ">=7.0 <8.0", "7.0 - 7.53", "dev-main", "7.x-dev", "^7.53.0@beta", "^7.53.0-RC1", "v7.53.0", "^7.53.0\n",
     "", "^", "1.2.3.4.5", "^" + "7" * 5000, 7, None, ["^7.53.0"]])
@@ -505,6 +498,26 @@ def test_1942_c3_the_step_merges_inside_0_x_and_leaves_1_0_to_a_person(tmp_path)
     # What holds any bump holds this one: a review that blocks is a person's.
     ran = decision(tmp_path / "blocked", commits=[bare(("a/zero", "0.5.0"))], files=COMPOSER, composer=zero, BLOCKING="true")
     assert merged(ran) == [] and "blocking" in person_for(ran)[0]
+
+
+# Numbers that could be compared, in a form #1942 does not accept.
+@pytest.mark.parametrize("requirement, to", [
+    ("^7", "7.0.1"), ("~7", "7.1.0"), ("7", "7.1.0"), ("7.53", "7.54.0"), ("^1.2.3.4", "1.3.0"), ("1.2.3.4", "1.2.4"), ("^0", "0.0.1"),
+    ("^7.53.0", "7.54"), ("^7.53.0", "8"), ("^1.2.3", "1.2.4.0"), ("^1.2.3", "1.2.3.1")])
+def test_1942_c4_a_form_that_is_not_accepted_is_unknown(requirement, to):
+    assert ap.composer_update_type("vimeo/psalm", to, requires({"vimeo/psalm": requirement})) == ""
+
+
+@pytest.mark.parametrize("name, manifest", [
+    ("Vimeo/Psalm", PSALM), ("vimeo/psalm", requires({"Vimeo/Psalm": "^7.53.0"})), ("vimeo/psalm", requires(require={"VIMEO/psalm": "^7.53.0"})),
+    ("vimeo/psalm", requires({"vimeo/psalm": "^7.53.0"}, require={"Vimeo/Psalm": "^7.53.0"}))])
+def test_1942_c4_a_name_the_manifest_does_not_spell_the_same_is_unknown(name, manifest):
+    assert ap.composer_update_type(name, "7.54.0", manifest) == ""
+
+
+def test_1942_c4_the_step_leaves_a_form_not_accepted_to_a_person(tmp_path):
+    ran = decision(tmp_path, commits=[bare(("vimeo/psalm", "7.54.0"))], files=COMPOSER, composer=requires({"vimeo/psalm": "^7"}))
+    assert merged(ran) == [] and "no known type" in person_for(ran)[0]
 
 
 def test_c4_no_permission_is_widened():

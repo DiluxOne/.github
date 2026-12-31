@@ -404,10 +404,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    `composer.json` at the base commit, never at the pull request's head
    (`^7.53.0` to 7.54.0 is a minor, `^6.20` to 7.4.0 a major; `0.x` is read
    by the same plain numbers, #1942, so `^0.4.0` to 0.5.0 is a minor that
-   merges like any other, and to 1.0.0 a major); only one plain
-   `^`, `~` or exact version is compared, and anything else (a range, `||`, a
-   wildcard, a branch, a stability suffix, a package the manifest does not name
-   once) stays a type that cannot be read. A person merges a major version (one in a
+   merges like any other, and to 1.0.0 a major); only one
+   `^X.Y[.Z]`, `~X.Y[.Z]` or plain `X.Y.Z` is compared, with a new version
+   that is a plain `X.Y.Z` above it, and anything else (a range, `||`, a
+   wildcard, a branch, a stability suffix, another number of parts, a package
+   the manifest does not name once, spelled exactly as the commit names it)
+   stays a type that cannot be read. A person merges a major version (one in a
    group is enough), a type that cannot be read, a commit or a push
    that is not Dependabot's, a change to a workflow, `.github/autonomy.yml`,
    `.github/review-policy.yml` or the `dx:org` block of `AGENTS.md`, and
