@@ -210,10 +210,11 @@ each_write = pytest.mark.parametrize("key", list(WRITES))
 
 
 def play(tmp_path, monkeypatch, key, faults, **more):
-    """A release whose write KEY meets FAULTS: (what release() returned, or
+    """A release whose write KEY meets FAULTS (or each write its own, a
+    dict): (what release() returned, or
     {"raised": its error}, the World)."""
     monkeypatch.delenv("DX_RELEASE_TOKEN", raising=False)
-    world = World(**{"faults": {key: faults}, **WRITES.get(key, ({}, ""))[0], **more})
+    world = World(**{"faults": faults if isinstance(faults, dict) else {key: faults}, **WRITES.get(key, ({}, ""))[0], **more})
     canaries = {"canaries": ("O/a",), "canary_commit": "k1"} if key == "canary" else {}
     try:
         out = lane.release(PLAN, REPO, run=world, sleep=world.sleep, minutes=5, root=str(tmp_path), **canaries)
@@ -438,7 +439,7 @@ def test_c4_what_does_not(text):
 def test_c4_a_release_there_but_not_shown_yet_is_looked_for(tmp_path, monkeypatch):
     # The first create made it and failed; every read is a moment late.
     gone = (False, "release not found")
-    out, world = play(tmp_path, monkeypatch, "release", [], faults={"release": [(True, HTTP)], "look": [gone] * 3, "release-edit": [gone]})
+    out, world = play(tmp_path, monkeypatch, "release", {"release": [(True, HTTP)], "look": [gone] * 3, "release-edit": [gone]})
     assert out["moved_at"] and "error" not in out, out
     assert (world.tries["release"], world.landed["release"], len(world.releases)) == (2, 1, 1)
     assert world.tries_waits() == [5, 10]
