@@ -110,7 +110,7 @@ def test_a_pending_check_beside_it_waits_for_both_and_only_while_a_run_is_going(
 
 def test_decide_without_runs_going_is_as_before(tmp_path):
     ev = evidence(tmp_path, lines(tmp_path / "runs", [a_run()]))
-    del ev["runs_going"]
+    ev.pop("runs_going", None)
     assert decide(ev) == (False, f"C1: `{PIPELINE}` did not run at {SHA} (G6)")
 
 
