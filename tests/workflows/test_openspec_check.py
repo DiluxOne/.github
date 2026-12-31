@@ -249,7 +249,7 @@ def test_c2_a_check_that_cannot_run_is_never_a_pass(tmp_path):
 
 def test_c2_a_name_never_starts_a_line_nor_a_command(tmp_path):
     """Names are anyone's text: no control character is printed."""
-    bad = GREETS.replace("by name", "by name\r::error::x \x1b[31m ::add-mask::y", 1)
+    bad = GREETS.replace("by name", "by name\r::error::x \x1b[31m\u2028::add-mask::y", 1)
     code, out = check(repo(tmp_path, SHOUT, {**BASE, SPEC: described(bad, LEAVES)}), body())
     assert code == 1 and "It greets a person by name" in out, out
     assert len(out.splitlines()) == 1 and "\x1b" not in out and "\r" not in out, repr(out)

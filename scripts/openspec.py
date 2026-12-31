@@ -426,7 +426,7 @@ def kinds_of(sha, name):
 def clean(text, limit=200):
     """TEXT, which is anyone's, as part of one printed line: no control or
     direction character, so no name starts a line or a workflow command."""
-    text = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f -‮⁦-⁩]", " ", str(text)).split())
+    text = " ".join(re.sub(r"[\x00-\x1f\x7f-\x9f\u2028-\u202e\u2066-\u2069]", " ", str(text)).split())
     text = text.encode("utf-8", "replace").decode("utf-8")
     return text if len(text) <= limit else text[:limit - 1] + "…"
 
@@ -444,8 +444,6 @@ def names(requirements):
 WHERE = "in the description's What changes"
 NONE = f"`Behaviour: none, <reason>` {WHERE}"
 QUOTE = f"`Behaviour: none, \"<requirement>\" <reason>` {WHERE}"
-
-
 DOCS = re.compile(r"docs(\([^)]*\))?!?: ")
 
 
@@ -552,7 +550,7 @@ def self_test():
     ok("block: a PHP test whose brace has its own line", block_of("t.php", php, "test_b"), "\n".join(php.split("\n")[10:14]))
     ok("block: a shell function, and a bats test", (block_of("t.sh", "a() {\n  x\n}\nb() {\n  y\n}\n", "b"), block_of("t.bats", "@test \"b c\" {\n  y\n}\n", "b c")),
        ("b() {\n  y\n}", "@test \"b c\" {\n  y\n}"))
-    ok("clean: one line, no control character, held to its length", (clean("a\r\nb\x1b[1m c"), len(clean("x" * 999))), ("a b [1m c", 200))
+    ok("clean: one line, no control character, held to its length", (clean("a\r\nb\x1b[1m\u2028c"), len(clean("x" * 999))), ("a b [1m c", 200))
     many = [{"name": f"n{i}", "path": "p"} for i in range(NAMED + 2)]
     ok("names: a few, the rest counted", names(many).endswith("\"n4\" (p) and 2 more"), True)
     was = parse(one)[0] | {"path": "p"}
