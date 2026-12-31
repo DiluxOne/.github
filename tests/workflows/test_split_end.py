@@ -360,6 +360,17 @@ def test_a_failed_check_of_each_event_that_counts_is_not_met():
             assert met([], listed, head_runs=[ran(1, conclusion), ran(2)]) is want, (event, conclusion)
 
 
+def test_a_failed_check_no_listed_event_speaks_for_counts():
+    # C5: a check with no suite, one of another app's suite (no workflow run
+    # has it), and one of a run listed with no event, at both commits; a run
+    # listed with no suite takes none of them away.
+    listed = [(1, "push"), (2, "release"), (5, None), (None, "release")]
+    bare = {"status": "completed", "conclusion": "failure"}
+    for failed in (bare, dict(bare, check_suite=None), dict(ran(9, "failure"), app={"slug": "another-app"}), ran(5, "failure")):
+        assert met([ran(1), ran(2), failed], listed) is False, failed
+        assert met([], listed, head_runs=[ran(1), ran(2), failed]) is False, failed
+
+
 def test_an_issue_comment_s_round_is_left_out_too():
     listed = [(1, "push"), (2, "issue_comment")]
     assert met([ran(1), ran(2, None)], listed) is True
