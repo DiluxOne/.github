@@ -518,8 +518,7 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root=".", canaries=()
         number = str(stale)
         run("gh", "pr", "edit", number, "--repo", repo, "--title", pr["title"], "--body", pr["body"])
     else:
-        url = run("gh", "pr", "create", "--repo", repo, "--base", "main", "--head", branch, "--title", pr["title"], "--body", pr["body"]).strip()
-        number = url.rstrip("/").rsplit("/", 1)[-1]
+        number = open_release_pull(repo, pr, run, sleep)
     sha = merge_when_checked(repo, number, run, sleep, minutes, expect=expect)
     run("git", "-C", root, "fetch", "-q", "origin", sha)
     parent = run("git", "-C", root, "rev-parse", f"{sha}^").strip()
@@ -654,6 +653,49 @@ def own_open_pull(repo, branch, run=sh):
         if MARK not in str(pull.get("body") or "") or login not in mine:
             raise RuntimeError(f"#{pull.get('number')} is open on {branch} and is not the release lane's: nothing pushed, closed or tagged; close it or let it merge, then dispatch the lane")
     return pulls[0]["number"] if pulls else None
+
+
+# #1997: GitHub's own failure of a GraphQL call, which names no HTTP status.
+GRAPHQL_ERROR = re.compile(r"Something went wrong while executing your query", re.I)
+
+
+def github_own_error(text):
+    """Whether TEXT is an error of GitHub's own, worth another try: its
+    GraphQL sentence, or what autopilot.py's `transient` recognises (a 5xx,
+    a time-out, a reset connection), loaded only when asked. Never a
+    permission, a validation or a rate limit."""
+    if GRAPHQL_ERROR.search(text or ""):
+        return True
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("autopilot", os.path.join(HERE, "autopilot.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.transient(text)
+
+
+def open_release_pull(repo, pr, run=sh, sleep=time.sleep, tries=3, wait=10):
+    """Opens the release pull request PR (release_pull's) and returns its
+    number. GitHub's own error (github_own_error) is tried again (#1997),
+    TRIES times in all, after WAIT seconds, then twice that: gh-wait.sh
+    never repeats a write, which GitHub may have done before it failed, so
+    each new try looks for the lane's pull request first and creates one
+    only when none is there. An "already exists" after a failed try is that
+    pull request, not listed yet: the next try finds it. Any other error,
+    or someone else's pull request there (own_open_pull), raises at once."""
+    for attempt in range(1, tries + 1):
+        try:
+            number = own_open_pull(repo, pr["branch"], run) if attempt > 1 else None
+            if number:
+                return str(number)
+            url = run("gh", "pr", "create", "--repo", repo, "--base", "main", "--head", pr["branch"], "--title", pr["title"], "--body", pr["body"]).strip()
+            return url.rstrip("/").rsplit("/", 1)[-1]
+        except RuntimeError as err:
+            late = attempt > 1 and "already exists" in str(err)
+            if not late and not github_own_error(str(err)):
+                raise
+            if attempt == tries:
+                raise RuntimeError(f"opening the release pull request failed {tries} times, nothing tagged; GitHub's last answer: {err}") from err
+            sleep(wait * attempt)
 
 
 DONE = ("COMPLETED", "SUCCESS", "FAILURE", "ERROR")
@@ -1904,6 +1946,52 @@ def self_test():
         except RuntimeError as err:
             raised = "nothing tagged" in str(err)
         check("main moved while the release pull request waited: an error, nothing tagged, v7 not moved", (raised, [c for c in fake.calls if c[3:4] == ("tag",)]), (True, []))
+        # #1997: GitHub's own error on `gh pr create`.
+        graphql = "gh pr create: pull request create failed: GraphQL: Something went wrong while executing your query on 2026-12-31T00:05:58Z."
+        exists = 'gh pr create: a pull request for branch "chore/release-v7.10.1" into branch "main" already exists'
+        its_own = json.dumps([{"number": 700, "body": MARK + "\nx", "author": {"login": min(lane_logins())}}])
+        theirs = json.dumps([{"number": 701, "body": "x", "author": {"login": "someone"}}])
+
+        def creating(creates, lists):
+            """act() with `gh pr create` and `gh pr list` answering CREATES and
+            LISTS in order, an error raised: what it returned or raised, how
+            many creates, the waits before the merge's own, the tags and
+            the commands."""
+            creates, lists, waits = iter(creates), iter(lists), []
+
+            def next_of(answers):
+                def answer(argv):
+                    value = next(answers)
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+                return answer
+            fake = merged(**{"gh pr create": next_of(creates), "gh pr list": next_of(lists), "gh release view": missing})
+            try:
+                out = act(p, passed, "O/.github", run=fake, sleep=lambda s: fake.has("gh", "pr", "view") or waits.append(s), root=root)["do"]
+            except RuntimeError as err:
+                out = str(err)
+            return out, len([c for c in fake.calls if c[:3] == ("gh", "pr", "create")]), waits, [c for c in fake.calls if c[3:4] == ("tag",)], fake
+        url = "https://github.com/O/.github/pull/700\n"
+        out, made, waits, _, fake = creating([RuntimeError(graphql)], ["[]", its_own])
+        check("#1997: a create that failed but opened the pull request is found, never created twice, and merged",
+              (out, made, waits, fake.has("gh", "pr", "merge", "700")), ("release", 1, [10], True))
+        out, made, waits, tags, _ = creating([RuntimeError("gh pr create: HTTP 403: Resource not accessible by integration")], ["[]"])
+        check("#1997: an error that is not GitHub's own is raised at once, nothing tagged", ("HTTP 403" in out, made, waits, tags), (True, 1, [], []))
+        out, made, waits, tags, _ = creating([RuntimeError(exists)], ["[]"])
+        check("#1997: \"already exists\" on the first try is raised at once", (out, made, waits, tags), (exists, 1, [], []))
+        out, made, waits, tags, _ = creating([RuntimeError(graphql)] * 3, ["[]"] * 3)
+        check("#1997: GitHub's error every time: three creates, raised with its last answer and the tries, nothing tagged",
+              ("failed 3 times" in out, graphql in out, made, waits, tags), (True, True, 3, [10, 20], []))
+        out, made, waits, tags, _ = creating([RuntimeError(graphql)], ["[]", theirs])
+        check("#1997: someone else's pull request found on the second try stops the lane, nothing tagged", ("#701" in out, made, tags), (True, 1, []))
+        out, made, waits, _, fake = creating([RuntimeError(graphql), RuntimeError(exists)], ["[]", "[]", its_own])
+        check("#1997: \"already exists\" on the second try is found on the third", (out, made, waits, fake.has("gh", "pr", "merge", "700")), ("release", 2, [10, 20], True))
+        out, made, waits, _, _ = creating([RuntimeError(graphql), url], ["[]", RuntimeError("gh pr list: HTTP 502: Bad Gateway"), "[]"])
+        check("#1997: a lookup that fails with GitHub's own error uses up its try and creates nothing", (out, made, waits), ("release", 2, [10, 20]))
+        check("#1997: which errors are GitHub's own",
+              [github_own_error(t) for t in (graphql, "HTTP 502: Bad Gateway", "read: connection reset by peer", "HTTP 422: Validation Failed", "API rate limit exceeded", "")],
+              [True, True, True, False, False, False])
         # #798: the release pull request's checks, before and while it merges.
 
         def opened(checks, rollup=None, head=lambda n: "h1", state="OPEN", merge_at=None):
