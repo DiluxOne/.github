@@ -210,28 +210,51 @@ PR_VIEW = {"closingIssuesReferences": [{"number": 7}], "author": {"login": "app/
            "body": "## What changes\n\nCloses #7.\n", "headRefName": "fix/7-the-word", "isCrossRepository": False}
 
 
-def test_the_decide_step_keeps_what_the_decision_reads_of_a_run(tmp_path):
+def decide_step(tmp_path, runs_answer):
+    """The decide step run with gh stood in; RUNS_ANSWER, in shell, is what
+    it does when asked for the workflow runs of the head."""
     scripts = tmp_path / "temp" / "central" / "scripts"
     scripts.mkdir(parents=True)
     for name in ("autopilot.py", "receipts.py", "merge-method.py", "credits.py", "repro-lane.py"):
         (scripts / name).write_text(FAKE, encoding="utf-8")
-    api = {"total_count": 2, "workflow_runs": [
-        a_run(id=int(OWN), path=".github/workflows/pull-request.yml", head_sha=SHA, name="own", conclusion=None),
-        a_run(head_sha=SHA, name="pipeline", conclusion=None)]}
     view = shlex.quote(json.dumps(PR_VIEW))
     gh = ('q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done\n'
           'case "$*" in\n'
           f"  'pr view '*'--json closingIssuesReferences --jq'*) printf '%s' {view} | jq -r \"$q\" ;;\n"
           "  'pr view '*'--json state'*) echo OPEN ;;\n"
           f"  'pr view '*closingIssuesReferences*) printf '%s' {view} ;;\n"
-          f"  *'/actions/runs?head_sha='*) printf '%s' {shlex.quote(json.dumps(api))} ;;\n"
+          f"  *'/actions/runs?head_sha='*) {runs_answer} ;;\n"
           "esac")
     ran = run(step("auto-merge.yml", "autopilot", job="decide"), tmp_path, central=False, stubs={"gh": gh, "git": ":", "sleep": ":"},
               env={"LABELS": "autopilot", "AUTHOR": ap.BOT, "DX_BOT_LOGIN": ap.BOT, "DX_BOT_APP": "dilux-bot", "PR": "9", "HEAD": SHA,
                    "BASE": "b" * 40, "BASE_REF": "main", "TITLE": "fix: x", "GH_TOKEN": "t", "CHECKS_TOKEN": "t", "ROUND_TOKEN": "t",
                    "DESCRIPTION_MISMATCH": "false", "REPRO_RUN": "", "REPRO_RUN_ISSUE": ""})
     assert ran.code == 0, ran.stdout + ran.stderr
-    written = ran.temp / "head-runs"
+    return ran.temp / "head-runs"
+
+
+def test_the_decide_step_keeps_what_the_decision_reads_of_a_run(tmp_path):
+    api = {"total_count": 2, "workflow_runs": [
+        a_run(id=int(OWN), path=".github/workflows/pull-request.yml", head_sha=SHA, name="own", conclusion=None),
+        a_run(head_sha=SHA, name="pipeline", conclusion=None)]}
+    written = decide_step(tmp_path, f"printf '%s' {shlex.quote(json.dumps(api))}")
     assert ap.read_json_lines(written) == [a_run(id=int(OWN), path=".github/workflows/pull-request.yml"), a_run()]
     merges, why = decide(evidence(tmp_path, written))
     assert merges is False and why == f"{WAIT}`{PIPELINE}` at {SHA}"
+
+
+@pytest.mark.parametrize("answer", [
+    pytest.param("echo 'HTTP 502: Bad Gateway' >&2; exit 1", id="the call fails"),
+    pytest.param("printf '%s' '{\"message\": \"Not Found\"}'", id="an answer with no runs"),
+    pytest.param("printf '%s' '<html>'", id="an answer that is no JSON"),
+])
+def test_runs_of_the_head_that_cannot_be_read_are_none_going_and_a_person_s(tmp_path, answer):
+    merges, why = decide(evidence(tmp_path, decide_step(tmp_path, answer)))
+    assert merges is False and why == f"C1: `{PIPELINE}` did not run at {SHA} (G6)"
+
+
+def test_a_file_of_runs_missing_or_broken_is_none_going(tmp_path):
+    cut = tmp_path / "cut"
+    cut.write_text(json.dumps(a_run()) + "\n" + '{"id": 1, "status', encoding="utf-8")
+    for unread in (tmp_path / "missing", cut):
+        assert decide(evidence(tmp_path, unread)) == (False, f"C1: `{PIPELINE}` did not run at {SHA} (G6)")
