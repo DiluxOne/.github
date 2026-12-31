@@ -21,6 +21,12 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **THEN** it gives the step the entry records in `gives`, and the bug does not count as covered
 - **TEST** `tests/workflows/test_table_bugs.py` `test_c1_the_table_gives_the_step_the_bugs_fix_gives`
 
+#### Scenario: A wait is read by a person
+- **GIVEN** a required check with no run, or a read of GitHub that failed
+- **WHEN** the step is a wait for it
+- **THEN** its reason names that check, or says why the read failed, beside the fact
+- **TEST** `tests/workflows/test_table_bugs.py` `test_c1_a_wait_names_the_check_or_the_read_it_waits_for`
+
 #### Scenario: A developer asks for the step of a file of facts
 - **WHEN** `step_table.py decide` is given what `facts.py read` printed
 - **THEN** it prints the step, or the wait and why, and exits 2 on a file or a call it does not know
@@ -50,6 +56,11 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **THEN** the step is a wait for that fact
 - **TEST** `tests/workflows/test_table_waits.py` `test_c2_what_the_table_cannot_read_is_no_answer`
 
+#### Scenario: The facts do not say which kind of item it is
+- **WHEN** only the facts an issue and a pull request share are given, and nothing holds the item
+- **THEN** the step is a wait for `accepted`
+- **TEST** `tests/workflows/test_table_waits.py` `test_c2_facts_that_do_not_say_which_kind_it_is_open_no_step`
+
 ### Requirement: A wait past its longest time ends in a step or in one question
 Past the longest time of its fact, a wait SHALL give the engine's own steps for that fact, in order, each one once while the head and the facts say the same, each with the whole longest time to change something. With none left, a person SHALL be asked once, with the fact that is missing and since when. A fact whose longest time is `none` SHALL be waited for as long as it takes, and a limit SHALL count from its reset.
 
@@ -77,6 +88,12 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** the step for its fact would change its branch
 - **THEN** the table does not give it
 - **TEST** `tests/workflows/test_table_past_longest.py` `test_c9_nothing_is_pushed_to_a_branch_that_is_not_the_autopilots`
+
+#### Scenario: A round works on its branch
+- **GIVEN** a pull request of the autopilot, a draft or ready, behind its base or in conflict
+- **WHEN** a round works on it, or whether one does could not be read
+- **THEN** the step is a wait for that round, and a draft only behind its base is updated once none does
+- **TEST** `tests/workflows/test_table_past_longest.py` `test_c9_nothing_is_pushed_to_a_branch_a_round_works_on`
 
 #### Scenario: A pull request that is not the autopilot's asks for one thing alone
 - **WHEN** GitHub did not start a workflow its base requires, or that could not be read

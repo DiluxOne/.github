@@ -88,6 +88,15 @@ def test_c1_the_table_gives_the_step_the_bugs_fix_gives(number):
     assert (got["step"], got["why"], got["fact"]) == (want["step"], want.get("why"), want.get("fact")), got["reason"]
 
 
+@pytest.mark.parametrize("number,named", [(1968, "pipeline"), (1977, "HTTP 502"), (1440, "than were read")])
+def test_c1_a_wait_names_the_check_or_the_read_it_waits_for(number, named):
+    """The fact alone does not say which check has no run (#1968), nor which
+    read failed (#1977): the reason does, for whoever reads the board."""
+    got = asked(table(), entry(number))
+    assert got["step"] == "wait" and got["fact"] == entry(number)["expect"]["fact"] and got["since"], got
+    assert named in got["reason"] and f"`{got['fact']}`" in got["reason"], got
+
+
 def test_c1_each_of_the_80_has_one_entry():
     table()
     numbers = [bug["number"] for bug in data()["bugs"]]

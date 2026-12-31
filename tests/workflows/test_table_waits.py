@@ -126,6 +126,14 @@ def test_c2_what_the_table_cannot_read_is_no_answer(wrong):
     assert (ask(mod, {"accepted": wrong})["step"], ask(mod, {"accepted": wrong})["fact"]) == ("wait", "open")
 
 
+def test_c2_facts_that_do_not_say_which_kind_it_is_open_no_step():
+    """Only the facts both kinds have: nothing acts on what may be a pull
+    request as if it were an issue."""
+    mod = table()
+    both = {name: one for name, one in item(mod, "issue", {}).items() if set(KINDS) == set(mod.facts_mod.FACTS[name].of)}
+    assert (ask(mod, both)["step"], ask(mod, both)["fact"]) == ("wait", "accepted")
+
+
 def test_c2_a_value_that_does_not_say_which_no_it_is_is_no_answer():
     mod = table()
     for name, value in (("dropped", {"reason": None, "by": "q"}), ("dropped", {"reason": "manual", "by": None}), ("dropped", None), ("checks_green", None)):

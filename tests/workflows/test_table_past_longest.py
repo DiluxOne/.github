@@ -205,6 +205,21 @@ def test_c9_nothing_is_pushed_to_a_branch_that_is_not_the_autopilots():
     assert mod.decide(facts, longest(), {}, NOW)["step"] == "start"
 
 
+@pytest.mark.parametrize("draft", ["yes", "no"])
+@pytest.mark.parametrize("state", ["dirty", "behind"])
+def test_c9_nothing_is_pushed_to_a_branch_a_round_works_on(state, draft):
+    """Behind its base or in conflict, a draft or ready: with a round on it,
+    or none that could be read, it waits for the round. A draft only behind,
+    with no round, is brought in step, as the sweep does (#563)."""
+    mod = table()
+    changed = {"merge_state": {"state": "no", "value": state}, "draft": {"state": draft}}
+    for running in ("yes", "pending", "unknown"):
+        got = mod.decide(item(mod, PULL, {**changed, "round_running": {"state": running}}), longest(), {}, NOW)
+        assert (got["step"], got["fact"]) == ("wait", "round_running"), (running, got)
+    if state == "behind":
+        assert mod.decide(item(mod, PULL, changed), longest(), {}, NOW)["step"] == "update"
+
+
 def test_c9_a_pull_request_of_somebody_else_asks_only_for_a_workflow_that_did_not_start():
     """One that is not the autopilot's has one step of the engine's: a workflow
     its base requires and GitHub did not start runs again, and then a person

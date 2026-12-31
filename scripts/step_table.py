@@ -187,6 +187,8 @@ ROWS = {
         row("run-check", "required_started", "GitHub could not start a workflow its base requires",
             {**FREE, "draft": "no", "head": "yes", "merge_state": ("yes", "no:behind"), "required_started": "no"}),
         row("none", "autopilots", "it is not the autopilot's", {**FREE, "autopilots": "no"}),
+        # A draft too, as today's sweep does (#563): GitHub merges the base in,
+        # with no model. Never under a run: FREE asks that no round works on it.
         row("update", "merge_state", "it is behind its base", {**FREE, "autopilots": "yes", "queued": "no", "head": "yes", "merge_state": "no:behind"}),
         row("wait", "draft", "it is a draft: the run of its issue works on it", {**FREE, "autopilots": "yes", "draft": "yes"}),
         row("wait", "queued", "it is in the merge queue", {**FREE, "autopilots": "yes", "draft": "no", "queued": "yes"}),
@@ -271,6 +273,9 @@ def when_of(text):
 
 
 def kind_of(facts):
+    """Which item's facts these are: facts.py always gives a kind's facts
+    whole, so one of a pull request alone tells. With only those both kinds
+    have it says an issue, whose own rows that act all ask for `accepted`."""
     return PULL if any(facts_mod.FACTS[name].of == (PULL,) for name in facts if name in facts_mod.FACTS) else ISSUE
 
 
