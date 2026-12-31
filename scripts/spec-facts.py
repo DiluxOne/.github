@@ -74,6 +74,8 @@ PREMISE_LINE = re.compile(r"^[ \t]*(changes|shown by|decided):[ \t]*(.*?)[ \t]*$
 STOP = 2800
 DECISION = 380
 NOTE = 8000
+# The most places that stop names for one fact, so its line always fits.
+SHOWN = 3
 # How the Spec's prompt teaches those lines, after the format of the facts
 # (scripts/autopilot.py SPEC_FACTS_FORMAT, whose example's facts this one
 # cites).
@@ -320,8 +322,8 @@ def states(fact, found):
     if fact["kind"] == "absent":
         return f"{span(values['text'])} is on no line under {span(', '.join(values['in']))}"
     places = {h["file"]: h["line"] for h in reversed(found)}
-    said = ", ".join(span(f"{p}:{places[p]}") for p in sorted(places)[:PLACES])
-    said += f" and {len(places) - PLACES} more" if len(places) > PLACES else ""
+    said = ", ".join(span(f"{p}:{places[p]}") for p in sorted(places)[:SHOWN])
+    said += f" and {len(places) - SHOWN} more" if len(places) > SHOWN else ""
     return f"{span(values['text'])} is at {said}" if fact["kind"] == "quote" else f"{span(values['search'])} is in {said}"
 
 

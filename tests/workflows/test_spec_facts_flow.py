@@ -201,6 +201,17 @@ def test_c4_a_long_stop_is_cut_with_the_rest_counted(repo):
     assert 0 < shown < 39 and " more " in got and got.rstrip().endswith("?"), got
 
 
+def test_c4_evidence_in_many_files_never_pushes_itself_out_of_the_stop(repo):
+    for n in range(20):
+        commit(repo, f"{'deep/' * 40}f{n:02d}.py", "set_option('many', 1)\n")
+    section = SAVE + ALL_WRITERS + "- FACT-03 writers supports: C1\n  search: `set_option('many'`\n  in: deep/\n  files: {}\n".format(
+        ", ".join(f"{'deep/' * 40}f{n:02d}.py" for n in range(20))) + BESIDE + WHAT
+    report = facts.check(spec_text(section), ".", git(".", "rev-parse", "HEAD"))
+    assert report["ok"], report
+    text = facts.premise_stop(spec_text(section), report)
+    assert "FACT-03: `set_option('many'` is in " in text and " and 17 more" in text and len(text) <= ap.INTENTS["stop"], text
+
+
 def test_c4_a_draft_is_never_opened_from_one(repo):
     with pytest.raises(ValueError, match="ASSUME-01"):
         draft_of(FACTS + BESIDE + WHAT)
