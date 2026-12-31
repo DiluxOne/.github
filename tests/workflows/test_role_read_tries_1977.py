@@ -139,3 +139,26 @@ def test_c5_the_rate_limit_ends_the_read_at_once(tmp_path):
             assert (ran.returncode, reads) == (3, before + 1), (before, ran.stdout, ran.stderr)
             assert ran.stdout.splitlines()[-1] == "rate_limited=1900000000"
             assert "no access" not in ran.stdout + ran.stderr
+
+
+def test_c6_the_guard_says_it_could_not_be_read(tmp_path):
+    def guard(name, *answers):
+        output = tmp_path / name
+        # The real deciders.py, from this tree.
+        ran, reads, others = run(tmp_path, ["bash", str(ROOT / "scripts" / "accept-guard.sh")], {"ana": answers},
+                                 DX_CENTRAL=str(ROOT), GITHUB_OUTPUT=str(output), LABEL="accepted", SENDER="ana")
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+        return output.read_text(), len(reads), others
+
+    for answer in (BAD, ok("<html>"), ok('{"permission": "admin"}')):
+        output, reads, others = guard("unread", answer)
+        (tmp_path / "unread").unlink()
+        assert (output, reads) == ("refused=true\n", 3)
+        edit, comment = others
+        assert edit == ["issue", "edit", "7", "--repo", "o/r", "--remove-label", "accepted"]
+        assert comment[:5] == ["issue", "comment", "7", "--repo", "o/r"]
+        said = comment[comment.index("--body") + 1]
+        assert "**Not accepted:**" in said and "Who may add it could not be read now" in said
+        assert "no access" not in said and "@ana" not in said
+    # A read that then answers accepts, and touches nothing.
+    assert guard("read", BAD, role("admin")) == ("passed=true\n", 2, [])
