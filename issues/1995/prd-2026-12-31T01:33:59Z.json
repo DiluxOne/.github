@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 1995,
+  "prd_sha256": "f8f47e15a42aed45b493437d80debe98d862c7c263fa66ef9f8d9a5c0e7c6979",
+  "prd": "### Problem\n\nOne failed answer from GitHub throws away a version that passed everything. Every fix already merged waits for the next lane, and the tests spend the calls the products need.\n\n### Scope\n\n- The writes to GitHub of `release()` and of the steps it calls in `scripts/release-lane.py`: the branch, the release pull request, its merge, the tag, the move of `vN` and the Release.\n- What counts as GitHub's own error: an HTTP 500, 502, 503 or 504, a connection cut, and GraphQL's \"Something went wrong while executing your query\". One place names them.\n- At most 4 tries of each write, waiting 5, 10 and 20 seconds between them.\n- Before each new try, a read of what that write leaves (the branch's commit, the open pull request, its merge, the tag, `vN`, the Release). Done already, it is not done twice.\n\n### Out of scope\n\n- The scenarios, how many times each is played, and what makes a version fail.\n- What `scripts/gh-wait.sh` does for the other jobs, and the API's rate limit.\n- Who approves a version, and any permission or token.\n- Moving `vN` anywhere but the commit the scenarios tried.\n\n### Acceptance criteria\n\nC1: Given every scenario passed, when the first call that creates the release pull request fails with \"Something went wrong while executing your query\" and the second works, then the version is released in the same run.\nC2: Given a write that fails with GitHub's own error after GitHub did it, when the lane tries again, then it finds it done, goes on, and nothing is created twice.\nC3: Given a write that fails with GitHub's own error on its 4 tries, when the job ends, then it fails, names the write and the last error, and `vN` is not left at a commit the scenarios did not try.\nC4: Given a write refused for any other reason (a permission, a ruleset, a conflict), when it fails, then it is not tried again.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T01:33:59Z",
+  "policy": "DiluxOne/.github@f62f56c25955",
+  "blocked_by": []
+}
