@@ -432,6 +432,12 @@ def test_1943_the_group_decides_as_before_and_the_manifest_is_read_once():
     assert from_base([bare(("vimeo/psalm", "7.60"))])[0][0] == ""
 
 
+def test_2038_beside_a_bump_inside_0x_the_others_are_read_as_before():
+    three = requires({"vimeo/psalm": "^7.53.0", "a/one": "^6.20", "a/zero": "^0.0.3"})
+    assert from_base([bare(("a/zero", "0.0.4"), ("vimeo/psalm", "7.54.0"))], three)[0] == (MINOR, "")
+    assert from_base([bare(("a/zero", "0.0.4"), ("a/one", "7.4.0"))], three)[0] == (MAJOR, "")
+
+
 def test_1943_a_type_dependabot_wrote_is_read_as_before_with_no_manifest():
     assert from_base([commit(PATCH, MINOR)]) == ((MINOR, ""), [])
     for odd in ("version-update:semver-tiny", ""):
