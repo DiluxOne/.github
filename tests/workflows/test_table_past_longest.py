@@ -1,0 +1,188 @@
+"""#2028 C9: a wait past its longest time (policy/waits.yml) gives the
+engine's own step for that fact, each one once; with none left a person is
+asked, once, with the fact that is missing and since when. The board's key
+`steps` is what remembers it, as scripts/step_table.py's header describes it:
+the head, the digest of the facts, when the step was first written, and the
+digest a person was asked about."""
+import datetime
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_table_bugs import item, longest, table  # noqa: E402
+from test_table_waits import NOW, stamp  # noqa: E402
+
+LONG_AGO = NOW - datetime.timedelta(days=30)
+ISSUE, PULL = "issue", "pull request"
+
+
+def fact(state, value=None, since=None):
+    return {"state": state, "value": value, "at": stamp(NOW), "since": since and stamp(since)}
+
+
+def limit(name):
+    """(the minutes a wait on NAME may last, whether from a limit's reset)."""
+    found = longest()["facts"].get(name, longest()["default"])
+    return (found["after-reset"], True) if isinstance(found, dict) else (found, False)
+
+
+def written(mod, facts, step, at, was=None):
+    """The board's key after STEP was taken at AT, as P3 writes it: `asked`
+    is the digest when a person was asked, and stays."""
+    said = mod.digest(facts)
+    return {"step": step, "head": (facts.get("head") or {}).get("value"), "engine": "e", "facts": said, "times": 1, "at": stamp(at), "by": "r",
+            "asked": said if step == "ask" else (was or {}).get("asked")}
+
+
+def climb(mod, facts, name):
+    """What the table says of FACTS as time goes by and nothing changes: each
+    step, taken and written, then the fact's longest time and a minute."""
+    minutes, now, steps, said = limit(name)[0], NOW, {}, []
+    for _ in range(8):
+        got = mod.decide(facts, longest(), steps, now)
+        if got["step"] == "wait":
+            # Not a minute before: the wait is the fact's, since the step.
+            assert got["fact"] == name, got
+            if not steps:
+                steps = written(mod, facts, "wait", now)
+            now += datetime.timedelta(minutes=minutes)
+            got = mod.decide(facts, longest(), steps, now)
+            if got["step"] == "wait":
+                return said + [got]
+        said.append(got)
+        steps = written(mod, facts, got["step"], now, steps)
+        early = mod.decide(facts, longest(), steps, now + datetime.timedelta(minutes=minutes - 1))
+        assert (early["step"], early["fact"]) == ("wait", name), (got, early)
+    raise AssertionError(f"it never ends: {[g['step'] for g in said]}")
+
+
+# The item, the fact, and the steps of the engine's own there are for it.
+LADDERS = {
+    "no run of a required check": (PULL, "required_started", fact("pending", ["pipeline"]), ["run-check"]),
+    "a workflow GitHub could not start": (PULL, "required_started", fact("no", ["a.yml"]), ["run-check"]),
+    "a check that never ends": (PULL, "checks_finished", fact("pending", ["unit"]), ["run-check"]),
+    "no verdict": (PULL, "review", fact("pending"), ["review"]),
+    "a review that blocks": (PULL, "review", fact("no", {"risk": "low"}), ["round", "review"]),
+    "no merge decision": (PULL, "decision", fact("pending"), ["decide"]),
+    "a decision that waits": (PULL, "decision", fact("pending", "wait"), ["decide"]),
+    "a decision that asked a person": (PULL, "decision", fact("no", "person"), ["decide"]),
+    "a decision that merges, and no merge": (PULL, "decision", fact("yes", "merge"), ["enqueue", "decide"]),
+    "a draft nothing moves": (PULL, "draft", fact("yes"), ["start"]),
+    "a merge state GitHub does not give": (PULL, "merge_state", fact("pending", "unknown"), ["update"]),
+    "in the queue for ever": (PULL, "queued", fact("yes"), []),
+    "a drop of the queue": (PULL, "dropped", fact("yes", {"reason": "failed_checks", "by": "q"}), ["round", "start"]),
+    "a person took it out of the queue": (PULL, "dropped", fact("yes", {"reason": "manual", "by": "ann"}), []),
+    "a round that was lost": (PULL, "round_running", fact("yes", "https://x/actions/runs/1"), ["start"]),
+    "a board edited by hand": (PULL, "board", fact("no", "edited by hand"), []),
+    "the infrastructure": (ISSUE, "infra_failed", fact("yes", {"run": 1, "how": "failed"}), ["start"]),
+    "a seal that was not written": (ISSUE, "prd_sealed", fact("pending", "unsealed"), ["seal"]),
+    "a seal that could not be read": (ISSUE, "prd_sealed", fact("unknown", "HTTP 502"), []),
+    "a lane that does not answer": (ISSUE, "accepted", fact("pending", {"how": "parent", "by": 3}), []),
+    "a continue nothing took": (ISSUE, "continue_asked", fact("yes", "ann"), ["start"]),
+    "nothing of it can be read": (ISSUE, "open", fact("unknown", "HTTP 502"), []),
+}
+
+
+@pytest.mark.parametrize("what", LADDERS)
+def test_c9_each_step_of_the_engines_own_is_tried_once_then_a_person_is_asked_once(what):
+    mod = table()
+    kind, name, now, steps = LADDERS[what]
+    facts = item(mod, kind, {})
+    facts[name] = now
+    said = climb(mod, facts, name)
+    assert [got["step"] for got in said] == [*steps, "ask", "wait"], said
+    ask = said[-2]
+    # What is missing, and since when: the last step tried, or the first wait.
+    # A row that acts takes its first step at once.
+    acts = bool(steps) and mod.decide(facts, longest(), {}, NOW)["step"] == steps[0]
+    since = NOW + datetime.timedelta(minutes=limit(name)[0] * max(0, len(steps) - (1 if acts else 0)))
+    assert (ask["fact"], ask["since"]) == (name, stamp(since)), ask
+    assert "a person was asked" in said[-1]["reason"], said[-1]
+
+
+def test_c9_the_first_wait_counts_from_when_the_fact_says():
+    mod = table()
+    facts = item(mod, ISSUE, {})
+    minutes = limit("continue_asked")[0]
+    for ago, step in ((minutes - 1, "wait"), (minutes, "start")):
+        facts["continue_asked"] = fact("yes", "ann", NOW - datetime.timedelta(minutes=ago))
+        assert mod.decide(facts, longest(), {}, NOW)["step"] == step
+
+
+@pytest.mark.parametrize("name", ["needs_human", "claimed", "asked", "held", "blocked", "parts_open"])
+def test_c9_what_has_no_longest_time_is_waited_for_and_asked_of_nobody(name):
+    mod = table()
+    assert longest()["facts"][name] == "none"
+    facts = item(mod, ISSUE, {})
+    facts[name] = fact("yes", "x", LONG_AGO)
+    for steps in ({}, written(mod, facts, "wait", LONG_AGO)):
+        got = mod.decide(facts, longest(), steps, NOW)
+        assert (got["step"], got["fact"], got["since"]) == ("wait", name, stamp(LONG_AGO)), got
+    facts = item(mod, ISSUE, {"accepted_by_decider": {"state": "unknown", "value": "HTTP 502"}})
+    got = mod.decide(facts, longest(), written(mod, facts, "wait", LONG_AGO), NOW)
+    assert (got["step"], got["fact"]) == ("wait", "accepted_by_decider"), got
+
+
+@pytest.mark.parametrize("name", ["model_limited", "rate_limited"])
+@pytest.mark.parametrize("job,step", [("review", "review"), ("decision", "decide"), ("fix", "start"), (None, "start")])
+def test_c9_a_limit_counts_from_its_reset_and_runs_the_job_it_stopped(name, job, step):
+    mod = table()
+    minutes, from_reset = limit(name)
+    assert from_reset
+    facts = item(mod, PULL, {})
+    for after, want in ((-600, "wait"), (minutes - 1, "wait"), (minutes, step)):
+        # The board wrote the wait long ago: the reset is what counts.
+        facts[name] = fact("yes", {"reset": stamp(NOW - datetime.timedelta(minutes=after)), "job": job})
+        got = mod.decide(facts, longest(), written(mod, facts, "wait", LONG_AGO), NOW)
+        assert (got["step"], got["fact"]) == (want, name if want == "wait" else None), (after, got)
+    # Tried since: its own longest time, from the try, then a person.
+    tried = NOW - datetime.timedelta(minutes=minutes)
+    assert mod.decide(facts, longest(), written(mod, facts, step, NOW - datetime.timedelta(minutes=5)), NOW)["step"] == "wait"
+    got = mod.decide(facts, longest(), written(mod, facts, step, tried), NOW)
+    assert (got["step"], got["fact"], got["since"]) == ("ask", name, stamp(tried)), got
+
+
+def test_c9_what_changed_since_starts_again():
+    """A step tried at another head, or with facts that said something else,
+    is not one tried: nor is a person who was asked about that."""
+    mod = table()
+    facts = item(mod, PULL, {"review": {"state": "no", "value": {"risk": "low"}}})
+    tried, asked = written(mod, facts, "round", LONG_AGO), written(mod, facts, "ask", LONG_AGO)
+    assert mod.decide(facts, longest(), tried, NOW)["step"] == "review"
+    assert mod.decide(facts, longest(), asked, NOW)["step"] == "wait"
+    moved = {**facts, "head": {**facts["head"], "value": "f" * 40}}
+    other = {**facts, "review": {**facts["review"], "value": {"risk": "high"}}}
+    for now in (moved, other):
+        for steps in (tried, asked):
+            got = mod.decide(now, longest(), steps, NOW)
+            assert (got["step"], got["why"]) == ("round", "review"), got
+
+
+def test_c9_when_it_was_read_and_why_a_read_failed_start_nothing_again():
+    mod = table()
+    facts = item(mod, PULL, {"review": {"state": "unknown", "value": "HTTP 502"}})
+    steps = written(mod, facts, "wait", NOW - datetime.timedelta(minutes=limit("review")[0]))
+    later = {name: {**one, "at": "2027-01-01T00:00:00Z"} for name, one in facts.items()}
+    later["review"]["value"] = "HTTP 504"
+    assert mod.digest(later) == mod.digest(facts)
+    assert mod.decide(later, longest(), steps, NOW)["step"] == "review"
+
+
+def test_c9_nothing_is_pushed_to_a_branch_that_is_not_the_autopilots():
+    mod = table()
+    facts = item(mod, PULL, {"autopilots": {"state": "no"}, "infra_failed": {"state": "yes", "since": stamp(LONG_AGO)}})
+    assert mod.decide(facts, longest(), {}, NOW)["step"] == "ask"
+    facts["autopilots"] = fact("yes")
+    assert mod.decide(facts, longest(), {}, NOW)["step"] == "start"
+
+
+def test_c9_a_key_with_no_time_or_nothing_known_in_it_counts_from_now():
+    mod = table()
+    facts = item(mod, PULL, {"review": {"state": "pending"}})
+    good = written(mod, facts, "review", LONG_AGO)
+    assert mod.decide(facts, longest(), good, NOW)["step"] == "ask"
+    for steps in (None, [], {"step": "review"}, {**good, "at": "soon"}, {**good, "at": None}):
+        got = mod.decide(facts, longest(), steps, NOW)
+        assert (got["step"], got["fact"], got["since"]) == ("wait", "review", stamp(NOW)), (steps, got)
