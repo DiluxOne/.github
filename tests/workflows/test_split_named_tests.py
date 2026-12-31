@@ -69,3 +69,12 @@ def test_one_of_two_files_missing_on_main_opens_one_more_part():
     # C2: whichever of the two it is.
     assert parent(f" {A}, {B}", (A,)) == (EXTRA, [A, B])
     assert parent(f" {A}, {B}", (B,)) == (EXTRA, [A])
+
+
+def test_one_file_is_met_only_when_it_is_on_main():
+    # C3: a path with no extension, a hidden directory and a note after it
+    # read as they always did.
+    for line, name in ((f" {A}", A), (" tests/run", "tests/run"), (" .github/tests/a.yml", ".github/tests/a.yml"),
+                       (f" {A} (one, two.py)", A), (f" {A} the first case, e.g. the 2.0 one, i.e. it", A)):
+        assert parent(line, (name,)) == (CLOSED, [name]), line
+        assert parent(line) == (EXTRA, [name]), line
