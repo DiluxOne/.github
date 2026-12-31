@@ -89,18 +89,16 @@ def reads_and_keys(root):
     flow = ("  fresh:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          gh pr view 3 --json state\n"
             "          python3 .dx-central/scripts/receipts.py state set 'baz_swept_head=\"x\"'\n")
     path = root / ".github/workflows/issue-claim.yml"
-    text = path.read_text(encoding="utf-8")
-    assert "\njobs:\n" in text
-    head, rest = text.split("\njobs:\n", 1)
-    path.write_text(f"{head}\njobs:\n{flow}{rest}", encoding="utf-8")
-    n = (head + "\njobs:\n").count("\n")
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    n = lines.index("jobs:\n") + 1
+    path.write_text("".join(lines[:n]) + flow + "".join(lines[n:]), encoding="utf-8")
     want[f".github/workflows/issue-claim.yml:{n + 5}"] = "read of GitHub"
     want[f".github/workflows/issue-claim.yml:{n + 6}"] = "`baz_swept_head`"
     return want
 
 
 def assert_named(errors, want):
-    got = {line.split(": ", 1)[0]: line for line in errors}
+    got = {re.match(r"[^ :]+:\d+", line).group(0): line for line in errors}
     assert len(got) == len(errors) and set(got) == set(want), errors
     for place, said in want.items():
         assert said in got[place], got[place]
