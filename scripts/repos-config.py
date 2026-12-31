@@ -5,7 +5,7 @@
 says of it (#562, scripts/repos_conf.py): its kinds of project, each a pack
 in kinds/, over the paths it covers, with the roles of those paths, and its
 `project`, `design-system`, `repro`, `merge-queue`, `pre-pr`, `who-decides`,
-`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents`, `instruction-coherence`, `canary` and `max-jobs-per-run`. This checks it, and the rest of repos.yml against it:
+`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents`, `instruction-coherence`, `canary`, `code-owners` and `max-jobs-per-run`. This checks it, and the rest of repos.yml against it:
 
   - every kind has a pack in kinds/, every role is one of ROLES;
   - one repository's kinds never cover the same paths (a monorepo splits
@@ -24,7 +24,9 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
     true or false, on one or two repositories at most, never the test
     repository, the central one or one `no-workflows` names
     (repos_conf.canary_problems), `max-jobs-per-run` (#1809) a positive
-    whole number, its exception to org.yml's;
+    whole number, its exception to org.yml's, `code-owners` (#2027) a list
+    of CODEOWNERS lines, none twice, with a shared CODEOWNERS in `files`
+    for them to follow;
   - the top-level maps keyed by repository that came before it (projects,
     design-system, repro, merge-queue, pre-pr, dependabot) are refused;
   - every repository `no-workflows` names is listed in `repos:`;
