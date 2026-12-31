@@ -1949,17 +1949,24 @@ def check_runs(rd, repo, sha_, required=()):
 # A note in parentheses after a space, with parentheses of its own or not,
 # closed or not: `tests/a.py (one, two)`. `app/(shop)/a.test.ts` has none.
 TEST_NOTE = re.compile(r"\s\((?:[^()]|\([^()]*\))*(?:\)|$)")
+# "e.g.", "i.e.": without its last full stop it would read as a file.
+ABBREVIATION = re.compile(r"(?:[A-Za-z]\.)+")
 
 
 def named_tests(line):
     """#2018: the paths LINE, what follows a checklist's `Test:`, names, in
     order and once each: the first word of each item between commas, its
-    notes in parentheses left out. An item after the first counts only when
-    that word ends in a file extension: else it is a note's words."""
+    notes in parentheses left out, and without the backquotes around it nor
+    the commas and full stops after it (#2017). An item after the first
+    counts only when that word ends in a file extension and is no
+    abbreviation: else it is a note's words."""
     out = []
     for i, item in enumerate(TEST_NOTE.sub(" ", line).split(",")):
-        word = (item.split() or [""])[0]
-        if word and word not in out and (i == 0 or re.search(r"\.[A-Za-z]\w*$", word)):
+        written = (item.split() or [""])[0]
+        word = written.lstrip("`").rstrip("`,.")
+        if not word or word in out:
+            continue
+        if i == 0 or (re.search(r"\.[A-Za-z]\w*$", word) and not ABBREVIATION.fullmatch(written)):
             out.append(word)
     return out
 
