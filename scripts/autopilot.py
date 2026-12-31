@@ -10506,7 +10506,7 @@ def merged_note_plan(pulls, comments, issue, sha, bots=None):
 def decide(policy, body, risk, complexity, blocking, description_ok, files, head_files, autopilot_var, author=BOT, lane_name=LANE, repro_sha="",
            surface=(), issue_type="", criteria_verdict=False, issue_labels=(), sensitive=(), repro_outcome=None, widening=None,
            head_checks=None, required_checks=None, decl=None, pr_type="", head_sha="", fixed="", threats=(), pr_labels=(),
-           review_reasons=False, second_review=False, main_guard=None, elsewhere=None, report_ok=False):
+           review_reasons=False, second_review=False, main_guard=None, elsewhere=None, report_ok=False, runs_going=False):
     """Gate G7. lane_name is the lane the issue is worked under (which_lane);
     for a reproduced bug, repro_sha is the SHA-256 of the reproduction test
     as it is at the head: it must be the one the PRD sealed. surface is what
@@ -10562,6 +10562,10 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     head (merge-method.py pending_names), it is refused as merge-method.py
     CHECK_WAIT with their names and the head, a wait no person is asked
     about (merge-method.py wait); any other mix is refused as before.
+    #1968: with RUNS_GOING (check_evidence: another `pull_request` run of
+    the head is not finished), a required check that did not run counts as
+    one still pending: GitHub creates a job with `needs` only once what it
+    needs has ended. With no such run (the old callers), it is refused.
     #1544: in a product, the engine's controls and a widening
     (autonomy.controls) ask the second review the same way
     (autonomy.engine_asks, engine_refusal), with the evidence of #1391
@@ -10779,10 +10783,11 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
         refused = ("; ".join(why for _, why in unmet) + " (G6)") if unmet else (EVIDENCE_MISSING + "; ".join(missing) if missing else "")
         if refused:
             # #1623: when all that is missing is a required check still
-            # queued or in progress at the head, the merge waits for it:
-            # no person, no round; any other mix is refused as before.
+            # queued or in progress at the head (or, #1968, not created yet
+            # while another run of the head is going), the merge waits for
+            # it: no person, no round; any other mix is refused as before.
             mm = _merge_method()
-            waits = mm.pending_names("; ".join([why for _, why in unmet] + missing))
+            waits = mm.pending_names("; ".join([why for _, why in unmet] + missing), not_run=runs_going)
             if waits:
                 return False, f"{mm.CHECK_WAIT}{', '.join(f'`{n}`' for n in waits)} at {head_sha or 'the head'}"
             return False, refused
@@ -10990,6 +10995,21 @@ def read_json_lines(path):
         return []
 
 
+# #1968: a workflow run's status while it may still create a check. Not
+# `waiting`: that one is held for a person's approval of an environment.
+RUN_GOING = ("queued", "in_progress", "requested", "pending")
+
+
+def runs_going(runs, own=""):
+    """Whether RUNS (the head's workflow runs, the Actions API's) holds one
+    of the `pull_request` event that is not finished (RUN_GOING), other than
+    the run OWN, the decision's, which is always in progress while it
+    decides (#1968). A row without its id, status or event counts as none
+    going. Pure."""
+    return any(isinstance(r, dict) and r.get("event") == "pull_request" and r.get("status") in RUN_GOING
+               and r.get("id") is not None and str(r["id"]) != str(own or "") for r in runs or [])
+
+
 def check_evidence(env, repo):
     """decide's #842 arguments from the decide step's files: HEAD_CHECKS
     (the head's check runs, one JSON per line), REQUIRED_CHECKS (the base
@@ -10997,12 +11017,16 @@ def check_evidence(env, repo):
     per line), TEST_FIRST_POLICY (the repository's .github/review-policy.yml
     at the base), TITLE (the pull request's) and HEAD. Always given: what
     cannot be read counts as no check, so nothing is met. `fixed` (#860):
-    the fixed change's pattern (fixed_file), in the test repository alone."""
+    the fixed change's pattern (fixed_file), in the test repository alone.
+    `runs_going` (#1968): whether another run of the head than this one
+    (GITHUB_RUN_ID) may still create a check."""
     rows = read_json_lines(env.get("HEAD_CHECKS") or "")
+    runs = read_json_lines(env.get("HEAD_RUNS") or "")
     policy_path = env.get("TEST_FIRST_POLICY") or ""
     policy = (schema.read_yaml(policy_path) if policy_path and os.path.exists(policy_path) and os.path.getsize(policy_path) else None) or {}
     return {"head_checks": head_checks(rows),
-            "required_checks": required_of(read_json_lines(env.get("REQUIRED_CHECKS") or ""), read_json_lines(env.get("HEAD_RUNS") or ""), rows),
+            "required_checks": required_of(read_json_lines(env.get("REQUIRED_CHECKS") or ""), runs, rows),
+            "runs_going": runs_going(runs, env.get("GITHUB_RUN_ID", "")),
             "decl": test_declaration(repo, policy), "pr_type": test_first.pr_type(env.get("TITLE", ""))[0], "head_sha": env.get("HEAD", ""),
             "fixed": fixed_file(org.load(), repo)}
 
