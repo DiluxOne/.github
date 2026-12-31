@@ -21,7 +21,9 @@ line of its own, the file and the test's name each between backticks:
         changed (the block of that test, not merely its file), else those
         that name a changed file. A requirement whose test changed is asked
         for too when only another requirement changed. Which files are
-        behaviour is policy/behaviour.yml. A line `Behaviour: none,
+        behaviour is policy/behaviour.yml, with the `instructions:` of the
+        repository's kinds (KIND, else the kind its review policy declares
+        at the merge base, and repos.yml's). A line `Behaviour: none,
         <reason>` in the description's What changes answers for a change
         that alters none; when a requirement's own test changed it answers
         only for the ones it quotes, and a line that quotes none leaves a
@@ -44,6 +46,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CENTRAL = os.path.join(HERE, "..")
@@ -187,7 +190,7 @@ def lists_of(conf):
     """The lists of globs of policy/behaviour.yml. One that is missing or
     is no list of globs is an error: a path is never sorted by a guess."""
     out = {}
-    for name in ("central", "none"):
+    for name in ("instructions", "central", "none"):
         globs = conf.get(name) if isinstance(conf, dict) else None
         if not isinstance(globs, list) or not all(isinstance(g, str) and g for g in globs):
             raise Unread(f"policy/behaviour.yml: `{name}` is a list of globs")
@@ -198,6 +201,8 @@ def lists_of(conf):
 def is_behaviour(path, lists, central):
     """Whether a change of PATH is one of behaviour, by LISTS, in the
     organisation's CENTRAL repository or in another. Pure."""
+    if policy.matches(path, lists["instructions"]):
+        return True
     if policy.matches(path, lists["central"]):
         return central
     return not policy.matches(path, lists["none"])
@@ -398,6 +403,24 @@ def repository():
     return re.split(r"[/:]", name)[-1]
 
 
+def kinds_of(sha, name):
+    """The kinds of project of the repository NAME: KIND, else the one its
+    review policy declares at the commit SHA, and those repos.yml gives it.
+    One that has no pack is refused before it becomes a path."""
+    declared = os.environ.get("KIND", "")
+    if not declared:
+        with tempfile.NamedTemporaryFile("w", suffix=".yml", encoding="utf-8") as fh:
+            fh.write(file_at(sha, ".github/review-policy.yml") or "")
+            fh.flush()
+            conf = policy.load_yaml(fh.name)
+        declared = str((conf if isinstance(conf, dict) else {}).get("kind") or "")
+    kinds = list(dict.fromkeys(([declared] if declared else []) + policy.repo_kinds(name)))
+    for kind in kinds:
+        if not policy.KIND_RE.fullmatch(kind) or not os.path.isfile(policy.pack_path(kind)):
+            raise Unread(f"kind '{kind}' has no pack in kinds/")
+    return kinds
+
+
 # --- the check ----------------------------------------------------------------
 
 def clean(text, limit=200):
@@ -423,11 +446,22 @@ NONE = f"`Behaviour: none, <reason>` {WHERE}"
 QUOTE = f"`Behaviour: none, \"<requirement>\" <reason>` {WHERE}"
 
 
-def judge(changed, asked, before, after, body, read_base, read_head):
+DOCS = re.compile(r"docs(\([^)]*\))?!?: ")
+
+
+def as_docs(title, followed):
+    """What an error adds when the TITLE says docs and the change touches
+    FOLLOWED, files an agent follows; "" otherwise."""
+    if not followed or not DOCS.match(title):
+        return ""
+    return f" The title says docs, but {listed([clean(p) for p in followed])} is what an agent follows: a change to it is one of behaviour, not docs."
+
+
+def judge(changed, asked, before, after, body, read_base, read_head, docs=""):
     """The findings, [(level, text)], of a change to the paths CHANGED,
     those ASKED about behaviour, that finds the requirements BEFORE and
     leaves AFTER, with the description BODY; or why nothing is asked, [("",
-    text)]. Pure but for the two readers."""
+    text)]. DOCS (as_docs) ends every error. Pure but for the two readers."""
     if not asked:
         return [("", "Nothing is asked of openspec/: no behaviour comes from the files this change touches (policy/behaviour.yml).")]
     kept = {(r["name"], whole(r)) for r in after} & {(r["name"], whole(r)) for r in before}
@@ -444,7 +478,7 @@ def judge(changed, asked, before, after, body, read_base, read_head):
                             f"does, say so of it, {QUOTE}; if not, change it (rules/behaviour-description.md).")]
     if left:
         return [("error", f"This change alters a behaviour already described and leaves its description as it was: {names(left)}, whose test "
-                          f"changed. Change what it says with the code or, if it still holds, write {QUOTE} (rules/behaviour-description.md).")]
+                          f"changed. Change what it says with the code or, if it still holds, write {QUOTE} (rules/behaviour-description.md).{docs}")]
     if updated:
         return [("", f"The description changed with the behaviour: {names(list({r['name']: r for r in updated}.values()))}.")]
     if none:
@@ -452,20 +486,24 @@ def judge(changed, asked, before, after, body, read_base, read_head):
     told = naming(same, set(changed))
     if told:
         return [("error", f"This change alters behaviour ({files}) and leaves the description of it as it was: {names(told)} names what changed. "
-                          f"Change what it says, or add a requirement, with the code; if no behaviour changes, write {NONE} (rules/behaviour-description.md).")]
+                          f"Change what it says, or add a requirement, with the code; if no behaviour changes, write {NONE} (rules/behaviour-description.md).{docs}")]
     return [("error", f"This change alters behaviour ({files}) that no requirement describes: add a `### Requirement: <name>` with its scenarios to "
-                      f"openspec/specs/<capability>/spec.md; if no behaviour changes, write {NONE} (rules/behaviour-description.md).")]
+                      f"openspec/specs/<capability>/spec.md; if no behaviour changes, write {NONE} (rules/behaviour-description.md).{docs}")]
 
 
-def check(base, head, body):
+def check(base, head, title, body):
     import org
     base, head = commit(base), commit(head)
     start = git("merge-base", base, head).decode().strip()
     lists = lists_of(policy.load_yaml(os.path.join(CENTRAL, "policy", "behaviour.yml")))
-    central = repository() == org.CENTRAL.split("/")[-1]
+    name = repository()
+    for kind in kinds_of(start, name):
+        lists["instructions"] = lists["instructions"] + [str(g) for g in policy.load_yaml(policy.pack_path(kind)).get("instructions") or []]
+    central = name == org.CENTRAL.split("/")[-1]
     changed = changed_files(start, head)
     asked = [p for p in changed if is_behaviour(p, lists, central)]
-    return judge(changed, asked, described(start), described(head), body, lambda p: file_at(start, p), lambda p: file_at(head, p))
+    return judge(changed, asked, described(start), described(head), body, lambda p: file_at(start, p), lambda p: file_at(head, p),
+                 as_docs(title, [p for p in asked if policy.matches(p, lists["instructions"])]))
 
 
 # --- the setting --------------------------------------------------------------
@@ -525,6 +563,10 @@ def self_test():
     ok("is_behaviour: a path in no list is", [is_behaviour(p, lists, False) for p in ("src/a.py", "Makefile", "a/tests/x.py", "tests/x.py", "docs/a.md", ".github/workflows/a.yml")],
        [True, True, False, False, False, False])
     ok("is_behaviour: the central repository's workflows are its product", is_behaviour(".github/workflows/a.yml", lists, True), True)
+    ok("is_behaviour: what an agent follows is, though it is Markdown", [is_behaviour(p, lists, False) for p in ("AGENTS.md", "a/rules/b.md", "docs/model.md", "docs/a.md")],
+       [True, True, True, False])
+    ok("as_docs: only a docs title, only of what an agent follows", [bool(as_docs(t, f)) for t, f in (("docs: x", ["a"]), ("docs(y)!: x", ["a"]), ("feat: x", ["a"]), ("docs: x", []))],
+       [True, True, False, False])
     what = "## What changes\n\n"
     ok("behaviour_lines: a comment never closed hides nothing", behaviour_lines(what + "<!-- x\nBehaviour: none, y\n"), [{"kind": "none", "name": "", "why": "y"}])
     quoting = was | {"name": 'It says "hi", twice'}
@@ -554,7 +596,7 @@ def main(argv):
         return 2
     with open(given["--body-file"], encoding="utf-8", errors="replace") as fh:
         body = fh.read()
-    found = check(given["--base"], given["--head"], body)
+    found = check(given["--base"], given["--head"], given["--title"], body)
     for level, text in found:
         print(f"{level}\t{text}" if level else text)
     return 1 if any(level == "error" for level, _ in found) else 0

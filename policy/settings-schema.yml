@@ -658,6 +658,14 @@ files:
 
   # Which files of a repository are its behaviour (#2039).
   policy/behaviour.yml:
+    - key: instructions
+      merge: add-only
+      org: add-only
+      repo: never
+      limit: "globs, read first: always behaviour; a kind adds its own in its pack's `instructions`"
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: What an agent or the review follows, a change of which is one of behaviour, never docs.
     - key: central
       org: any
       repo: never
@@ -761,6 +769,14 @@ files:
       read-by: [scripts/docs-check.py]
       issue: "#957"
       says: The docs the documentation check asks to change with a path of the kind's repositories.
+    - key: instructions
+      default: []
+      org: any
+      repo: never
+      limit: "globs, beside policy/behaviour.yml's `instructions`"
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: Which files of the kind's repositories an agent follows, a change of which is one of behaviour, never docs.
     - key: battery-needs
       org: any
       repo: never

@@ -340,6 +340,61 @@ def test_c3_a_none_that_quotes_a_requirement_answers_for_that_one(tmp_path):
     assert '"It says goodbye"' in said and "It greets a person" not in said, said
 
 
+# --- C9: what an agent follows is behaviour, never documentation ---------------
+
+def test_c9_a_rule_an_agent_follows_is_behaviour_whatever_the_title_says(tmp_path):
+    for n, path in enumerate(("AGENTS.md", "CLAUDE.md", "web/AGENTS.md", "rules/tone.md", "app/rules/tone.instructions.md", ".github/copilot-instructions.md",
+                              ".claude/skills/write/SKILL.md", ".claude/agents/a.md", ".claude/commands/c.md", "review-profiles/general.md",
+                              "docs/architecture.md", "docs/testing-and-quality.md")):
+        (tmp_path / str(n)).mkdir()
+        root = repo(tmp_path / str(n), {path: "Answer in one line.\n", "README.md": "Hi.\n"})
+        code, out = check(root, body(), title="docs: the tone")
+        assert code == 1, (path, out)
+        [said] = findings(out, "error")
+        assert path in said and "README.md" not in said, said
+        assert "not docs" in said and "what an agent follows" in said, said
+
+
+def test_c9_the_conventions_check_holds_it(tmp_path):
+    root = repo(tmp_path, {"rules/tone.md": "Answer in one line.\n"})
+    code, out, kept = conventions(root, body(), "required", title="docs: the tone", branch="docs/tone")
+    assert code == 1 and "rules/tone.md" in kept and kept.startswith("description\t"), out
+    # Said why, or described: it passes, under any title.
+    assert conventions(root, body("Behaviour: none, a comma"), "required", title="docs: the tone", branch="docs/tone")[0] == 0
+
+
+def test_c9_documentation_nobody_follows_stays_documentation(tmp_path):
+    root = repo(tmp_path, {"README.md": "Hi.\n", "docs/guide.md": "Hi.\n", "skills/write/SKILL.md": "Hi.\n"})
+    code, out = check(root, body(), title="docs: the guide")
+    assert code == 0, out
+
+
+def test_c9_a_kind_says_which_of_its_files_an_agent_follows(tmp_path):
+    """A plugin for coding agents ships its skills, agents, commands and
+    rules: its kind's pack names them, whoever says the kind."""
+    skill = {"skills/write/SKILL.md": "Write.\n", "docs/guide.md": "Hi.\n"}
+    root = repo(tmp_path, skill)
+    code, out = check(root, body(), title="docs(write): words", KIND="ai-agent-plugin")
+    assert code == 1 and "skills/write/SKILL.md" in out and "docs/guide.md" not in out, out
+    code, out, _ = conventions(root, body(), "required", title="docs(write): words", branch="docs/words", KIND="ai-agent-plugin")
+    assert code == 1 and "skills/write/SKILL.md" in out, out
+    # Not given: the base's policy says it, never the change's own.
+    policy = {".github/review-policy.yml": "kind: ai-agent-plugin\n"}
+    for n, (base, change, want) in enumerate(((policy, skill, 1), ({}, {**skill, "README.md": "x"}, 0))):
+        (tmp_path / str(n)).mkdir()
+        assert check(repo(tmp_path / str(n), change, {**BASE, **base}), body())[0] == want
+    # Nor there: repos.yml's entry of the repository.
+    known = yaml.safe_load((ROOT / "repos.yml").read_text(encoding="utf-8"))["repos"]
+    name = next(n for n, r in sorted(known.items()) if [k["kind"] for k in r.get("kinds") or []] == ["ai-agent-plugin"])
+    assert check(root, body(), GITHUB_REPOSITORY=f"acme/{name}")[0] == 1
+
+
+def test_c9_a_kind_that_is_none_is_refused(tmp_path):
+    root = repo(tmp_path, {"README.md": "Hi.\n"})
+    for kind in ("../../etc", "no-such-kind"):
+        assert check(root, body(), KIND=kind)[0] == 2, kind
+
+
 # --- the contracts ----------------------------------------------------------------
 
 def test_parse_gives_the_requirements_in_order_with_their_scenarios():

@@ -66,6 +66,24 @@ When the test of a described requirement changed, a `none` line that quotes that
 - **THEN** nothing is asked of that one, and any other whose test changed is still an error
 - **TEST** `tests/workflows/test_openspec_check.py` `test_c3_a_none_that_quotes_a_requirement_answers_for_that_one`
 
+### Requirement: What an agent follows is behaviour, never documentation
+A change to a file an agent or the review follows (AGENTS.md, CLAUDE.md, a rule, a `.claude/` agent, command or skill, a review profile, a page of `docs/` read as rules, and the files the pack of the repository's kind names in `instructions:`) SHALL count as a change of behaviour, whatever its format and whatever the pull request's title says.
+
+#### Scenario: A docs title on a rule
+- **WHEN** a pull request titled `docs` changes a rule and no requirement
+- **THEN** the check gives an error that says the file is what an agent follows, not documentation
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c9_a_rule_an_agent_follows_is_behaviour_whatever_the_title_says`
+
+#### Scenario: A skill of a plugin for coding agents
+- **WHEN** a repository of the kind `ai-agent-plugin` changes one of its skills
+- **THEN** it counts as behaviour, by the kind's own list
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c9_a_kind_says_which_of_its_files_an_agent_follows`
+
+#### Scenario: Other documentation
+- **WHEN** a pull request changes a guide no agent follows
+- **THEN** nothing is asked
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c9_documentation_nobody_follows_stays_documentation`
+
 ### Requirement: The setting says whether an error fails
 Where `behaviour-description` is `required` an error of the check SHALL fail the conventions check; while it is `warn` it SHALL be a warning and the check SHALL pass. The value is the repository's in `repos.yml`, else the organisation's in `org.yml`, and any other value is an error.
 

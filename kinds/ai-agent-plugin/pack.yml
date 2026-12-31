@@ -71,6 +71,15 @@ security:
   rules: []
   exclude: []
 
+# Which of the kind's files an agent follows (#2039, scripts/openspec.py),
+# beside the organisation's (policy/behaviour.yml `instructions`): what the
+# plugin ships for the agent to read is its behaviour, never documentation.
+instructions:
+  - "skills/**"
+  - "agents/**"
+  - "commands/**"
+  - "rules/**"
+
 # How detection recognises a repository of this kind (#191,
 # scripts/detect.py): one of `any-files`, the manifests of tools.yml, from
 # the repository's root. Detection only proposes: repos.yml says what a
