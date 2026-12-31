@@ -955,10 +955,16 @@ def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expec
 
 
 def release_pull(p):
-    """The release pull request's title, branch and body. Pure."""
-    version, major = p["version"], p["major"]
-    return {"title": f"chore: release {version}", "branch": f"chore/release-{version}",
-            "body": f"{MARK}\nThe release lane's release of {version}: every release scenario passed at `{major}-next`.\n"}
+    """The release pull request's title, branch and body. The body names the
+    range its changelog lists (#2002): the previous version to the commit the
+    scenarios tried, which the review compares it with. It is written before
+    the merge, so it says both commits `release` may tag. Pure."""
+    version, major, previous, sha = p["version"], p["major"], p["previous"], p["sha"]
+    body = (f"{MARK}\nThe release lane's release of {version}: every release scenario passed at `{major}-next`.\n\n"
+            f"The tag `{version}` points at `{sha}`, the commit the scenarios tried; or, only if nothing merged after that commit, "
+            f"at this pull request's merge, which adds `CHANGELOG.md` alone to it. "
+            f"The changelog's new section lists what merged since the previous version, `{previous}`: `{previous}..{sha}`.\n")
+    return {"title": f"chore: release {version}", "branch": f"chore/release-{version}", "body": body}
 
 
 def engine_post():
