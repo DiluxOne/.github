@@ -1946,12 +1946,37 @@ def check_runs(rd, repo, sha_, required=()):
             or (r.get("name"), (r.get("app") or {}).get("id")) in required]
 
 
+# A note in parentheses after a space, with parentheses of its own or not,
+# closed or not: `tests/a.py (one, two)`. `app/(shop)/a.test.ts` has none.
+TEST_NOTE = re.compile(r"\s\((?:[^()]|\([^()]*\))*(?:\)|$)")
+# "e.g.", "i.e.": without its last full stop it would read as a file.
+ABBREVIATION = re.compile(r"(?:[A-Za-z]\.)+")
+
+
+def named_tests(line):
+    """#2018: the paths LINE, what follows a checklist's `Test:`, names, in
+    order and once each: the first word of each item between commas, its
+    notes in parentheses left out, and without the backquotes around it nor
+    the commas and full stops after it (#2017). An item after the first
+    counts only when that word ends in a file extension and is no
+    abbreviation: else it is a note's words."""
+    out = []
+    for i, item in enumerate(TEST_NOTE.sub(" ", line).split(",")):
+        written = (item.split() or [""])[0]
+        word = written.lstrip("`").rstrip("`,.")
+        if not word or word in out:
+            continue
+        if i == 0 or (re.search(r"\.[A-Za-z]\w*$", word) and not ABBREVIATION.fullmatch(written)):
+            out.append(word)
+    return out
+
+
 def _validate(rd, flow_test):
     """VALIDATE(row, criterion) on main: the part's merged pull request
-    names the criterion's test (its checklist's `Test:`), the test exists
-    on main, and the checks main requires (every check when it requires
-    none) concluded success at the merge commit. None when GitHub cannot be
-    asked."""
+    names the criterion's tests (its checklist's `Test:`), every test it
+    names exists on main, and the checks main requires (every check when it
+    requires none) concluded success at the merge commit. None when GitHub
+    cannot be asked."""
     required = {}  # each repository's required checks, read once a pass
 
     def validate(row, cid):
@@ -1963,15 +1988,16 @@ def _validate(rd, flow_test):
             pr = rd.api(f"repos/{repo}/pulls/{prs[-1]['number']}", repo)
             body = str(pr.get("body") or "")
             if cid == "flow":
-                test = flow_test
+                tests = [flow_test] if flow_test else []
             else:
-                m = re.search(rf"\*\*{re.escape(cid)}\*\*.*?\n\s*Test:\s*(\S+)", body)
-                test = m.group(1) if m else ""
-            if not test:
+                m = re.search(rf"\*\*{re.escape(cid)}\*\*.*?\n\s*Test:([^\n]*)", body)
+                tests = named_tests(m.group(1)) if m else []
+            if not tests:
                 return False
             default = rd.api(f"repos/{repo}", repo).get("default_branch") or "main"
             try:
-                rd.api(f"repos/{repo}/contents/{test}?ref={default}", repo)
+                for test in tests:
+                    rd.api(f"repos/{repo}/contents/{test}?ref={default}", repo)
             except RuntimeError as exc:
                 if "404" in str(exc):
                     return False
