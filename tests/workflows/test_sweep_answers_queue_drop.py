@@ -53,6 +53,16 @@ if "-X" in args and "POST" in args and "/rerun" in line:
         if path in line:
             print(error, file=sys.stderr)
             sys.exit(1)
+# The jobs of a run, and the default branch's head with its own run.
+if args[:1] == ["api"] and "jobs" in data and args[1].startswith("repos/o/r/actions/runs/") and "/jobs" in args[1]:
+    say([{"jobs": data["jobs"].get(args[1].split("/")[5], [])}])
+if args == ["api", "repos/o/r"]:
+    say({"default_branch": "main"})
+if args == ["api", "repos/o/r/commits/main"]:
+    say({"sha": "m" * 40})
+if "actions/runs?head_sha=" + "m" * 40 in line:
+    runs = data.get("main_runs", [])
+    say([{"workflow_runs": runs, "total_count": len(runs)}] if "--slurp" in args else {"workflow_runs": runs, "total_count": len(runs)})
 ''' + BASE
 
 
@@ -246,6 +256,57 @@ def test_1935_a_running_red_job_with_no_drop_to_answer_is_as_before(tmp_path):
         ran = red(tmp_path / str(i), {"/rerun": RUNNING}, where=where, labels=labels)
         log = ran.stdout + ran.stderr
         assert ran.code == 0 and len(reruns(ran)) == 1 and not continues(ran) and not merges(ran), log
+
+
+def own_red(tmp_path, refused, where=None, **answers):
+    """One pass over #5, dropped, with a check of the repository's own red at
+    its head, in a run still going, that passes on the default branch."""
+    job = {"id": 1, "name": "unit", "status": "completed", "workflow_name": "CI"}
+    return sweep(tmp_path, where or node(JOINED, left()), [group()], rerun_refused=refused,
+                 **{"checks": [check(1, "failure")], "runs": [dict(wf_run(1), status="in_progress", conclusion=None)],
+                    "main_runs": [dict(wf_run(2), event="push", conclusion="success")],
+                    "jobs": {"901": [dict(job, conclusion="failure")], "902": [dict(job, id=2, conclusion="success")]},
+                    "log": "##[error]Expected: 121, Received: 100", **answers})
+
+
+def test_1934_c1_a_drop_is_answered_while_the_run_of_its_own_red_check_still_goes(tmp_path):
+    ran = own_red(tmp_path, {"/rerun": RUNNING})
+    log = ran.stdout + ran.stderr
+    assert ran.code == 0 and len(reruns(ran)) == 1 and "already running" in log, log
+    assert len(continues(ran)) == 1 and not merges(ran), log
+    # The queue's round, not the own check's: it reads the queue's failure.
+    assert board(tmp_path, 5).get("queue_fix", {}).get("head") == HEAD and not board(tmp_path, 5).get("own_fix_head"), log
+
+
+def test_1934_c2_that_drop_already_answered_gets_no_second_round(tmp_path):
+    assert len(continues(own_red(tmp_path, {"/rerun": RUNNING}))) == 1
+    first = board(tmp_path, 5).get("queue_answered")
+    again = own_red(tmp_path, {"/rerun": RUNNING})
+    log = again.stdout + again.stderr
+    assert again.code == 0 and len(reruns(again)) == 1 and not continues(again) and not merges(again), log
+    assert first and first["head"] == HEAD and board(tmp_path, 5)["queue_answered"] == first, log
+
+
+def test_1934_c3_one_never_dropped_starts_nothing_while_that_run_goes(tmp_path):
+    ran = own_red(tmp_path, {"/rerun": RUNNING}, where=node())
+    log = ran.stdout + ran.stderr
+    assert ran.code == 0 and len(reruns(ran)) == 1 and "already running" in log, log
+    assert not continues(ran) and not merges(ran) and not board(tmp_path, 5).get("queue_answered"), log
+
+
+def test_1934_c4_an_ended_run_with_a_re_run_left_runs_again_first(tmp_path):
+    ran = own_red(tmp_path, {}, runs=[dict(wf_run(1), conclusion="failure")])
+    log = ran.stdout + ran.stderr
+    assert ran.code == 0 and [c[-1] for c in reruns(ran)] == ["repos/o/r/actions/jobs/1/rerun"], log
+    assert not continues(ran) and not merges(ran) and "dropped:" not in ran.stdout, log
+
+
+def test_1934_an_own_red_check_with_no_step_leaves_the_drop_as_before(tmp_path):
+    # A check at the head that cannot be read: no step, whatever the drop.
+    ran = own_red(tmp_path, {}, checks=[dict(check(1, "failure"), name="")])
+    log = ran.stdout + ran.stderr
+    assert ran.code == 0 and "o/r#5: nothing: its checks could not be read" in ran.stdout, log
+    assert not reruns(ran) and not continues(ran) and not merges(ran) and "dropped:" not in ran.stdout, log
 
 
 def test_a_drop_of_an_unaccepted_issue_is_held(tmp_path):
