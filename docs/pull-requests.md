@@ -91,8 +91,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    description's required sections, no "Generated with" footer, relative doc
    links, a change of behaviour with the requirement of `openspec/` that
    describes it, or a line `Behaviour: none, <reason>` under What changes,
-   each requirement it adds or changes with tests that are there, one of
-   them touched, and an `openspec/` its own validator takes (#2039, #2040, [`scripts/openspec.py`](../scripts/openspec.py), the rule
+   each requirement it adds or changes with a name that is no issue's nor
+   criterion's and tests that are there, one of them touched, and an
+   `openspec/` its own validator takes (#2039, #2040,
+   [`scripts/openspec.py`](../scripts/openspec.py), the rule
    [behaviour-description](../rules/behaviour-description.md); a warning
    while org.yml `behaviour-description` is `warn`), a `docs` title that
    changes only documentation (the

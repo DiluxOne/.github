@@ -659,6 +659,37 @@ def test_c8_the_validator_is_pinned_and_the_workflows_run_it():
     assert "scripts/openspec/**" in person
 
 
+# --- C10: a requirement is named by what the product does ------------------------
+
+def test_c10_a_requirement_named_by_an_issue_or_a_criterion_is_refused(tmp_path):
+    names = ("It greets as #12 asks", "acme/product#12", "Issue 12: greetings", "issue #12", "What https://github.com/acme/product/issues/12 asks",
+             "C1", "It greets (C10)", "Criterion 1", "The criterion C2 holds")
+    named = [GREETS.replace("It greets a person by name", name) for name in names]
+    root = repo(tmp_path, {**SHOUT, SPEC: described(*named, LEAVES)})
+    code, out = check(root, body())
+    said = findings(out, "error")
+    assert code == 1 and len(said) == len(names), out
+    for name, text in zip(names, said):
+        assert f'"{name}"' in text and SPEC in text and "what the product does" in text, text
+    code, out, kept = conventions(root, body(), "required")
+    assert code == 1 and len(kept.splitlines()) == len(names), out
+
+
+def test_c10_a_corrected_line_never_answers_for_a_name(tmp_path):
+    root = repo(tmp_path, {SPEC: described(GREETS.replace("It greets a person by name", "C1"), LEAVES)})
+    code, out = check(root, body('Behaviour: corrected "C1", it greets'))
+    assert code == 1 and '"C1"' in only(out, "error"), out
+
+
+def test_c10_a_name_that_lasts_is_taken(tmp_path):
+    """Numbers, letters and issues that are the product's own, and a scenario
+    named as it likes: only a requirement's name is read."""
+    names = ("It greets 12 people at once", "An issue is greeted once", "The A4 and the AC12 pages", "The colour #12ab34 is kept", "Every criterion is ticked", "In C# 12")
+    named = [GREETS.replace("It greets a person by name", name).replace("A name is given", "C1 of #12") for name in names]
+    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(*named, LEAVES)}), body())
+    assert code == 0 and not findings(out, "error"), out
+
+
 # --- C9: what an agent follows is behaviour, never documentation ---------------
 
 def test_c9_a_rule_an_agent_follows_is_behaviour_whatever_the_title_says(tmp_path):
@@ -790,6 +821,7 @@ def test_this_repositorys_own_description_holds():
         assert "\n## Purpose\n" in text and "\n## Requirements\n" in text, path
         requirements = mod.parse(text)
         assert requirements, path
+        assert not [r["name"] for r in requirements if re.search(r"#\d|\bC\d+\b", r["name"])], path
         for scenario in [s for r in requirements for s in r["scenarios"]]:
             assert scenario["tests"], scenario["name"]
             for file, name in scenario["tests"]:

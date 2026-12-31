@@ -73,6 +73,7 @@ A test of what the engine reads from GitHub runs on [`tests/workflows/fake_githu
 | Changes the test of a described requirement, and not the requirement | An error that names it, though another requirement changed. The block of the test counts, not its file: a new test beside it does not. |
 | Changes behaviour, and no requirement at all | An error that names the requirements whose text or test names a changed file, or says how to add the first one. |
 | Changes behaviour and a requirement, with no described test left behind | Passes, once the requirement holds as the next rows ask. Whether the words are true is the review's. |
+| Adds or changes a requirement whose name has an issue's number (`#12`, `issue 12`) or a criterion's id (`C1`) | An error: the name says what the product does. A scenario's name is not read. |
 | Adds or changes a requirement that has no scenario, or a scenario with no `TEST` line | An error that names the scenario and gives the form of the line. |
 | Adds or changes a requirement with a test whose file is not at the head, or whose name is not in it as plain text | An error that names the scenario and the test. The file is a path from the root; one over 2 MB cannot be read, and is an error too. |
 | Adds or changes a requirement and none of its tests | An error, unless `Behaviour: corrected "<requirement>", <what the code does>` names it. The block of the test counts; where the name is plain text with no block (a shell case), its file. |

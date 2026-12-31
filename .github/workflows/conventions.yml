@@ -33,11 +33,13 @@ name: Conventions
 # of behaviour changes the requirement that describes it in openspec/, or
 # says why there is none to change (rules/behaviour-description.md, #2039,
 # scripts/openspec.py, read from git, nothing of the pull request run), and
-# that each requirement it adds or changes names tests that are there, one of
-# them touched, and OpenSpec's own validator takes the description (#2040,
-# pinned in scripts/openspec/, installed from npm only when openspec/
-# changed, with nothing of the job in its environment): a warning while `behaviour-description` is `warn` (org.yml, repos.yml), a
-# failure where it is `required`.
+# that each requirement it adds or changes has a name that is no issue's nor
+# criterion's, and names tests that are there, one of them touched, and
+# that OpenSpec's own validator takes the description (#2040, pinned in
+# scripts/openspec/, installed from npm only when openspec/ changed, with
+# nothing of the job in its environment): a warning while
+# `behaviour-description` is `warn` (org.yml, repos.yml), a failure where it
+# is `required`.
 # The checks themselves are scripts/conventions.sh,
 # which scripts/local-review.sh runs before a pull request is opened. Plus a docs check whenever the caller runs (pull requests and
 # pushes to main): relative Markdown links resolve, no retired product

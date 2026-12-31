@@ -53,6 +53,19 @@ Each scenario of a requirement a pull request adds or changes SHALL name at leas
 - **THEN** its requirements are asked the same
 - **TEST** tests/workflows/test_openspec_check.py::test_c4_it_is_asked_when_only_the_description_changed
 
+### Requirement: A requirement is named by what the product does
+The name of a requirement a pull request adds or changes SHALL hold no issue number (`#12`, `issue 12`, a link to one) and no criterion id (`C1`, `criterion 1`): the check SHALL give an error that names it. The name of a scenario is not read, and no line of the description answers for a name.
+
+#### Scenario: Named by an issue or a criterion
+- **WHEN** a requirement is named by an issue's number or a criterion's id
+- **THEN** the check refuses it, and says to name it by what the product does
+- **TEST** tests/workflows/test_openspec_check.py::test_c10_a_requirement_named_by_an_issue_or_a_criterion_is_refused
+
+#### Scenario: A number of the product's own
+- **WHEN** the name has a number or a word that is neither, as "It greets 12 people at once"
+- **THEN** it is taken
+- **TEST** tests/workflows/test_openspec_check.py::test_c10_a_name_that_lasts_is_taken
+
 ### Requirement: A requirement changes with one of its tests
 A pull request that adds or changes a requirement SHALL touch at least one of the tests it names: the block of the test, or its file where the name is plain text with no block. When it touches none, the check SHALL give an error, unless a line `Behaviour: corrected "<requirement>", <what the code does>` under What changes names that requirement.
 

@@ -31,7 +31,7 @@ name as that file has it, to the end of the line:
         warning. The repository is GITHUB_REPOSITORY, else its remote's
         name, else its folder's.
         Each requirement added or changed is asked for more, whatever files
-        changed: a scenario, a TEST line in every scenario, whose file is at
+        changed: a name with no issue number nor criterion id, a scenario, a TEST line in every scenario, whose file is at
         the head and has the test's name, and one of its tests touched by
         the change, unless a line `Behaviour: corrected "<requirement>",
         <what the code does>` names it. At most 20 findings are printed, the
@@ -95,6 +95,9 @@ NAMED, FINDINGS = 5, 20
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 TEST = re.compile(r"- \*\*TEST\*\* +([^`\s][^`]*?)(?<!\s)::(\S.*)$")
+# What names a requirement by who asked for it, not by what the product does:
+# an issue's number (#12, issue 12, /issues/12) or a criterion's id (C1).
+PASSING = re.compile(r"#\d+\b|(?i:\bissues?[ /]#?\d+)\b|\bC\d+\b|(?i:\bcriteri(?:on|a) \d+)\b")
 FORM = "- **TEST** <file>::<name>"
 LINE = re.compile(r"(?:- )?Behaviour: (?:(none),|(corrected|removed) \"(.+?)\",)[ \t]*(\S.*)$")
 QUOTED = re.compile(r'"(.+?)"')
@@ -522,7 +525,7 @@ def corrected(name, lines):
 
 def held(written, changed, body, read_base, read_head):
     """The errors, in order, of the requirements WRITTEN, those the change
-    adds or alters (#2040): each has a scenario, each scenario a TEST line,
+    adds or alters (#2040): each has a name that lasts and a scenario, each scenario a TEST line,
     each test is there at the head, and the change touched one of them or
     the description BODY says the requirement was corrected. Pure but for
     the two readers."""
@@ -530,6 +533,10 @@ def held(written, changed, body, read_base, read_head):
     rule = "(rules/behaviour-description.md)"
     for r in written:
         where, there = f"\"{clean(r['name'])}\" ({clean(r['path'])})", []
+        passing = PASSING.search(" ".join(r["name"].split()))
+        if passing:
+            out.append(f"The requirement {where} is named by {clean(passing.group(0))}, an issue's number or a criterion's id, which says nothing once the "
+                       f"issue is closed: name it by what the product does {rule}.")
         if not r["scenarios"]:
             out.append(f"The requirement {where} has no scenario: add a `#### Scenario: <name>` with a line `{FORM}` for each test that proves it {rule}.")
         for scenario in r["scenarios"]:
@@ -784,6 +791,9 @@ def self_test():
     ok("corrected: only the one it names, with its quotes too", [corrected(n, behaviour_lines(f"## What changes\n\nBehaviour: corrected {said}\n")) for n, said in
                                                                  (("A thing", '"A thing", x'), ("A thing", '"A", x'), ('A "b", c', '"A "b", c", x'), ('A "b", c', '"A "b", c",'))],
        [True, False, True, False])
+    ok("PASSING: an issue's number or a criterion's id, never a number of the product's", [bool(PASSING.search(n)) for n in
+                                                                                         ("a/b#12", "Issues 12", "CRITERION 1", "C1", "C1x", "AC1", "#1a", "12 issues", "c1")],
+       [True, True, True, True, False, False, False, False, False])
     ok("few: the rest counted, an error among them kept one", [few([("warning", "w")] * FINDINGS + rest)[-1] for rest in ([], [("warning", "w")], [("error", "e")])],
        [("warning", "w"), ("warning", "And 1 more like these."), ("error", "And 1 more like these.")])
     def unread(call):
