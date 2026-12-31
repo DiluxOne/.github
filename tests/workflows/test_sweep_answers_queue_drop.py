@@ -294,6 +294,13 @@ def test_1934_c3_one_never_dropped_starts_nothing_while_that_run_goes(tmp_path):
     assert not continues(ran) and not merges(ran) and not board(tmp_path, 5).get("queue_answered"), log
 
 
+def test_1934_c4_an_ended_run_with_a_re_run_left_runs_again_first(tmp_path):
+    ran = own_red(tmp_path, {}, runs=[dict(wf_run(1), conclusion="failure")])
+    log = ran.stdout + ran.stderr
+    assert ran.code == 0 and [c[-1] for c in reruns(ran)] == ["repos/o/r/actions/jobs/1/rerun"], log
+    assert not continues(ran) and not merges(ran) and "dropped:" not in ran.stdout, log
+
+
 def test_1934_an_own_red_check_with_no_step_leaves_the_drop_as_before(tmp_path):
     # A check at the head that cannot be read: no step, whatever the drop.
     ran = own_red(tmp_path, {}, checks=[dict(check(1, "failure"), name="")])
