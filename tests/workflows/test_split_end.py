@@ -330,6 +330,16 @@ def test_a_run_of_any_other_event_that_ended_badly_does_not_count():
             assert met([], listed, head_runs=[ran(4), ran(2, conclusion)]) is True, (event, conclusion)
 
 
+def test_a_run_of_any_other_event_in_progress_is_not_waited_for():
+    # C2: at the merge commit and at the head; the code's own is, as before.
+    for event in NAMED + UNNAMED:
+        listed = [(1, "push"), (2, event), (4, "pull_request")]
+        assert met([ran(1), ran(2, None)], listed) is True, event
+        assert met([ran(1, None), ran(2)], listed) is None, event
+        assert met([], listed, head_runs=[ran(4), ran(2, None)]) is True, event
+        assert met([], listed, head_runs=[ran(4, None), ran(2)]) is None, event
+
+
 def test_an_issue_comment_s_round_is_left_out_too():
     listed = [(1, "push"), (2, "issue_comment")]
     assert met([ran(1), ran(2, None)], listed) is True
