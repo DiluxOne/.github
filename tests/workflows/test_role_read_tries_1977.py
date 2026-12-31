@@ -83,3 +83,24 @@ def test_c1_a_read_that_answers_after_a_502_says_the_person_may(tmp_path):
         assert "@ana may add `accepted` (admin" in ran.stdout
         assert reads == failures + 1
         assert ran.stderr.count("::warning::") == failures, ran.stderr
+
+
+def test_c2_a_502_on_the_3_tries_is_not_read_never_no_access(tmp_path):
+    ran, reads = may(tmp_path, BAD)
+    assert ran.returncode == 2, (ran.stdout, ran.stderr)
+    assert "@ana's role could not be read on 3 tries: HTTP 502" in ran.stdout
+    assert "no access" not in ran.stdout + ran.stderr
+    assert reads == 3
+    # Nor any other failure that says nothing about the person: a 401 (the
+    # token's), and a gh that got no answer at all.
+    for answer, said in ((failed("401 Unauthorized"), "HTTP 401"), ([1, "", "error connecting to api.github.com\n"], "no HTTP status")):
+        ran, reads = may(tmp_path, answer)
+        assert (ran.returncode, reads) == (2, 3), (ran.stdout, ran.stderr)
+        assert f"@ana's role could not be read on 3 tries: {said}" in ran.stdout
+        assert "no access" not in ran.stdout + ran.stderr
+
+
+def test_c2_the_waiting_gh_ends_inside_the_callers_timeout(tmp_path):
+    # Where `gh` is gh-wait.sh, it tries each 5xx DX_SERVER_TRIES times.
+    _, reads, _ = deciders(tmp_path, ["may", "accepted", "ana"], {"ana": [BAD]}, DX_SERVER_TRIES="4")
+    assert [c["tries"] for c in reads] == ["3"] * 3

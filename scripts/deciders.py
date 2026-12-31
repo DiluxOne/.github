@@ -403,11 +403,11 @@ def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
             if isinstance(data, dict):
                 return str(data.get("role_name") or "none")
             said = "its answer is no JSON object"
-        failure = f"GitHub did not answer what access @{login} has ({f'HTTP {status}' if status else 'no HTTP status'})" + (f": {said}" if said else "")
+        failure = (f"HTTP {status}" if status else "no HTTP status") + (f": {said}" if said else "")
         if tried == ROLE_READS:
-            raise RuntimeError(failure)
+            raise RuntimeError(f"@{login}'s role could not be read on {ROLE_READS} tries: {failure}")
         wait = _backoff() * 2 ** (tried - 1)
-        print(f"::warning::{failure}; try {tried} of {ROLE_READS}, again in {wait}s", file=sys.stderr)
+        print(f"::warning::@{login}'s role could not be read (try {tried} of {ROLE_READS}, again in {wait}s): {failure}", file=sys.stderr)
         sleep(wait)
 
 
@@ -563,14 +563,14 @@ def self_test():
     def failed_with(line):
         return 1, f"HTTP/2.0 {line}\r\ncontent-type: text/html\r\n\r\nno", f"gh: HTTP {line[:3]}\n"
     bad, silent, garbled = failed_with("502 Bad Gateway"), (1, "", "error connecting to api.github.com\n"), (0, "HTTP/2.0 200 OK\r\n\r\n<html>", "")
-    said = "GitHub did not answer what access @ana has"
+    said = "@ana's role could not be read on 3 tries"
     check("#1977: a 502 is read again, after a wait, and the admin is one", role_of(bad, admin), ("admin", 2, [5]))
     check("#1977: and a third time, after twice that wait", role_of(bad, bad, admin), ("admin", 3, [5, 10]))
-    check("#1977: a 502 on the 3 tries is no answer, its status named, never no role", role_of(bad, bad, bad, admin), (("RuntimeError", f"{said} (HTTP 502): gh: HTTP 502"), 3, [5, 10]))
-    check("#1977: no status line is no answer", role_of(silent, silent, silent), (("RuntimeError", f"{said} (no HTTP status): error connecting to api.github.com"), 3, [5, 10]))
-    check("#1977: a 200 that cannot be read is no answer", role_of(garbled, garbled, garbled), (("RuntimeError", f"{said} (HTTP 200): its answer is no JSON object"), 3, [5, 10]))
+    check("#1977: a 502 on the 3 tries is no answer, its status named, never no role", role_of(bad, bad, bad, admin), (("RuntimeError", f"{said}: HTTP 502: gh: HTTP 502"), 3, [5, 10]))
+    check("#1977: no status line is no answer", role_of(silent, silent, silent), (("RuntimeError", f"{said}: no HTTP status: error connecting to api.github.com"), 3, [5, 10]))
+    check("#1977: a 200 that cannot be read is no answer", role_of(garbled, garbled, garbled), (("RuntimeError", f"{said}: HTTP 200: its answer is no JSON object"), 3, [5, 10]))
     check("#1977: nor is a 200 with no body, or one that is a list", [role_of(a, admin) for a in ((0, "HTTP/2.0 200 OK\r\n\r\n", ""), (0, "HTTP/2.0 200 OK\r\n\r\n[]", ""))], [("admin", 2, [5])] * 2)
-    check("#1977: a 401 is the token's, not the person's: no answer", role_of(*[failed_with("401 Unauthorized")] * 3), (("RuntimeError", f"{said} (HTTP 401): gh: HTTP 401"), 3, [5, 10]))
+    check("#1977: a 401 is the token's, not the person's: no answer", role_of(*[failed_with("401 Unauthorized")] * 3), (("RuntimeError", f"{said}: HTTP 401: gh: HTTP 401"), 3, [5, 10]))
     check("#1977: a 403, a 404 and a 422 are answers: no role, read once",
           [role_of(failed_with(line), admin) for line in ("403 Forbidden", "404 Not Found", "422 Unprocessable Entity")], [("none", 1, [])] * 3)
     limited = (1, "HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n\r\n{}", "gh: API rate limit exceeded\n")
