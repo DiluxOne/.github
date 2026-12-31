@@ -3,9 +3,9 @@ evidence, as #1391 decides the autopilot's pull requests: the review not
 blocking, a second review when a reason holds, the required checks green.
 A major, a type that cannot be read, a commit that is not Dependabot's and
 a bump that changes the engine's controls stay a person's, and
-DiluxOne/.github's own are decided as before. #1943: a Composer bump whose
-commit names no update type is typed from composer.json at the base. The
-steps run as written,
+DiluxOne/.github's own are decided as before. #1943, #1942: a Composer bump
+whose commit names no update type is typed from composer.json at the base,
+by the plain numbers of the forms accepted there. The steps run as written,
 with the real `dependabot-decide` and `second-asked`, gh and git stood in."""
 import importlib.util
 import json
@@ -412,11 +412,9 @@ def test_1943_another_ecosystems_name_is_not_composers_platform():
 def test_1943_the_group_decides_as_before_and_the_manifest_is_read_once():
     two = requires({"vimeo/psalm": "^7.53.0", "a/one": "^6.20"})
     assert from_base([bare(("vimeo/psalm", "7.54.0"), ("a/one", "6.20.1"))], two) == ((MINOR, ""), ["composer.json"])
-    assert from_base([bare(("vimeo/psalm", "7.54.0"), ("a/one", "7.4.0"))], two)[0] == (MAJOR, "")
     assert from_base([bare(("vimeo/psalm", "7.53.1"), typed=[MINOR])])[0] == (MINOR, "")
-    # One unknown is a person's, and hides no major.
+    # One unknown is a person's.
     assert from_base([bare(("vimeo/psalm", "7.54.0"), ("a/other", "1.0.1"))])[0][0] == ""
-    assert from_base([bare(("a/one", "7.4.0"), ("a/other", "1.0.1"))], two)[0] == (MAJOR, "")
     # YAML reads an unquoted 7.60 as the number 7.6.
     assert from_base([bare(("vimeo/psalm", "7.60"))])[0][0] == ""
 
@@ -518,6 +516,22 @@ def test_1942_c4_a_name_the_manifest_does_not_spell_the_same_is_unknown(name, ma
 def test_1942_c4_the_step_leaves_a_form_not_accepted_to_a_person(tmp_path):
     ran = decision(tmp_path, commits=[bare(("vimeo/psalm", "7.54.0"))], files=COMPOSER, composer=requires({"vimeo/psalm": "^7"}))
     assert merged(ran) == [] and "no known type" in person_for(ran)[0]
+
+
+@pytest.mark.parametrize("deps, typed", [
+    ([("vimeo/psalm", "7.54.0"), ("a/one", "7.4.0")], []), ([("a/one", "7.4.0"), ("vimeo/psalm", "7.54.0")], []),
+    ([("a/zero", "0.5.0"), ("a/one", "7.4.0")], []), ([("vimeo/psalm", "7.54.0"), ("a/zero", "1.0.0")], []),
+    # One with no known type hides no major, and a type Dependabot wrote counts too.
+    ([("a/one", "7.4.0"), ("a/other", "1.0.1")], []), ([("a/one", "7.4.0")], [PATCH]), ([("vimeo/psalm", "7.54.0")], [MAJOR])])
+def test_1942_c5_one_major_makes_the_whole_pull_request_a_major(deps, typed):
+    several = requires({"vimeo/psalm": "^7.53.0", "a/one": "^6.20"}, require={"a/zero": "^0.4.0"})
+    assert from_base([bare(*deps, typed=typed)], several) == ((MAJOR, ""), ["composer.json"])
+
+
+def test_1942_c5_the_step_leaves_a_group_with_a_major_to_a_person(tmp_path):
+    group = [bare(("vimeo/psalm", "7.54.0"), ("a/one", "7.4.0"))]
+    ran = decision(tmp_path, commits=group, files=COMPOSER, composer=requires({"vimeo/psalm": "^7.53.0", "a/one": "^6.20"}))
+    assert merged(ran) == [] and "major version" in person_for(ran)[0]
 
 
 def test_c4_no_permission_is_widened():
