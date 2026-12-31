@@ -3625,6 +3625,17 @@ def check_wait_due(board, head):
             and _merge_method().pending_names(asked, not_run=True) is not None)
 
 
+def check_wait_missing(board, head, rollup):
+    """The checks the board's decision at HEAD waited for (`check_wait`)
+    that have no check run in the head's ROLLUP (#1968, merge-method.py
+    not_created): while another run of the head is going (runs_going) they
+    may still come, and a decision taken before would spend the head's one
+    re-run (`check_wait_rerun_head`) to wait again. Pure."""
+    board = board if isinstance(board, dict) else {}
+    names = board.get("check_wait") if board.get("check_wait_head") == head and board.get("decision") == "wait" else None
+    return _merge_method().not_created(rollup, [n for n in names if isinstance(n, str)] if isinstance(names, list) else [])
+
+
 def decision_rerun(pr, board, latest_ref, now=None):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
@@ -4537,7 +4548,10 @@ def sweep_decision_rerun(repo, latest_ref):
     whose new run decides it on the latest engine, instead of the job's
     re-run. A decision that waited for a required check (#1623,
     CHECK_WAIT_RERUN) is decided again once per head: the board records
-    `check_wait_rerun_head`, also when GitHub refuses the re-run. One that
+    `check_wait_rerun_head`, also when GitHub refuses the re-run. While
+    that check has no check run (#1968, check_wait_missing) and another
+    `pull_request` run of the head is going (runs_going), it is left to the
+    next sweep and nothing is marked; when the runs cannot be read too. One that
     ran at its head and left no outcome on the board (#1855,
     NO_OUTCOME_RERUN) is decided again once per head and release. A board
     edited by hand re-runs nothing
@@ -4615,6 +4629,20 @@ def sweep_decision_rerun(repo, latest_ref):
             failed.append(n)
             continue
         what, why = decision_rerun(node, st, latest_ref)
+        # #1968: the check it waited for does not exist yet: decided again
+        # only once no run of the head may still create it.
+        missing = check_wait_missing(st, head, rollup) if why == CHECK_WAIT_RERUN else []
+        if missing:
+            shown = ", ".join(f"`{c}`" for c in missing)
+            try:
+                going = runs_going(all_pages(gh, f"repos/{repo}/actions/runs?head_sha={head}&per_page=100", "workflow_runs"))
+            except (RuntimeError, ValueError, TypeError, AttributeError) as err:
+                print(f"::warning::#{n}: whether a run of its head may still create {shown} could not be read ({str(err)[:200]}); the next sweep tries again.")
+                failed.append(n)
+                continue
+            if going:
+                print(f"#{n}: nothing: its decision waits for {shown}, which a run of its head may still create: left to the next sweep.")
+                continue
         # #1663: this repository's pipeline calls its own files, not a
         # release's, so there the decision's job alone is enough.
         whole = why in RELEASE_RERUNS and not engine_repo(repo)
@@ -16650,6 +16678,9 @@ Clamp the value in Sum::add.
     wait1623 = {"check_wait": ["P"], "check_wait_head": "h1", "decision": "wait"}
     check("#1623 decision_rerun: a check wait, its head green, once per head, no release asked",
           [decision_rerun(green1623, b, "")[0] for b in (wait1623, dict(wait1623, check_wait_rerun_head="h1"))], ["rerun", ""])
+    check("#1968 check_wait_missing: the awaited checks with no check run at the head, none for another head's wait",
+          [check_wait_missing(b, "h1", green1623["commits"]["nodes"][0]["commit"]["statusCheckRollup"])
+           for b in (wait1623, dict(wait1623, check_wait=["P", "Q"]), dict(wait1623, check_wait=["Q"], check_wait_head="h0"), None)], [[], ["Q"], [], []])
     asked1623 = {"person_merges": "C1: `P` is pending at h1 (G6)", "person_merges_head": "h1", "decision": "person", "decision_ref": "r2"}
     check("#1623 C4 decision_rerun: a person asked only for a pending check, its head green, once per head; anything else not",
           [decision_rerun(green1623, b, "r2")[0] for b in (asked1623, dict(asked1623, check_wait_rerun_head="h1"),
