@@ -2,6 +2,28 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.72.2](https://github.com/DiluxOne/.github/releases/tag/v7.72.2) · 2026-12-31
+
+### Fixes
+
+- a part whose criterion names two test files opens an extra part of… ([#2036](https://github.com/DiluxOne/.github/pull/2036))
+- the bug reproduced from #1891 ([#2033](https://github.com/DiluxOne/.github/pull/2033))
+
+### Maintenance
+
+- release v7.72.1 ([#2044](https://github.com/DiluxOne/.github/pull/2044))
+
+## [7.72.1](https://github.com/DiluxOne/.github/releases/tag/v7.72.1) · 2026-12-31
+
+### Fixes
+
+- the bug reproduced from #2021 ([#2025](https://github.com/DiluxOne/.github/pull/2025))
+- the bug reproduced from #2017 ([#2019](https://github.com/DiluxOne/.github/pull/2019))
+
+### Maintenance
+
+- release v7.72.0 ([#2035](https://github.com/DiluxOne/.github/pull/2035))
+
 ## [7.72.0](https://github.com/DiluxOne/.github/releases/tag/v7.72.0) · 2026-12-31
 
 ### Features

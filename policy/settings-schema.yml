@@ -292,6 +292,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/agent-instructions.py]
       issue: "#1303"
       says: Whether agents work in a repository, so the coherence check asks it for an AGENTS.md carrying the organisation's block and a CLAUDE.md that points to it.
+    - key: repos.*.code-owners
+      default: none
+      org: any
+      repo: never
+      limit: "a list of CODEOWNERS lines, each `/path @owner`, none twice; never the catch-all"
+      read-by: [scripts/repos_conf.py, scripts/repos-config.py]
+      issue: "#2027"
+      says: "Lines of a repository's own at the end of its .github/CODEOWNERS, after the shared ones every repository gets (`files`): the sync writes them with it, so a line written straight into the file is taken off again."
     - key: repos.*.canary
       default: false
       org: any

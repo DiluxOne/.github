@@ -1,0 +1,46 @@
+# How long each fact of an item (scripts/facts.py, `FACTS`) may stay as it is
+# before its wait is overdue, in minutes (#1984). The table of the next step
+# takes these as data: a wait past its longest time is what a person hears
+# of, once, instead of a step asked of them for each new reason.
+#
+#   default             every fact that is not named here
+#   facts:
+#     <name>: <minutes>
+#     <name>: none                       no longest time: it waits on another
+#                                        issue, or on a person already asked
+#     <name>: {after-reset: <minutes>}   counted from the limit's reset, the
+#                                        fact's own value, not from its start
+#
+# `facts.waits()` reads it and refuses a name that is no fact.
+default: 180
+
+facts:
+  # A person was asked, or has it: nobody is asked twice.
+  needs_human: none
+  claimed: none
+  asked: none
+  accepted_by_decider: none
+  held: none
+  # Another issue's end.
+  blocked: none
+  parts_open: none
+  # Its lane answers in the job that runs when the issue opens.
+  accepted: 60
+  # As long as the acceptance's own job may still write the seal
+  # (SEAL_RECOVERY_MINUTES in scripts/autopilot.py).
+  prd_sealed: 120
+  # The hourly sweep runs the job again once the limit is over.
+  model_limited: {after-reset: 60}
+  rate_limited: {after-reset: 60}
+  infra_failed: 60
+  # A continue nothing took (CONTINUE_STALE_MINUTES there), a drop of the
+  # merge queue no round answered.
+  continue_asked: 60
+  dropped: 60
+  # GitHub works these out by itself, in minutes.
+  merge_state: 15
+  # A required check that gathers others has no run until they end.
+  required_started: 60
+  # As long as a round holds the merge (ROUND_HOLD_MINUTES in
+  # scripts/merge-method.py).
+  round_running: 180

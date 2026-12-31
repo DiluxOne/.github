@@ -1352,7 +1352,7 @@ def sync_files(repo, conf, block, dry, part="files"):
         if read(DEPENDABOT) != dependabot:
             wanted[DEPENDABOT] = dependabot
     else:
-        for path, content in (conf.get("files") or {}).items():
+        for path, content in repos_conf.files_of(conf, repo["name"]).items():
             if read(path) != content:
                 wanted[path] = content
         agents = read("AGENTS.md")
@@ -1437,7 +1437,9 @@ BOT_LOGINS = (org.BOT, org.APP)
 
 def files_sources(sha):
     """What a files run writes from at DiluxOne/.github's commit SHA:
-    {"files": repos.yml's `files`, "agents-block.md": its text}. A commit
+    {"files": repos.yml's `files`, "agents-block.md": its text}, and
+    "repos" with the entries that have CODEOWNERS lines of their own
+    (`code-owners`, #2027), where any has. A commit
     this checkout lacks (org-drift.yml's is shallow: HEAD alone) is fetched
     from its origin first (#1708). None when they still do not read: the
     caller cannot tell, and leaves the pull request as it is."""
@@ -1458,7 +1460,10 @@ def files_sources(sha):
         data = autonomy.parse_text(conf)
     except ValueError:
         return None
-    return {"files": data.get("files"), "agents-block.md": block} if isinstance(data, dict) else None
+    if not isinstance(data, dict):
+        return None
+    own = {name: {"code-owners": lines} for name, lines in repos_conf.names_with(data, "code-owners").items()}
+    return {"files": data.get("files"), "agents-block.md": block, **({"repos": own} if own else {})}
 
 
 def sync_issue(view):
@@ -1508,8 +1513,8 @@ def stale_shared_files(full, pr, wanted, conf, block):
                 # A read that fails is no verdict: closing a current pull
                 # request on it would replace it on every run (#1708).
                 return f"unsure: the sources at {m.group(3)[:12]}, which its issue's marker names, could not be read"
-            if autonomy.files_sources_differ({"files": then["files"]}, then["agents-block.md"], conf, block):
-                return f"stale: written from {m.group(3)[:12]}, whose sources (repos.yml `files`, agents-block.md) differ from now"
+            if autonomy.files_sources_differ(then, then["agents-block.md"], conf, block, full.split("/", 1)[1]):
+                return f"stale: written from {m.group(3)[:12]}, whose sources (repos.yml `files` and `code-owners`, agents-block.md) differ from now"
     return "keep"
 
 
@@ -4909,7 +4914,7 @@ def drift(repo, conf, labels, block, current=0):
         # A token that cannot see a setting says nothing about it: not drift.
         if key in data and data[key] != value:
             found.append(f"setting `{key}` is `{data[key]}`, not `{value}`")
-    for path, content in (conf.get("files") or {}).items():
+    for path, content in repos_conf.files_of(conf, repo["name"]).items():
         out = gh("api", f"repos/{full}/contents/{path}?ref={default}", "-H", "Accept: application/vnd.github.raw", check=False)
         if out.returncode != 0 and "404" not in out.stderr:
             raise RuntimeError(f"could not read {path}: {out.stderr.strip()[:200]}")
@@ -7259,12 +7264,16 @@ def self_test():
         lines = drift({"name": "r"}, {"settings": {"allow_squash_merge": True, "allow_merge_commit": False, "has_wiki": False}, "files": {".github/CODEOWNERS": "* @soydiloreto\n"},
                                       "design-system": {"r": "local"}},
                       [{"name": "accepted", "color": "0E8A16", "description": "y"}, {"name": "planned", "color": "0E8A16"}], block)
+        # #2027: a repository whose entry has CODEOWNERS lines of its own.
+        own_lines = [any("CODEOWNERS" in line for line in drift({"name": "r"}, {"files": {".github/CODEOWNERS": "* @someone-else\n"}, "repos": {n: {"code-owners": ["/a @x"]}}},
+                                                                [], block)) for n in ("r", "another")]
         unknown = drift({"name": "r"}, {"design-system": {"r": "material"}}, [], block)
         named = drift({"name": "r"}, {"design-system": {"r": "wordpress-admin"}}, [], block)
     finally:
         ORG = saved
         globals()["gh"] = real
     text = "\n".join(lines)
+    check("#2027 drift: a repository's own CODEOWNERS lines are part of what it should hold, and of no other's", own_lines, [True, False])
     check("drift: a label of another colour", "label `accepted` has another colour" in text, lines)
     check("drift: a missing label", "label `planned` is missing" in text, lines)
     check("drift: a setting off", "setting `allow_merge_commit` is `True`" in text, lines)
