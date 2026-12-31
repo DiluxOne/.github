@@ -2210,7 +2210,8 @@ jobs:
   # hold one token of the model's (scripts/agent-keys.py). It reports alone:
   # the author's entry goes to this job's outbox before any agent starts, and
   # nothing after it touches that file, so an agent, a token or a script that
-  # fails leaves the Spec as written and its items as not checked. An outbox
+  # fails leaves the Spec as written and its items as not checked. No step
+  # calls GitHub's API, so none waits on its rate limit (#925). An outbox
   # with a stop, or with no Spec, is left to `draft` as it is (`took`).
   refute:
     name: Autopilot · the Spec's facts
@@ -2233,13 +2234,6 @@ jobs:
           git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
           test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
           test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
-
-      # No step here calls GitHub's API; as in every job, a script finds the
-      # gh that waits (#925).
-      - name: The waiting gh (#925)
-        env:
-          TIMEOUT: 25
-        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
 
       # The PRD, as prep left it for the Spec's agent.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
