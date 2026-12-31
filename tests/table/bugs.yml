@@ -1,0 +1,712 @@
+# The bugs the table of the next step (scripts/step_table.py, #1984) comes
+# from: 56 pull requests or issues nothing took up again, and 24 where an
+# answer that was missing was taken for a no. One entry for each, once: the
+# state it was in, and the step its fix gives today (for the ones that were
+# open, the step its report expected). tests/workflows/test_table_bugs.py asks
+# the table for each one.
+#
+#   now     when the table is asked
+#   quiet   an item of each kind with nothing in its way, as facts.py gives it:
+#           an accepted, sealed issue with no pull request, which starts; a
+#           green pull request of the autopilot, decided, which merges
+#   bugs    number   the issue of the report
+#           says     the state, in a line
+#           item     `issue` or `pull request`: which one's facts these are
+#           facts    what differs from the quiet item: {state, value, since},
+#                    or `unread: <why>` in the place of them all
+#           steps    what the board's key `steps` held, where the state has
+#                    it: the step and when; the head and the digest are the
+#                    item's own unless they are given
+#           expect   the step; with the fact of a wait, the why of a round
+#           missing  the fact that would tell this state from one whose step is
+#                    another, and that scripts/facts.py does not give: the
+#                    table is not asked, and the bug counts as not covered.
+#                    Once the fact exists the test fails until the entry is
+#                    completed with it.
+#
+# A new bug of the next step: docs/testing-and-quality.md. States are quoted:
+# a bare yes or no is not text in YAML.
+now: "2026-12-31T12:00:00Z"
+
+quiet:
+  issue:
+    open: {state: "yes", since: "2026-12-30T12:00:00Z"}
+    board: {state: "yes", value: intact}
+    needs_human: {state: "no"}
+    claimed: {state: "no"}
+    asked: {state: "no"}
+    model_limited: {state: "no"}
+    rate_limited: {state: "no"}
+    infra_failed: {state: "no"}
+    round_running: {state: "no"}
+    accepted: {state: "yes", value: {how: person, by: ann}, since: "2026-12-30T12:00:00Z"}
+    accepted_by_decider: {state: "yes", value: {how: person, by: ann}, since: "2026-12-30T12:00:00Z"}
+    prd_sealed: {state: "yes", value: match, since: "2026-12-30T12:01:00Z"}
+    spec: {state: "no"}
+    held: {state: "no"}
+    blocked: {state: "no"}
+    parts_open: {state: "no"}
+    pull_request: {state: "no"}
+    continue_asked: {state: "no"}
+  pull request:
+    open: {state: "yes", since: "2026-12-30T12:00:00Z"}
+    board: {state: "yes", value: intact}
+    needs_human: {state: "no"}
+    claimed: {state: "no"}
+    asked: {state: "no"}
+    model_limited: {state: "no"}
+    rate_limited: {state: "no"}
+    infra_failed: {state: "no"}
+    round_running: {state: "no"}
+    autopilots: {state: "yes", since: "2026-12-30T12:00:00Z"}
+    draft: {state: "no"}
+    fork: {state: "no"}
+    closes: {state: "yes", value: [7]}
+    head: {state: "yes", value: "5f2b1c0d9e8a7f6b5c4d3e2f1a0b9c8d7e6f5a4b", since: "2026-12-31T08:00:00Z"}
+    merge_state: {state: "yes", value: clean}
+    checks_finished: {state: "yes", since: "2026-12-31T08:30:00Z"}
+    checks_green: {state: "yes", since: "2026-12-31T08:30:00Z"}
+    required_started: {state: "yes", since: "2026-12-31T08:00:00Z"}
+    review: {state: "yes", value: {risk: low, complexity: low}, since: "2026-12-31T08:20:00Z"}
+    decision: {state: "yes", value: merge}
+    queued: {state: "no"}
+    dropped: {state: "no"}
+
+bugs:
+  # --- nothing took it up again (56) ---------------------------------------------
+
+  - number: 1426
+    says: a cancelled check, and whether it is in the merge queue could not be read; nothing is re-run on what may be queued
+    item: pull request
+    facts:
+      queued: {state: unknown, value: "GitHub's answer has no `isInMergeQueue`"}
+      checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
+    expect: {step: wait, fact: queued}
+
+  - number: 1438
+    says: accepted by a policy lane, with no `accepted` label, and never started
+    item: issue
+    facts:
+      accepted: {state: "yes", value: {how: lane, by: bug-reproduced}, since: "2026-12-30T12:00:00Z"}
+      accepted_by_decider: {state: "yes", value: {how: lane, by: bug-reproduced}, since: "2026-12-30T12:00:00Z"}
+    expect: {step: start}
+
+  - number: 1448
+    says: a check that only gathers others is red because a job it needs was cancelled
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [e2e, test], since: "2026-12-31T08:30:00Z"}
+    expect: {step: run-check}
+    missing: failure
+
+  - number: 1457
+    says: main was merged into it cleanly after its last review, and its new head has no verdict; the decision asked a person
+    item: pull request
+    facts:
+      review: {state: pending, since: "2026-12-31T08:00:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: review}
+
+  - number: 1459
+    says: accepted, then found incomplete; a person who decides answered what was missing
+    item: issue
+    expect: {step: seal}
+    missing: complete
+
+  - number: 1477
+    says: its decision asked a person under an engine older than the one in force
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    steps: {step: decide, at: "2026-12-31T08:40:00Z"}
+    expect: {step: decide}
+    missing: engine
+
+  - number: 1515
+    says: stopped because the set-up of a check failed, which a newer release fixed
+    item: pull request
+    facts:
+      needs_human: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-31T08:40:00Z"}
+      checks_green: {state: "no", value: ["test-first / Test first"], since: "2026-12-31T08:30:00Z"}
+    expect: {step: run-check}
+    missing: engine
+
+  - number: 1519
+    says: a draft with every criterion met and nothing red, at the cap of runs
+    item: pull request
+    facts:
+      draft: {state: "yes"}
+    expect: {step: start}
+    missing: rounds
+
+  - number: 1530
+    says: asked to go on days ago, with the label kept from an earlier run, so no run started
+    item: issue
+    facts:
+      continue_asked: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-29T12:00:00Z"}
+    expect: {step: start}
+
+  - number: 1538
+    says: a person closed its draft unmerged, and somebody who decides accepted it again after that
+    item: issue
+    expect: {step: start}
+    missing: closed_by_person
+
+  - number: 1539
+    says: a sync's pull request whose description was judged against an empty range by an older engine
+    item: pull request
+    facts:
+      autopilots: {state: "no"}
+      decision: {state: "no", value: person}
+    expect: {step: review}
+    missing: engine
+
+  - number: 1542
+    says: stopped for GitHub's API rate limit before the engine noted limits
+    item: pull request
+    facts:
+      needs_human: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-30T12:00:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: decide}
+    missing: stop
+
+  - number: 1546
+    says: stopped by a rule of the engine that the release in force changed
+    item: pull request
+    facts:
+      needs_human: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-30T12:00:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: decide}
+    missing: engine
+
+  - number: 1547
+    says: its issue lost `accepted`, and a check of it is red
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
+    expect: {step: wait, fact: issue_accepted}
+    missing: issue_accepted
+
+  - number: 1549
+    says: a red check whose run is too old for GitHub to run again, so it needs a new head
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [unit], since: "2026-11-20T08:30:00Z"}
+    expect: {step: update}
+    missing: failure
+
+  - number: 1559
+    says: the engine pushed an empty commit after its last review, and its new head has no verdict; the decision asked a person
+    item: pull request
+    facts:
+      review: {state: pending, since: "2026-12-31T08:00:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: review}
+
+  - number: 1574
+    says: ready and in conflict, with a cancelled run GitHub refuses to run again
+    item: pull request
+    facts:
+      merge_state: {state: "no", value: dirty}
+      checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
+    expect: {step: round, why: conflict}
+
+  - number: 1579
+    says: the review asks for fixes, and GitHub links no issue; its body and its branch name the same one, open and accepted
+    item: pull request
+    facts:
+      closes: {state: "no"}
+      review: {state: "no", value: {risk: low, complexity: low}, since: "2026-12-31T08:20:00Z"}
+    expect: {step: round, why: review}
+    missing: names_issue
+
+  - number: 1580
+    says: a draft whose round is due, and GitHub links no issue; its body and its branch name the same one
+    item: pull request
+    facts:
+      closes: {state: "no"}
+      draft: {state: "yes"}
+    expect: {step: start}
+    missing: names_issue
+
+  - number: 1590
+    says: two pull requests of the autopilot for one issue, GitHub linking neither; the older one has the work
+    item: issue
+    facts:
+      continue_asked: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-31T10:00:00Z"}
+    expect: {step: start}
+    missing: names_issue
+
+  - number: 1593
+    says: finished, and its last commit came after its last automatic review
+    item: pull request
+    facts:
+      review: {state: pending, since: "2026-12-31T08:00:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: review}
+    missing: criteria
+
+  - number: 1595
+    says: a round rewrote its description with no commit, and the review it asked for never ran
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: ["review / Claude review"], since: "2026-12-31T08:20:00Z"}
+      review: {state: "no", value: {risk: low, complexity: low}, since: "2026-12-31T08:20:00Z"}
+      decision: {state: pending, since: "2026-12-31T08:00:00Z"}
+    steps: {step: round, at: "2026-12-31T08:25:00Z"}
+    expect: {step: review}
+
+  - number: 1605
+    says: the decision asked a person because it closes no issue; its body and its branch name the same one
+    item: pull request
+    facts:
+      closes: {state: "no"}
+      decision: {state: "no", value: person}
+    expect: {step: decide}
+    missing: names_issue
+
+  - number: 1626
+    says: an edit of its title turned the last red check green, and the merge verdict is still the old one
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
+    expect: {step: decide}
+    missing: verdict
+
+  - number: 1642
+    says: its fix rounds are spent, and somebody who decides gave it one more
+    item: pull request
+    facts:
+      needs_human: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-31T08:40:00Z"}
+      review: {state: "no", value: {risk: low, complexity: low}, since: "2026-12-31T08:20:00Z"}
+    expect: {step: round, why: answer}
+    missing: rounds
+
+  - number: 1651
+    says: a red check beside the engine's own merge verdict, red for it
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [Merge verdict, unit], since: "2026-12-31T08:30:00Z"}
+      decision: {state: pending, since: "2026-12-31T08:00:00Z"}
+    expect: {step: round, why: checks}
+
+  - number: 1660
+    says: the Spec of its issue was corrected and sealed again, and nothing reviewed it with that Spec
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    expect: {step: review}
+    missing: issue_spec
+
+  - number: 1663
+    says: decided again by a newer release, with the workflow of the older one
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    steps: {step: decide, at: "2026-12-31T08:40:00Z"}
+    expect: {step: decide}
+    missing: engine
+
+  - number: 1670
+    says: its Spec was corrected after its seal, with its pull request stopped for a person
+    item: issue
+    facts:
+      spec: {state: "yes", value: changed, since: "2026-12-30T13:00:00Z"}
+      pull_request: {state: "yes", value: [{item: 8, autopilot: true, draft: false}], since: "2026-12-30T14:00:00Z"}
+    expect: {step: respec}
+
+  - number: 1672
+    says: every check it needs is green, and the merge verdict never ended
+    item: pull request
+    facts:
+      checks_finished: {state: pending, value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
+      checks_green: {state: pending, value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
+    expect: {step: decide}
+    missing: verdict
+
+  - number: 1680
+    says: its pull request merged, GitHub had not linked them, and it stayed open
+    item: issue
+    expect: {step: none}
+    missing: names_issue
+
+  - number: 1684
+    says: a lane's issue whose Dependabot pull request merged by itself
+    item: issue
+    expect: {step: none}
+    missing: dependabot
+
+  - number: 1689
+    says: no run of it goes on; reading that gave a 404 that was taken for one
+    item: issue
+    facts:
+      round_running: {state: "no"}
+    expect: {step: start}
+
+  - number: 1706
+    says: the merge queue dropped it with no failed check of its own, and nothing answered
+    item: pull request
+    facts:
+      dropped: {state: "yes", value: {reason: checks_timed_out, by: github-merge-queue}, since: "2026-12-31T09:00:00Z"}
+    expect: {step: enqueue}
+
+  - number: 1708
+    says: a sync's pull request that holds what an older run wrote
+    item: pull request
+    facts:
+      autopilots: {state: "no"}
+    expect: {step: none}
+    missing: sync
+
+  - number: 1718
+    says: a second issue of the lane for the same group of Dependabot's
+    item: issue
+    expect: {step: none}
+    missing: dependabot
+
+  - number: 1729
+    says: the merge queue dropped it, and the round asked for never took the drop
+    item: pull request
+    facts:
+      dropped: {state: "yes", value: {reason: failed_checks, by: github-merge-queue}, since: "2026-12-31T09:00:00Z"}
+    steps: {step: round, at: "2026-12-31T09:05:00Z"}
+    expect: {step: round, why: drop}
+    missing: rounds
+
+  - number: 1736
+    says: the merge queue dropped it for a check of its own, and its fix rounds are spent, not those for drops
+    item: pull request
+    facts:
+      dropped: {state: "yes", value: {reason: failed_checks, by: github-merge-queue}, since: "2026-12-31T11:50:00Z"}
+    expect: {step: round, why: drop}
+    missing: rounds
+
+  - number: 1738
+    says: the merge verdict refused it for something a round can fix
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
+    expect: {step: round, why: review}
+    missing: verdict
+
+  - number: 1740
+    says: a label put on it replaced the run its required review was published in, with every check green
+    item: pull request
+    facts:
+      merge_state: {state: "yes", value: blocked}
+    expect: {step: enqueue}
+    missing: job
+
+  - number: 1745
+    says: CodeQL's check is red, with alerts no round has seen
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [CodeQL], since: "2026-12-31T08:30:00Z"}
+    expect: {step: round, why: checks}
+    missing: failure
+
+  - number: 1749
+    says: the merge verdict asked for `accepted` on its issue, and it was added since
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
+    expect: {step: decide}
+    missing: issue_accepted
+
+  - number: 1770
+    says: it waits for the engine's core, held by a ready pull request that waits for a person
+    item: issue
+    expect: {step: start}
+    missing: core
+
+  - number: 1782
+    says: refused again at the same head for another reason than the one its round answered
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
+    steps: {step: round, at: "2026-12-31T08:40:00Z"}
+    expect: {step: round, why: review}
+    missing: verdict
+
+  - number: 1784
+    says: it waited for its issue to be accepted again, and it was
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    expect: {step: start}
+    missing: issue_accepted
+
+  - number: 1812
+    says: it waits for the engine's core, held by a pull request whose issue is closed
+    item: issue
+    expect: {step: start}
+    missing: core
+
+  - number: 1819
+    says: another issue goes first, and waits for the same part of the engine's core
+    item: issue
+    expect: {step: wait, fact: core}
+    missing: core
+
+  - number: 1831
+    says: the decision asked for `accepted` on its issue while the merge verdict passed, and it was added since
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    expect: {step: decide}
+    missing: issue_accepted
+
+  - number: 1855
+    says: its decision ran, and its board holds no outcome of it at this head
+    item: pull request
+    facts:
+      decision: {state: pending, since: "2026-12-31T08:00:00Z"}
+    expect: {step: decide}
+
+  - number: 1868
+    says: everything is green, the decision asked for `accepted` on its issue, and somebody who may added it since
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    steps: {step: decide, at: "2026-12-31T08:40:00Z"}
+    expect: {step: decide}
+    missing: issue_accepted
+
+  - number: 1884
+    says: a required check failed and then passed at the same head; the decision had asked a person for it
+    item: pull request
+    facts:
+      checks_finished: {state: "yes", since: "2026-12-31T11:30:00Z"}
+      checks_green: {state: "yes", since: "2026-12-31T11:30:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: decide}
+
+  - number: 1886
+    says: finished, and the verdict at its head does not block but judged no criterion
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    expect: {step: review}
+    missing: criteria
+
+  - number: 1920
+    says: a round answered the review that blocks in the description, with no commit, and asked for it again
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: ["review / Claude review"], since: "2026-12-31T08:20:00Z"}
+      review: {state: "no", value: {risk: low, complexity: low}, since: "2026-12-31T08:20:00Z"}
+      decision: {state: pending, since: "2026-12-31T08:00:00Z"}
+    steps: {step: round, at: "2026-12-31T08:25:00Z"}
+    expect: {step: review}
+
+  - number: 1922
+    says: it waited for a place among the runs, and there is one
+    item: issue
+    expect: {step: start}
+    missing: core
+
+  - number: 1934
+    says: the merge queue dropped it for a test of its group, and a workflow it does not need still runs at its head with a job that failed
+    item: pull request
+    facts:
+      merge_state: {state: "yes", value: unstable}
+      checks_finished: {state: pending, value: [slow / report], since: "2026-12-31T11:00:00Z"}
+      checks_green: {state: "no", value: [slow / unit], since: "2026-12-31T11:20:00Z"}
+      dropped: {state: "yes", value: {reason: failed_checks, by: github-merge-queue}, since: "2026-12-31T11:30:00Z"}
+    expect: {step: round, why: drop}
+
+  - number: 1949
+    says: Test first gave no verdict, as its set-up was slow, and the head was run again already
+    item: pull request
+    facts:
+      needs_human: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-31T08:40:00Z"}
+      checks_green: {state: "no", value: ["test-first / Test first"], since: "2026-12-31T08:30:00Z"}
+    expect: {step: run-check}
+    missing: failure
+
+  # --- an answer that was missing, taken for a no (24) ------------------------------
+
+  - number: 1437
+    says: nothing of it could be read, GitHub answering with an error
+    item: pull request
+    facts: {unread: "GitHub did not answer: HTTP 502"}
+    expect: {step: wait, fact: open}
+
+  - number: 1440
+    says: it has more checks than were read
+    item: pull request
+    facts:
+      checks_finished: {state: unknown, value: more of `contexts` exist than were read}
+      checks_green: {state: unknown, value: more of `contexts` exist than were read}
+    expect: {step: wait, fact: checks_finished}
+
+  - number: 1461
+    says: its red check is red on main too
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
+    expect: {step: wait, fact: failure}
+    missing: failure
+
+  - number: 1500
+    says: GitHub could not start a workflow its base requires, with every other check green
+    item: pull request
+    facts:
+      merge_state: {state: "yes", value: blocked}
+      required_started: {state: "no", value: [.github/workflows/org-pull-request.yml], since: "2026-12-31T08:00:00Z"}
+    expect: {step: run-check}
+
+  - number: 1521
+    says: a sync's pull request whose required workflow GitHub could not start twice, so it needs a new head
+    item: pull request
+    facts:
+      autopilots: {state: "no"}
+      required_started: {state: "no", value: [.github/workflows/org-pull-request.yml], since: "2026-12-31T08:00:00Z"}
+    steps: {step: run-check, at: "2026-12-31T09:00:00Z"}
+    expect: {step: update}
+    missing: sync
+
+  - number: 1533
+    says: GitHub's API rate limit stopped its merge decision, and has not reset
+    item: pull request
+    facts:
+      rate_limited: {state: "yes", value: {reset: "2026-12-31T12:30:00Z", job: decision}}
+      decision: {state: pending, since: "2026-12-31T08:00:00Z"}
+    expect: {step: wait, fact: rate_limited}
+
+  - number: 1588
+    says: a short API limit cut the job that writes who claimed it
+    item: issue
+    expect: {step: wait, fact: job}
+    missing: job
+
+  - number: 1615
+    says: its only red check is a job of the engine that GitHub's API limit stopped
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [conventions / Conventions], since: "2026-12-31T08:30:00Z"}
+    expect: {step: run-check}
+    missing: failure
+
+  - number: 1623
+    says: the decision asked a person while a required check ran, which has passed since
+    item: pull request
+    facts:
+      checks_finished: {state: "yes", since: "2026-12-31T11:30:00Z"}
+      checks_green: {state: "yes", since: "2026-12-31T11:30:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: decide}
+
+  - number: 1624
+    says: the second review gave no answer, and was recorded as one that blocks
+    item: pull request
+    facts:
+      decision: {state: "no", value: person}
+    expect: {step: review}
+    missing: criteria
+
+  - number: 1640
+    says: its only red check is a job of the engine that GitHub's API limit stopped, and the limit has not reset
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [conventions / Conventions], since: "2026-12-31T11:50:00Z"}
+    expect: {step: wait, fact: failure}
+    missing: failure
+
+  - number: 1653
+    says: a person accepted it, and the job that seals it failed
+    item: issue
+    facts:
+      prd_sealed: {state: pending, value: unsealed, since: "2026-12-31T08:00:00Z"}
+    expect: {step: seal}
+
+  - number: 1676
+    says: the API limit stopped a job of the sweep, and the release was moved back for the items it left unread
+    item: issue
+    expect: {step: wait, fact: job}
+    missing: job
+
+  - number: 1692
+    says: a lane's issue the autopilot stopped on, answered since by somebody who decides
+    item: issue
+    facts:
+      needs_human: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-31T08:40:00Z"}
+    expect: {step: start}
+    missing: answered
+
+  - number: 1705
+    says: GitHub did not see yet the tree a push had just made, and the push was lost
+    item: pull request
+    expect: {step: wait, fact: job}
+    missing: job
+
+  - number: 1827
+    says: its own red check, filed by GitHub under main's head, was taken for main's
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
+    expect: {step: round, why: checks}
+    missing: failure
+
+  - number: 1862
+    says: in a private repository, a token that cannot see it was told that it does not exist
+    item: issue
+    facts: {unread: "GitHub gave none: Could not resolve to an issue or pull request with the number of 103."}
+    expect: {step: wait, fact: open}
+
+  - number: 1873
+    says: the decision asked a person for a required check GitHub had not created yet, which has passed since
+    item: pull request
+    facts:
+      checks_finished: {state: "yes", since: "2026-12-31T11:40:00Z"}
+      checks_green: {state: "yes", since: "2026-12-31T11:40:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: decide}
+
+  - number: 1894
+    says: GitHub shut down the runner of its round, over an hour ago
+    item: issue
+    facts:
+      infra_failed: {state: "yes", value: {run: 90, how: shutdown}}
+      pull_request: {state: "yes", value: [{item: 8, autopilot: true, draft: true}], since: "2026-12-30T14:00:00Z"}
+    steps: {step: wait, at: "2026-12-31T10:30:00Z"}
+    expect: {step: start}
+
+  - number: 1958
+    says: its parts are merged and checked, and a round of another issue runs at their commit
+    item: issue
+    expect: {step: none}
+    missing: split
+
+  - number: 1968
+    says: a required check has no run yet, as it needs jobs that still run
+    item: pull request
+    facts:
+      merge_state: {state: "yes", value: blocked}
+      required_started: {state: pending, value: [pipeline], since: "2026-12-31T11:45:00Z"}
+      checks_finished: {state: pending, value: [unit], since: "2026-12-31T11:46:00Z"}
+      checks_green: {state: pending, value: [unit], since: "2026-12-31T11:46:00Z"}
+      decision: {state: pending, since: "2026-12-31T11:45:00Z"}
+    expect: {step: wait, fact: required_started}
+
+  - number: 1972
+    says: its parts are merged and checked, and a scheduled run was cancelled at their commit
+    item: issue
+    expect: {step: none}
+    missing: split
+
+  - number: 1977
+    says: "`accepted` is on, and the permission of who added it could not be read"
+    item: issue
+    facts:
+      accepted_by_decider: {state: unknown, value: "GitHub gave none: HTTP 502"}
+    expect: {step: wait, fact: accepted_by_decider}
+
+  - number: 1980
+    says: GitHub's API rate limit cut its review, and has reset
+    item: pull request
+    facts:
+      rate_limited: {state: "yes", value: {reset: "2026-12-31T10:00:00Z", job: review}}
+      review: {state: pending, since: "2026-12-31T08:00:00Z"}
+      decision: {state: pending, since: "2026-12-31T08:00:00Z"}
+    expect: {step: review}
