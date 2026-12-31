@@ -350,6 +350,16 @@ def test_an_issue_s_round_that_failed_does_not_count():
     assert met([ran(1), ran(2, "failure"), ran(3, "failure")], listed) is True
 
 
+def test_a_failed_check_of_each_event_that_counts_is_not_met():
+    # C4: at both commits, beside a run that does not count and passed.
+    assert split.CODE_EVENTS == ("push", "merge_group", "pull_request", "pull_request_target")
+    for event in split.CODE_EVENTS:
+        listed = [(1, event), (2, "release")]
+        for conclusion, want in (("success", True), ("failure", False), ("cancelled", False), (None, None)):
+            assert met([ran(1, conclusion), ran(2)], listed) is want, (event, conclusion)
+            assert met([], listed, head_runs=[ran(1, conclusion), ran(2)]) is want, (event, conclusion)
+
+
 def test_an_issue_comment_s_round_is_left_out_too():
     listed = [(1, "push"), (2, "issue_comment")]
     assert met([ran(1), ran(2, None)], listed) is True
