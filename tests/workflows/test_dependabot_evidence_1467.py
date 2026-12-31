@@ -388,8 +388,8 @@ def from_base(commits, text=PSALM, pushes=None):
 @pytest.mark.parametrize("requirement, to, want", [
     ("^7.53.0", "7.54.0", MINOR), ("^7.53", "7.53.1", PATCH), ("~7.53.0", "7.53.4", PATCH), ("7.53.0", "7.54.0", MINOR), ("^7", "7.0.1", PATCH),
     ("^6.20", "7.4.0", MAJOR), ("^9.9", "10.0.0", MAJOR), ("1.2.3.4", "1.2.3.5", PATCH),
-    # Below 1.0 Composer's `^` stops at the first number that is not 0: past it is a major.
-    ("^0.4.0", "0.5.0", MAJOR), ("~0.4", "0.5.0", MAJOR), ("0.4.0", "0.5.0", MAJOR), ("^0.4", "1.0.0", MAJOR), ("^0.4.0", "0.4.1", PATCH),
+    # #2038: inside 0.x the numbers are read by their position, as above 1.0.
+    ("^0.4.0", "0.5.0", MINOR), ("~0.4", "0.5.0", MINOR), ("0.4.0", "0.5.0", MINOR), ("^0.4", "1.0.0", MAJOR), ("^0.4.0", "0.4.1", PATCH),
     ("^0.0.3", "0.0.4", MAJOR), ("^0.0.3", "0.1.0", MAJOR), ("^0.0.3", "0.0.3.1", PATCH), ("^0", "0.0.1", MAJOR), ("^0.0", "0.1.0", MAJOR)])
 def test_1943_the_type_is_told_from_where_the_requirement_starts(requirement, to, want):
     assert ap.composer_update_type("vimeo/psalm", to, requires({"vimeo/psalm": requirement})) == want
@@ -460,7 +460,7 @@ def test_1943_the_step_reads_the_manifest_at_the_base_and_merges_a_minor(tmp_pat
     ran = decision(tmp_path / "major", commits=[bare(("vimeo/psalm", "8.0.0"))], files=files, composer=PSALM)
     assert merged(ran) == [] and "major version" in person_for(ran)[0]
     ran = decision(tmp_path / "zero", commits=[bare(("a/zero", "0.5.0"))], files=files, composer=requires({"a/zero": "^0.4.0"}))
-    assert merged(ran) == [] and "major version" in person_for(ran)[0]
+    assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
     # Not there at the base, or no base to read it at: a person's.
     ran = decision(tmp_path / "none", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files)
     assert merged(ran) == [] and "no known type" in person_for(ran)[0]
