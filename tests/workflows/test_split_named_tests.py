@@ -108,3 +108,10 @@ def test_a_line_with_no_file_is_not_met():
     # C5: nothing is looked up, on this line or the next.
     for line in ("", "  ", " (to be written, later)"):
         assert parent(line, (A,)) == (EXTRA, []), line
+
+
+def test_two_files_and_one_github_cannot_be_asked_for_wait():
+    # C6: whichever of the two it is, and with marks around it.
+    for line in (f" {A}, {B}", f" `{A}`, `{B}`."):
+        assert parent(line, (A, B), unreadable=B) == (WAITS, [A, B]), line
+        assert parent(line, (A, B), unreadable=A) == (WAITS, [A]), line
