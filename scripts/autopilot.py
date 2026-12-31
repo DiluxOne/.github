@@ -3603,8 +3603,9 @@ def elsewhere_rerun_key(now=None):
 
 
 # #1623: why the sweep decides again a decision that waited for a required
-# check (merge-method.py wait) once that head's checks are green.
-CHECK_WAIT_RERUN = "its decision waited for a required check that has finished: it is decided again"
+# check (merge-method.py wait) once that head's checks are green (the check
+# passed, or, #1968, no run of the head may create it any more).
+CHECK_WAIT_RERUN = "its decision waited for a required check, and no check of its head runs: it is decided again"
 
 
 def check_wait_names(board, head):
@@ -4558,8 +4559,8 @@ def sweep_decision_rerun(repo, latest_ref):
     CHECK_WAIT_RERUN) is decided again once per head: the board records
     `check_wait_rerun_head`, also when GitHub refuses the re-run. While
     that check has no check run (#1968, check_wait_missing) and another
-    `pull_request` run of the head is going (runs_going), it is left to the
-    next sweep and nothing is marked; when the runs cannot be read too. One that
+    `pull_request` run of the head is going (runs_going), or the runs
+    cannot be read, it is left to the next sweep and nothing is marked. One that
     ran at its head and left no outcome on the board (#1855,
     NO_OUTCOME_RERUN) is decided again once per head and release. A board
     edited by hand re-runs nothing

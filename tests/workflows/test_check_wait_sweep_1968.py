@@ -154,7 +154,9 @@ def test_c4_the_first_sweep_with_no_run_going_decides_it_again_and_a_person_is_a
     assert decided_again(w, tmp_path)[1].startswith("waits for a required check: "), "a decision there would only wait again"
     # That run ended and the check still has no run; a run of another event does not count.
     ended = [a_run(status="completed"), a_run(id=67, event="schedule"), a_run(id=68, event="issue_comment")]
+    capsys.readouterr()
     assert w.sweep([check_run(LINT)], ended) == (0, True)
+    assert "finished" not in capsys.readouterr().out, "the check never came"
     assert w.board()["check_wait_rerun_head"] == SHA
     merges, why = decided_again(w, tmp_path)
     assert merges is False and why == f"C1: `{PIPELINE}` did not run at {SHA} (G6)"
