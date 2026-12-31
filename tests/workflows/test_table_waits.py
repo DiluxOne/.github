@@ -4,6 +4,7 @@ time. The combinations are generated from `step_table.ROWS`: each row's facts,
 one and two at a time and all at once, on an item that row answers for."""
 import datetime
 import itertools
+import re
 import sys
 from pathlib import Path
 
@@ -138,7 +139,7 @@ def test_c2_no_row_asks_for_an_answer_that_did_not_come():
     for kind in KINDS:
         assert mod.ROWS[kind], kind
         for row in mod.ROWS[kind]:
-            assert row.when and {asked.split(":")[0] for name in row.when for asked in row.when[name]} <= {"yes", "no"}, row
+            assert row.when and all(re.fullmatch("(yes|no)(:[a-z]+)?", asked) for name in row.when for asked in row.when[name]), row
 
 
 def test_c2_the_decision_reads_no_clock_no_file_and_no_github(monkeypatch):
