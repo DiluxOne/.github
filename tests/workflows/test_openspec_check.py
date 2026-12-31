@@ -120,7 +120,7 @@ def check(root, text, title="feat: a thing", base="main", **env):
 
 
 def findings(out, level):
-    return [line.partition("\t")[2] for line in out.splitlines() if line.startswith(level + "\t")]
+    return re.findall(rf"(?m)^{level}\t(.+)$", out)
 
 
 def conventions(root, text, mode, title="feat: a thing", branch="feat/a-thing", **env):
@@ -261,6 +261,85 @@ def test_c2_dependabot_is_not_asked(tmp_path):
     assert code == 0 and "It greets" not in out, out
 
 
+# --- C3: a change that alters no behaviour ------------------------------------
+
+def test_c3_a_change_that_alters_no_behaviour_says_why_and_is_asked_nothing(tmp_path):
+    root = repo(tmp_path, {"app.py": "GREETING = 'Hello '\n\n\ndef hello(name):\n    return GREETING + name\n"})
+    said = body("Behaviour: none, a constant gets a name and nobody sees it")
+    code, out = check(root, said)
+    assert code == 0 and not findings(out, "error") and not findings(out, "warning"), out
+    assert "Nothing is asked" in out and "a constant gets a name and nobody sees it" in out, out
+    code, out, kept = conventions(root, said, "required")
+    assert code == 0 and not kept and "a constant gets a name and nobody sees it" in out, out
+
+
+def test_c3_the_line_counts_only_with_its_reason_and_in_what_changes(tmp_path):
+    root = repo(tmp_path, SHOUT)
+    for text in (body("Behaviour: none"), body("Behaviour: none,"), body("<!-- Behaviour: none, an example -->"),
+                 body("```", "Behaviour: none, an example", "```"), body("It says Behaviour: none, in a sentence"),
+                 body() + "Behaviour: none, it sits under Why\n"):
+        code, out = check(root, text)
+        assert code == 1 and findings(out, "error"), text
+    for text in (body("- Behaviour: none, a list item"), body("Behaviour: none, from GitHub's editor").replace("\n", "\r\n")):
+        assert check(root, text)[0] == 0, text
+
+
+def test_c3_what_no_behaviour_comes_from_asks_for_nothing(tmp_path):
+    """Tests, documentation, images, licences, lock files, translations,
+    issue forms, and in a product its CI: nothing is asked, with no line."""
+    quiet = ("tests/test_app.py", "README.md", "docs/guide.md", "docs/shot.png", "LICENSE", "composer.lock", "web/package-lock.json",
+             "languages/app-es_ES.po", ".github/ISSUE_TEMPLATE/bug.yml", ".github/workflows/ci.yml", "readme.txt")
+    root = repo(tmp_path, {**{path: "x\n" for path in quiet}, SPEC: described(LEAVES)})
+    code, out = check(root, body())
+    assert code == 0 and "Nothing is asked" in out and not findings(out, "warning"), out
+    code, out, _ = conventions(root, body(), "required")
+    assert code == 0 and "::error::" not in out, out
+
+
+def test_c3_a_new_kind_of_file_is_asked_about(tmp_path):
+    for n, path in enumerate(("app.zig", "languages/loader.php", "Makefile", "config/app.yml")):
+        (tmp_path / str(n)).mkdir()
+        code, out = check(repo(tmp_path / str(n), {path: "x\n"}), body())
+        assert code == 1 and path in out, (path, out)
+
+
+def test_c3_a_workflow_is_the_product_only_in_the_central_repository(tmp_path):
+    root = repo(tmp_path, {".github/workflows/ci.yml": "x\n"})
+    central = yaml.safe_load((ROOT / "org.yml").read_text(encoding="utf-8"))["central"]
+    assert check(root, body())[0] == 0
+    code, out = check(root, body(), GITHUB_REPOSITORY=central)
+    assert code == 1 and ".github/workflows/ci.yml" in out, out
+    # With no run to name the repository, its remote does; with none, its folder.
+    assert check(root, body(), GITHUB_REPOSITORY="")[0] == 0
+    git(root, "remote", "add", "origin", f"git@github.com:{central}.git")
+    assert check(root, body(), GITHUB_REPOSITORY="")[0] == 1
+
+
+def test_c3_a_none_that_hides_a_changed_test_is_a_warning_that_names_the_requirement(tmp_path):
+    root = repo(tmp_path, SHOUT)
+    code, out = check(root, body("Behaviour: none, only the wording of a test"))
+    assert code == 0 and not findings(out, "error"), out
+    [said] = findings(out, "warning")
+    assert '"It greets a person by name"' in said and 'Behaviour: none, "<requirement>"' in said, said
+    code, out, kept = conventions(root, body("Behaviour: none, only the wording of a test"), "required")
+    assert code == 0 and "::warning::" in out and not kept, out
+    # A quoted word that is no requirement leaves it a plain one.
+    assert findings(check(root, body('Behaviour: none, the word "capitals" in a test'))[1], "warning")
+
+
+def test_c3_a_none_that_quotes_a_requirement_answers_for_that_one(tmp_path):
+    answer = 'Behaviour: none, "It greets a person by name" its test reads better and asks the same'
+    code, out = check(repo(tmp_path, SHOUT), body(answer))
+    assert code == 0 and not findings(out, "error") and not findings(out, "warning"), out
+    both = {**SHOUT, "tests/test_app.py": SHOUT["tests/test_app.py"].replace("'Bye'", "'BYE'")}
+    again = tmp_path / "again"
+    again.mkdir()
+    code, out = check(repo(again, both), body(answer))
+    assert code == 1, out
+    [said] = findings(out, "error")
+    assert '"It says goodbye"' in said and "It greets a person" not in said, said
+
+
 # --- the contracts ----------------------------------------------------------------
 
 def test_parse_gives_the_requirements_in_order_with_their_scenarios():
@@ -275,6 +354,20 @@ def test_parse_gives_the_requirements_in_order_with_their_scenarios():
     assert "An example" in got[0]["text"] and "**WHEN**" not in got[0]["text"] and "**WHEN**" in scenario["text"]
     assert parse("") == [] and parse("# A page\n\n## Requirement: not one\n\n" + fenced) == []
     assert parse(text.replace("\n", "\r\n")) == got
+
+
+def test_behaviour_lines_reads_the_three_kinds():
+    lines = module().behaviour_lines
+    text = body("Behaviour: none, no reason to change", 'Behaviour: none, "It greets" reads the same', "- Behaviour: none, a list item",
+                'Behaviour: corrected "It greets", it greets once', 'Behaviour: removed "It says goodbye", nobody left',
+                'Behaviour: corrected "It greets"', "Behaviour: removed It greets, no quotes", 'Behaviour: changed "It greets", no such kind')
+    assert lines(text) == [
+        {"kind": "none", "name": "", "why": "no reason to change"},
+        {"kind": "none", "name": "It greets", "why": '"It greets" reads the same'},
+        {"kind": "none", "name": "", "why": "a list item"},
+        {"kind": "corrected", "name": "It greets", "why": "it greets once"},
+        {"kind": "removed", "name": "It says goodbye", "why": "nobody left"}]
+    assert lines("") == lines(None) == lines("Behaviour: none, in no section") == []
 
 
 def test_mode_is_the_repositorys_else_the_organisations():

@@ -30,6 +30,42 @@ A pull request that changes a behaviour a requirement of `openspec/specs/` descr
 - **THEN** the error says how to add one
 - **TEST** `tests/workflows/test_openspec_check.py` `test_c2_a_behaviour_nothing_describes_says_how_to_describe_it`
 
+### Requirement: A change that alters no behaviour is asked for nothing
+A pull request that alters no behaviour SHALL be asked nothing of `openspec/`: with no line at all when every file it touches is one no behaviour comes from (`policy/behaviour.yml`), and otherwise when a line of its description's What changes says why, `Behaviour: none, <reason>`. A path in no list of that file SHALL count as behaviour.
+
+#### Scenario: The pull request says why
+- **WHEN** a pull request changes code and says `Behaviour: none, <reason>` under What changes
+- **THEN** nothing is asked of `openspec/`, and the check repeats the reason
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c3_a_change_that_alters_no_behaviour_says_why_and_is_asked_nothing`
+
+#### Scenario: A line that gives no reason
+- **WHEN** the line has no reason, or stands in a comment, a code fence or another section
+- **THEN** it is no line, and the check asks as if it were not there
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c3_the_line_counts_only_with_its_reason_and_in_what_changes`
+
+#### Scenario: Only files no behaviour comes from
+- **WHEN** a pull request touches only tests, documentation, images, licences, lock files, translations or issue forms
+- **THEN** nothing is asked
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c3_what_no_behaviour_comes_from_asks_for_nothing`
+
+#### Scenario: A workflow
+- **WHEN** a pull request changes a workflow
+- **THEN** it counts as behaviour in the organisation's central repository, and as plain CI in any other
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c3_a_workflow_is_the_product_only_in_the_central_repository`
+
+### Requirement: A none answers for a changed test by naming its requirement
+When the test of a described requirement changed, a `none` line that quotes that requirement SHALL answer for it; one that quotes no requirement SHALL leave a warning that names it, never an error, and one that quotes another requirement SHALL leave the error.
+
+#### Scenario: The line quotes nothing
+- **WHEN** the test of a requirement changed and the line gives only a reason
+- **THEN** the check gives a warning that names the requirement and the form that answers for it
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c3_a_none_that_hides_a_changed_test_is_a_warning_that_names_the_requirement`
+
+#### Scenario: The line quotes the requirement
+- **WHEN** the line quotes the requirement whose test changed
+- **THEN** nothing is asked of that one, and any other whose test changed is still an error
+- **TEST** `tests/workflows/test_openspec_check.py` `test_c3_a_none_that_quotes_a_requirement_answers_for_that_one`
+
 ### Requirement: The setting says whether an error fails
 Where `behaviour-description` is `required` an error of the check SHALL fail the conventions check; while it is `warn` it SHALL be a warning and the check SHALL pass. The value is the repository's in `repos.yml`, else the organisation's in `org.yml`, and any other value is an error.
 

@@ -1,0 +1,49 @@
+# Which files of a repository are its behaviour (#2039, scripts/openspec.py
+# check, rules/behaviour-description.md): a pull request that changes one
+# changes the requirement of openspec/specs/ that describes it, or says why
+# none changes. Globs as the review policy's (scripts/policy.py `matches`):
+# `**` crosses directories, `*` does not. Read in this order, the first list
+# that names a path deciding; a path in none of them is behaviour, so a new
+# kind of file is asked about, never skipped. Read from the engine's
+# checkout, never from the pull request's.
+
+# The product only in the organisation's central repository (org.yml
+# `central`), where every other repository runs them; plain CI, and so no
+# behaviour, in any other.
+central:
+  - ".github/workflows/**"
+  - "workflow-templates/**"
+
+# What no behaviour comes from: tests and their fixtures, documentation,
+# images, licences, lock files, translations, issue forms, and the
+# description itself.
+none:
+  - "openspec/**"
+  - "**/tests/**"
+  - "**/test/**"
+  - "**/__tests__/**"
+  - "**/fixtures/**"
+  - "**/*.md"
+  - "**/readme.txt"
+  - "**/*.png"
+  - "**/*.jpg"
+  - "**/*.jpeg"
+  - "**/*.gif"
+  - "**/*.webp"
+  - "**/*.svg"
+  - "**/*.ico"
+  - "**/LICENSE"
+  - "**/LICENSE.*"
+  - "**/COPYING"
+  - "**/composer.lock"
+  - "**/package-lock.json"
+  - "**/yarn.lock"
+  - "**/pnpm-lock.yaml"
+  - "**/poetry.lock"
+  - "**/uv.lock"
+  - "**/Cargo.lock"
+  - "**/go.sum"
+  - "**/*.po"
+  - "**/*.pot"
+  - "**/*.mo"
+  - ".github/ISSUE_TEMPLATE/**"

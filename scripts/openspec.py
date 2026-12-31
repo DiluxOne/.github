@@ -20,7 +20,13 @@ line of its own, the file and the test's name each between backticks:
         the requirements it leaves as they were: those whose own test
         changed (the block of that test, not merely its file), else those
         that name a changed file. A requirement whose test changed is asked
-        for too when only another requirement changed.
+        for too when only another requirement changed. Which files are
+        behaviour is policy/behaviour.yml. A line `Behaviour: none,
+        <reason>` in the description's What changes answers for a change
+        that alters none; when a requirement's own test changed it answers
+        only for the ones it quotes, and a line that quotes none leaves a
+        warning. The repository is GITHUB_REPOSITORY, else its remote's
+        name, else its folder's
   openspec.py mode REPOSITORY
         what an error does in REPOSITORY: `required` fails the conventions
         check, `warn` only warns. Its repos.yml `behaviour-description`,
@@ -31,8 +37,8 @@ line of its own, the file and the test's name each between backticks:
 Everything is read from git, between two commits, as text: nothing of the
 repository is imported or run. scripts/conventions.sh runs `check`, so the
 conventions check and the local review give the same answer; the rule is
-rules/behaviour-description.md. `parse` is the reader every other script
-that reads a description goes through.
+rules/behaviour-description.md. `parse` and `behaviour_lines` are the
+readers every other script goes through.
 """
 import os
 import re
@@ -42,10 +48,10 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 CENTRAL = os.path.join(HERE, "..")
 sys.path.insert(0, HERE)
+import policy  # noqa: E402  the globs and the YAML every policy is read with
 
 KEY = "behaviour-description"
 MODES = ("warn", "required")
-FOLDER = "openspec/"
 SPEC = re.compile(r"openspec/specs/[^/]+/spec\.md")
 # Caps against a huge or hostile file (the job has 5 minutes): a description
 # past them cannot be read, which is never a pass; a test file past MAX_TEST
@@ -56,6 +62,8 @@ NAMED = 5
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 TEST = re.compile(r"- \*\*TEST\*\* +`([^`]+)` +`([^`]+)`$")
+LINE = re.compile(r"(?:- )?Behaviour: (?:(none),|(corrected|removed) \"(.+?)\",)[ \t]*(\S.*)$")
+QUOTED = re.compile(r'"(.+?)"')
 # What separates two paths in a requirement's text.
 PATHS = re.compile(r"[\w.@+/-]+")
 
@@ -133,6 +141,66 @@ def parse(text):
 def whole(requirement):
     """A requirement's words, its scenarios' too, however they are wrapped."""
     return " ".join(" ".join([requirement["text"], *(s["text"] for s in requirement["scenarios"])]).split())
+
+
+# --- the lines of the pull request's description ---------------------------------
+
+def without_comments(text):
+    """TEXT without its HTML comments; one never closed is text."""
+    out, at = [], 0
+    while True:
+        start = text.find("<!--", at)
+        end = text.find("-->", start + 4) if start >= 0 else -1
+        if end < 0:
+            return "".join(out) + text[at:]
+        out.append(text[at:start])
+        at = end + 3
+
+
+def behaviour_lines(body):
+    """What the description says of the behaviour, in order, [{kind, name,
+    why}]: the lines of their own, outside code fences, of its What changes
+    section, `Behaviour: none, <reason>`, `Behaviour: corrected
+    "<requirement>", <what the code does>` and `Behaviour: removed
+    "<requirement or scenario>", <why>`. The name of a `none` is what its
+    reason quotes first, "" when it quotes nothing. A line with no reason is
+    no line. Pure."""
+    out, inside = [], False
+    for line, outside in unfenced(without_comments(str(body or ""))):
+        if not outside:
+            continue
+        if line.startswith("## "):
+            inside = "What changes" in line
+            continue
+        m = LINE.match(line.strip()) if inside else None
+        if m:
+            kind, why = m.group(1) or m.group(2), " ".join(m.group(4).split())
+            first = QUOTED.search(why) if kind == "none" else None
+            name = m.group(3) or (first.group(1) if first else "")
+            out.append({"kind": kind, "name": " ".join(name.split()), "why": why})
+    return out
+
+
+# --- which files are behaviour --------------------------------------------------
+
+def lists_of(conf):
+    """The lists of globs of policy/behaviour.yml. One that is missing or
+    is no list of globs is an error: a path is never sorted by a guess."""
+    out = {}
+    for name in ("central", "none"):
+        globs = conf.get(name) if isinstance(conf, dict) else None
+        if not isinstance(globs, list) or not all(isinstance(g, str) and g for g in globs):
+            raise Unread(f"policy/behaviour.yml: `{name}` is a list of globs")
+        out[name] = globs
+    return out
+
+
+def is_behaviour(path, lists, central):
+    """Whether a change of PATH is one of behaviour, by LISTS, in the
+    organisation's CENTRAL repository or in another. Pure."""
+    if policy.matches(path, lists["central"]):
+        return central
+    return not policy.matches(path, lists["none"])
 
 
 # --- the block of a test ------------------------------------------------------
@@ -319,6 +387,17 @@ def naming(requirements, changed):
     return [r for r in requirements if any(p.rstrip(".") in changed for p in PATHS.findall(whole(r)))]
 
 
+def repository():
+    """The name of the repository checked, without its owner."""
+    name = os.environ.get("GITHUB_REPOSITORY", "")
+    if not name:
+        try:
+            name = git("remote", "get-url", "origin").decode("utf-8", "replace").strip().removesuffix(".git")
+        except Unread:  # no remote
+            name = git("rev-parse", "--show-toplevel").decode("utf-8", "replace").strip()
+    return re.split(r"[/:]", name)[-1]
+
+
 # --- the check ----------------------------------------------------------------
 
 def clean(text, limit=200):
@@ -339,26 +418,37 @@ def names(requirements):
     return f"the {many} " + listed([f"\"{clean(r['name'])}\" ({clean(r['path'])})" for r in requirements])
 
 
-NONE = "`Behaviour: none, <reason>` in the description's What changes"
+WHERE = "in the description's What changes"
+NONE = f"`Behaviour: none, <reason>` {WHERE}"
+QUOTE = f"`Behaviour: none, \"<requirement>\" <reason>` {WHERE}"
 
 
-def judge(changed, before, after, read_base, read_head):
-    """The findings, [(level, text)], of a change to the paths CHANGED that
-    finds the requirements BEFORE and leaves AFTER, or why nothing is asked,
-    [("", text)]. Pure but for the two readers."""
-    asked = [p for p in changed if not p.startswith(FOLDER)]
+def judge(changed, asked, before, after, body, read_base, read_head):
+    """The findings, [(level, text)], of a change to the paths CHANGED,
+    those ASKED about behaviour, that finds the requirements BEFORE and
+    leaves AFTER, with the description BODY; or why nothing is asked, [("",
+    text)]. Pure but for the two readers."""
     if not asked:
-        return [("", "Nothing is asked of openspec/: no changed file is one a repository behaves by.")]
+        return [("", "Nothing is asked of openspec/: no behaviour comes from the files this change touches (policy/behaviour.yml).")]
     kept = {(r["name"], whole(r)) for r in after} & {(r["name"], whole(r)) for r in before}
     same = [r for r in before if (r["name"], whole(r)) in kept]
     updated = [r for r in before + after if (r["name"], whole(r)) not in kept]
-    left = tests_changed(same, set(changed), read_base, read_head)
+    none = [line["why"] for line in behaviour_lines(body) if line["kind"] == "none"]
+    known = {" ".join(r["name"].split()) for r in before + after}
+    answered = {name for name in known if any(f'"{name}"' in why for why in none)}
+    plain = [why for why in none if not any(f'"{name}"' in why for name in answered)]
+    left = [r for r in tests_changed(same, set(changed), read_base, read_head) if " ".join(r["name"].split()) not in answered]
     files = listed([clean(p) for p in asked])
+    if left and plain:
+        return [("warning", f"The pull request says no behaviour changes, and the test of {names(left)} changed: if it still says what the code "
+                            f"does, say so of it, {QUOTE}; if not, change it (rules/behaviour-description.md).")]
     if left:
         return [("error", f"This change alters a behaviour already described and leaves its description as it was: {names(left)}, whose test "
-                          "changed. Change what it says with the code (rules/behaviour-description.md).")]
+                          f"changed. Change what it says with the code or, if it still holds, write {QUOTE} (rules/behaviour-description.md).")]
     if updated:
         return [("", f"The description changed with the behaviour: {names(list({r['name']: r for r in updated}.values()))}.")]
+    if none:
+        return [("", f"Nothing is asked of openspec/: the pull request says why: {clean(none[0])}")]
     told = naming(same, set(changed))
     if told:
         return [("error", f"This change alters behaviour ({files}) and leaves the description of it as it was: {names(told)} names what changed. "
@@ -367,10 +457,15 @@ def judge(changed, before, after, read_base, read_head):
                       f"openspec/specs/<capability>/spec.md; if no behaviour changes, write {NONE} (rules/behaviour-description.md).")]
 
 
-def check(base, head):
+def check(base, head, body):
+    import org
     base, head = commit(base), commit(head)
     start = git("merge-base", base, head).decode().strip()
-    return judge(changed_files(start, head), described(start), described(head), lambda p: file_at(start, p), lambda p: file_at(head, p))
+    lists = lists_of(policy.load_yaml(os.path.join(CENTRAL, "policy", "behaviour.yml")))
+    central = repository() == org.CENTRAL.split("/")[-1]
+    changed = changed_files(start, head)
+    asked = [p for p in changed if is_behaviour(p, lists, central)]
+    return judge(changed, asked, described(start), described(head), body, lambda p: file_at(start, p), lambda p: file_at(head, p))
 
 
 # --- the setting --------------------------------------------------------------
@@ -424,8 +519,17 @@ def self_test():
     ok("names: a few, the rest counted", names(many).endswith("\"n4\" (p) and 2 more"), True)
     was = parse(one)[0] | {"path": "p"}
     ok("judge: a requirement moved to another file is not a changed one",
-       judge(["t/a.py", "a.py"], [was], [was | {"path": "q"}], lambda p: "def test_a():\n    1\n", lambda p: "def test_a():\n    2\n")[0][0], "error")
-    ok("judge: a test file too large to read counts as changed", judge(["t/a.py"], [was], [was], lambda p: "", lambda p: None)[0][0], "error")
+       judge(["t/a.py", "a.py"], ["a.py"], [was], [was | {"path": "q"}], "", lambda p: "def test_a():\n    1\n", lambda p: "def test_a():\n    2\n")[0][0], "error")
+    ok("judge: a test file too large to read counts as changed", judge(["t/a.py", "a.py"], ["a.py"], [was], [was], "", lambda p: "", lambda p: None)[0][0], "error")
+    lists = lists_of(policy.load_yaml(os.path.join(CENTRAL, "policy", "behaviour.yml")))
+    ok("is_behaviour: a path in no list is", [is_behaviour(p, lists, False) for p in ("src/a.py", "Makefile", "a/tests/x.py", "tests/x.py", "docs/a.md", ".github/workflows/a.yml")],
+       [True, True, False, False, False, False])
+    ok("is_behaviour: the central repository's workflows are its product", is_behaviour(".github/workflows/a.yml", lists, True), True)
+    what = "## What changes\n\n"
+    ok("behaviour_lines: a comment never closed hides nothing", behaviour_lines(what + "<!-- x\nBehaviour: none, y\n"), [{"kind": "none", "name": "", "why": "y"}])
+    quoting = was | {"name": 'It says "hi", twice'}
+    ok("judge: a none answers for a name with quotes of its own",
+       judge(["t/a.py", "a.py"], ["a.py"], [quoting], [quoting], what + 'Behaviour: none, "It says "hi", twice" still\n', lambda p: "", lambda p: None)[0][0], "")
     print(f"{len(failed)} failed" if failed else "all tests passed")
     return 1 if failed else 0
 
@@ -448,7 +552,9 @@ def main(argv):
     if given is None:
         print(__doc__, file=sys.stderr)
         return 2
-    found = check(given["--base"], given["--head"])
+    with open(given["--body-file"], encoding="utf-8", errors="replace") as fh:
+        body = fh.read()
+    found = check(given["--base"], given["--head"], body)
     for level, text in found:
         print(f"{level}\t{text}" if level else text)
     return 1 if any(level == "error" for level, _ in found) else 0

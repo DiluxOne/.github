@@ -111,6 +111,13 @@ What a level may do: `any` value; `lower-only`; `stricter` (switch off, narrow, 
 | `plugin-check`: The files that are not code but that Plugin Check reads. | `["readme.txt", "**/.*"]` | `any` | `add-only` | a repository only adds paths | [`policy.py`](../scripts/policy.py) | #78 |
 | `kind-settings`: A repository's exceptions to its kind's `settings`. | `{}` | `never` | `add-only` | a list is appended to the pack's, a map merged; a single value of the pack is never replaced | [`policy.py`](../scripts/policy.py) | #191 |
 
+## `policy/behaviour.yml`
+
+| Setting | Default | org | repo | Limit | Read by | Issue |
+|---|---|---|---|---|---|---|
+| `central`: What counts as behaviour in the organisation's central repository alone. | `[".github/workflows/**", "workflow-templates/**"]` | `any` | `never` | globs of the paths that are the product only in org.yml `central`, plain CI in any other repository | [`openspec.py`](../scripts/openspec.py) | #2039 |
+| `none`: What no behaviour comes from, so a change to it alone is asked nothing of openspec/. | `["openspec/**", "**/tests/**", "**/test/**", "**/__tests__/**", "**/f…` | `any` | `never` | globs; a path in no list is behaviour | [`openspec.py`](../scripts/openspec.py) | #2039 |
+
 ## `kinds/*/pack.yml`
 
 | Setting | Default | org | repo | Limit | Read by | Issue |
