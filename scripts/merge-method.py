@@ -469,10 +469,10 @@ def pending_names(why, not_run=False):
 
 
 def not_created(rollup, names):
-    """Those of the check NAMES with no check run in the head's ROLLUP
-    (GraphQL's statusCheckRollup with its contexts, #1968): GitHub has not
-    created them yet. [] when its checks were not read, or not every one:
-    nothing is known to be missing. Pure."""
+    """Those of the check NAMES with no check run in ROLLUP, the head's
+    checks as the caller already read them (its `contexts`, #1968): GitHub
+    has not created them yet. [] when they were not read, or not every one:
+    nothing is known to be missing. Pure: this script reads no checks."""
     contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
     if not isinstance(contexts, dict) or "nodes" not in contexts or (contexts.get("pageInfo") or {}).get("hasNextPage"):
         return []
