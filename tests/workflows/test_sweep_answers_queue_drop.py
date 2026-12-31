@@ -16,7 +16,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import steps  # noqa: E402
 from accepted_fx import person_issue, seal  # noqa: E402
-from test_sweep_holds_unaccepted import FAKE as BASE  # noqa: E402
+from test_sweep_holds_unaccepted import FAKE as BASE, check, reruns, wf_run  # noqa: E402
 
 HEAD, AT = "a" * 40, "2026-12-25T07:08:31Z"
 PR = {"number": 5, "state": "OPEN", "isDraft": False, "mergeStateStatus": "CLEAN", "labels": [{"name": "autopilot"}], "headRefOid": HEAD, "baseRefName": "main",
@@ -48,6 +48,11 @@ if args[:1] == ["api"] and args[1].endswith("/pulls/5/commits"):
 if args[:2] == ["issue", "edit"] and "--add-label" in args and data.get("no_label"):
     print("gh: Bad Gateway (HTTP 502)", file=sys.stderr)
     sys.exit(1)
+if "-X" in args and "POST" in args and "/rerun" in line:
+    for path, error in data.get("rerun_refused", {}).items():
+        if path in line:
+            print(error, file=sys.stderr)
+            sys.exit(1)
 ''' + BASE
 
 
@@ -201,6 +206,46 @@ def test_c5_one_in_the_queue_or_never_dropped_is_as_today(tmp_path, where):
     ran = sweep(tmp_path, where, [group()])
     assert ran.code == 0 and not continues(ran) and not merges(ran), ran.stdout
     assert not board(tmp_path, 5).get("queue_answered")
+
+
+RUNNING = "gh: The workflow run containing this job is already running (HTTP 403)"
+
+
+def red(tmp_path, refused, jobs=1, where=None, labels=("accepted",), **answers):
+    """One pass over #5, dropped, with JOBS cancelled jobs at its head, each
+    of its own run; REFUSED: the re-runs GitHub refuses, by path."""
+    return sweep(tmp_path, where or node(JOINED, left()), [group()], labels=labels, rerun_refused=refused,
+                 checks=[dict(check(i), name=f"unit {i}") for i in range(1, jobs + 1)], runs=[wf_run(i) for i in range(1, jobs + 1)],
+                 log="##[error]The operation was canceled.", **answers)
+
+
+def test_1935_a_drop_is_answered_while_the_red_jobs_run_still_goes(tmp_path):
+    ran = red(tmp_path, {"/rerun": RUNNING})
+    log = ran.stdout + ran.stderr
+    assert ran.code == 0 and len(reruns(ran)) == 1 and "already running" in log, log
+    assert len(continues(ran)) == 1 and not merges(ran), log
+    assert board(tmp_path, 5).get("queue_answered", {}).get("head") == HEAD, log
+    again = red(tmp_path, {"/rerun": RUNNING})
+    assert len(reruns(again)) == 1 and not continues(again), "once per drop: " + again.stdout
+
+
+@pytest.mark.parametrize("refused, jobs", [
+    ({}, 1),  # GitHub took the re-run
+    ({"jobs/1/rerun": RUNNING}, 2),  # one is running, the other one started
+    ({"jobs/1/rerun": RUNNING, "jobs/2/rerun": "gh: Bad Gateway (HTTP 502)"}, 2),  # one could not be asked for
+])
+def test_1935_a_re_run_that_started_or_failed_leaves_the_drop_for_the_next_pass(tmp_path, refused, jobs):
+    ran = red(tmp_path, refused, jobs)
+    log = ran.stdout + ran.stderr
+    assert len(reruns(ran)) == jobs, log
+    assert not continues(ran) and not merges(ran) and "dropped:" not in ran.stdout, log
+
+
+def test_1935_a_running_red_job_with_no_drop_to_answer_is_as_before(tmp_path):
+    for i, (where, labels) in enumerate([(node(), ("accepted",)), (node(JOINED, left()), ("accepted", "autopilot:continue"))]):
+        ran = red(tmp_path / str(i), {"/rerun": RUNNING}, where=where, labels=labels)
+        log = ran.stdout + ran.stderr
+        assert ran.code == 0 and len(reruns(ran)) == 1 and not continues(ran) and not merges(ran), log
 
 
 def test_a_drop_of_an_unaccepted_issue_is_held(tmp_path):

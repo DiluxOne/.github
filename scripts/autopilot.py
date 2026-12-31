@@ -20990,7 +20990,7 @@ def too_old_start(repo, pr, head, board, call=None):
     return "empty-commit", f"{too_old_how()['empty-commit']}, {str(pushed)[:12]}"
 
 
-def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state=None, renew=True, limit_board=False):
+def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state=None, renew=True, limit_board=False, asked=None):
     """What the sweep does with head_check_steps' answer (#1392): every
     `rerun` posted once (a job's, or a whole run's; two failed jobs or more
     of one run, and a job whose run has a later attempt, through that run's
@@ -21014,6 +21014,9 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
     the pull request's board (`api_limit_checks`, `api_limit_head`,
     `api_limit_reset`, `api_limit_spent` for a `limit`); with LIMIT_BOARD
     (STEPS are every one at HEAD) and none of them, those keys come off.
+    #1935: ASKED, a list, gets what became of each re-run asked for:
+    `started`, `running` (GitHub refused it, its run is already running),
+    `too-old` or `failed`.
     One line per act on stdout. Returns the acts that failed."""
     call = call or gh
     known = state is not None
@@ -21025,6 +21028,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
             except RuntimeError as err:
                 print(f"::warning::{repo}#{pr}: its board could not be read ({str(err)[:200]}): every re-run is asked for, and nothing is pushed.")
     board = board or set_board
+    asked = [] if asked is None else asked
     failed, reran, old = [], [], []
     reruns = []
     for s in steps or []:
@@ -21085,6 +21089,7 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
                     path = _next_rerun(path, of[0], err)
                     if not path:
                         raise
+            asked.append("started")
             via = next((s for s in of if s.get("target") == "failed"), None)
             if via:
                 # #1448 C4: the run, its red jobs, and that the whole run's failed jobs ran again.
@@ -21099,12 +21104,15 @@ def head_checks_apply(repo, pr, issue, head, steps, call=None, board=None, state
         except RuntimeError as err:
             if _refused(err, "already running"):
                 print(f"{repo}#{pr}: {names}: the run is already running ({path}): nothing to ask.")
+                asked.append("running")
                 continue
             if rerun_too_old(err):
                 # #1549: final, never asked for again; a new run is started below.
                 old.append((path, of, err))
+                asked.append("too-old")
                 continue
             print(f"::warning::{repo}#{pr}: {names} could not be re-run ({str(err)[:200]}); the next sweep tries again.")
+            asked.append("failed")
             failed.extend(dict.fromkeys(s.get("check") for s in of))
     if old and pr:
         failed += _too_old_apply(repo, pr, head, old, state if known else None, call, board, renew)
@@ -23728,7 +23736,9 @@ def main(argv):
         # checks at its head, every attempt, and one step for each red,
         # cancelled or absent one (head_check_steps), as JSON. With
         # `--apply` (ISSUE, its issue): the re-runs posted and the boards
-        # written (head_checks_apply), each act one line on stderr.
+        # written (head_checks_apply), each act one line on stderr. #1935:
+        # `running` on stdout when nothing failed and every re-run asked
+        # for was refused as its run is already running: nothing started.
         args = [a for a in argv[1:] if not a.startswith("--")]
         sha = args[0] if args else ""
         if "--apply" in argv[1:]:
@@ -23737,11 +23747,14 @@ def main(argv):
             except ValueError as err:
                 print(f"head-checks --apply needs head-checks' JSON on stdin ({err})", file=sys.stderr)
                 return 64
+            asked = []
             with contextlib.redirect_stdout(sys.stderr):
                 # #1640: LIMIT_BOARD=1, every step at the head: the board's
                 # checks cut by the API limit are written, or come off.
                 bad = head_checks_apply(repo, pr, os.environ.get("ISSUE", ""), sha, steps if isinstance(steps, list) else [],
-                                        limit_board=os.environ.get("LIMIT_BOARD") == "1")
+                                        limit_board=os.environ.get("LIMIT_BOARD") == "1", asked=asked)
+            if not bad and asked and set(asked) == {"running"}:
+                print("running")
             return 1 if bad else 0
         notes = []
         with contextlib.redirect_stdout(sys.stderr):
