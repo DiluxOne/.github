@@ -76,8 +76,12 @@ def fields():
 def test_what_was_not_read_is_unknown_and_never_a_no(how):
     """Each field of the query in turn, read wrong: a fact says what it said,
     or `unknown` with why. In a whole repository too."""
-    mod, fake = facts(), world()
-    was = {**{n: read(fake, n) for n in (1, 2)}}
+    import fake_github as gh
+    # Longer lists than a first page, so that what follows it is read too.
+    talk = [gh.comment(f"word {n}", by="ana") for n in range(30)]
+    checks = [{"name": name, "status": "COMPLETED", "conclusion": "SUCCESS"} for name in ["tests", *(f"c{n}" for n in range(120))]]
+    mod, fake = facts(), world({"comments": [*talk, gh.board_comment({"core_wait": 3}), *talk]}, {"checks": checks})
+    was = {n: read(fake, n) for n in (1, 2)}
     assert mod.read_repository(REPO, fake.gh, NOW) == was
     met = set()
     for what in fields():

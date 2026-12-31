@@ -117,6 +117,15 @@ def test_c10_what_a_first_page_left_short_and_was_not_read_is_unknown():
     changed = {(n, name): f["state"] for n, item in found.items() for name, f in item.items() if f != whole[n][name]}
     assert set(changed.values()) == {"unknown"} and {n for n, _ in changed} == {LATE_BOARD, MANY_CHECKS}
     assert {name for n, name in changed if n == MANY_CHECKS} == {"checks_finished", "checks_green", "required_started"}
+    # A rate limit ends the read: nothing is asked after it.
+    def limited(args, input=None):
+        limited.asked += 1
+        if limited.asked == 3:
+            raise RuntimeError("gh: API rate limit exceeded for installation (HTTP 403)")
+        return world.gh(args, input=input)
+    limited.asked = 0
+    found = mod.read_repository(REPO, limited, NOW)
+    assert limited.asked == 3 and found[LATE_BOARD]["infra_failed"]["state"] == found[3]["prd_sealed"]["state"] == "unknown"
     # And with no seals read, no issue is said to be unsealed.
     gh, _ = through(world, lambda variables, n: n == 3)
     found = mod.read_repository(REPO, gh, NOW)

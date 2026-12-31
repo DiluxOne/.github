@@ -374,10 +374,12 @@ def fill(gh, repo, items):
     for number, (kind, node) in items.items():
         for what in shortfall(node, kind):
             conn = node["comments"] if what == "comments" else rollup_of(node)["contexts"]
-            more[(number, what)] = {"conn": conn, "cursor": (conn.get("pageInfo") or {}).get("endCursor"), "node": node,
-                                    "got": [], "left": (conn.get("totalCount") or 0) - len(conn.get("nodes") or [])}
-            if not more[(number, what)]["cursor"]:
-                del more[(number, what)]
+            try:
+                cursor, total = text(conn, "pageInfo", "endCursor"), number_at(conn, "totalCount")
+            except Unread:
+                continue
+            if cursor and total:
+                more[(number, what)] = {"conn": conn, "cursor": cursor, "node": node, "got": [], "left": total - len(conn["nodes"])}
     for _ in range(REST_ROUNDS):
         if not more:
             return
@@ -410,8 +412,8 @@ def fill(gh, repo, items):
                 page = nodes(got, what)[0]
                 info = at(got, what, "pageInfo") or {}
                 info = info if isinstance(info, dict) else {}
-            except Unread as why:
-                conn["unread"] = why
+            except (Unread, *STRANGE) as why:
+                conn["unread"] = why if isinstance(why, Unread) else Unread("more of it could not be parsed")
                 del more[(number, what)]
                 continue
             one["got"] += page
@@ -1145,8 +1147,12 @@ def read_repository(repo, gh, now):
     for number, node in issues.items():
         put_seals(node, lambda: at(sealed, f"i{number}"))
         closing_pulls(node, repo, pulls)
+    if isinstance(sealed, Limited):
+        # Nothing more is asked: what was left short stays unknown.
+        gh = None
     items = {**{n: (ISSUE, prepared(node, ISSUE)) for n, node in issues.items()}, **{n: (PULL, prepared(node, PULL)) for n, node in pulls.items()}}
-    fill(gh, repo, items)
+    if gh is not None:
+        fill(gh, repo, items)
     return {n: facts_of(node, kind, around, now) for n, (kind, node) in sorted(items.items())}
 
 
