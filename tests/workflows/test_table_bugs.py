@@ -33,6 +33,12 @@ def table():
 
 
 @functools.lru_cache(maxsize=1)
+def longest():
+    """policy/waits.yml, as the command gives it to the table."""
+    return table().facts_mod.waits()
+
+
+@functools.lru_cache(maxsize=1)
 def data():
     assert DATA.exists(), "tests/table/bugs.yml is not there: no state of a bug is recorded"
     return yaml.safe_load(DATA.read_text(encoding="utf-8"))
@@ -62,7 +68,7 @@ def asked(mod, bug):
     steps = bug.get("steps") or {}
     if steps:
         steps = {"head": (facts.get("head") or {}).get("value"), "facts": mod.digest(facts), "times": 1, "engine": "e", "by": "r", "asked": None, **steps}
-    return mod.decide(facts, mod.facts_mod.waits(), steps, data()["now"])
+    return mod.decide(facts, longest(), steps, data()["now"])
 
 
 @pytest.mark.parametrize("number", BUGS)
@@ -90,7 +96,7 @@ def test_c1_each_of_the_80_has_one_entry():
 
 def test_c1_the_quiet_items_are_the_ones_they_say():
     mod = table()
-    given = {kind: mod.decide(item(mod, kind, {}), mod.facts_mod.waits(), {}, data()["now"])["step"] for kind in data()["quiet"]}
+    given = {kind: mod.decide(item(mod, kind, {}), longest(), {}, data()["now"])["step"] for kind in data()["quiet"]}
     assert given == {"issue": "start", "pull request": "enqueue"}
 
 
