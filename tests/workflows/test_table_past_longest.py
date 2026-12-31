@@ -10,12 +10,36 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_table_bugs import item, longest, table  # noqa: E402
-from test_table_waits import NOW, stamp  # noqa: E402
-
+NOW = datetime.datetime(2026, 12, 31, 12, tzinfo=datetime.timezone.utc)
 LONG_AGO = NOW - datetime.timedelta(days=30)
 ISSUE, PULL = "issue", "pull request"
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def bugs():
+    """tests/workflows/test_table_bugs.py, which has the items and the table:
+    read once the script is there, so that without it a test fails and says
+    so."""
+    assert (ROOT / "scripts/step_table.py").exists(), "scripts/step_table.py is not there: nothing gives an item's next step from its facts"
+    import test_table_bugs
+    return test_table_bugs
+
+
+def table():
+    return bugs().table()
+
+
+def longest():
+    return bugs().longest()
+
+
+def item(mod, kind, changed):
+    return bugs().item(mod, kind, changed)
+
+
+def stamp(when):
+    return when.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def fact(state, value=None, since=None):

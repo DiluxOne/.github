@@ -9,12 +9,32 @@ from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_table_bugs import data, item, longest, table  # noqa: E402
-
 NOW = datetime.datetime(2026, 12, 31, 12, tzinfo=datetime.timezone.utc)
 KINDS = ("issue", "pull request")
 OPEN = ("pending", "unknown")
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def bugs():
+    """tests/workflows/test_table_bugs.py, which has the items and the table:
+    read once the script is there, so that without it a test fails and says
+    so."""
+    assert (ROOT / "scripts/step_table.py").exists(), "scripts/step_table.py is not there: nothing gives an item's next step from its facts"
+    import test_table_bugs
+    return test_table_bugs
+
+
+def table():
+    return bugs().table()
+
+
+def longest():
+    return bugs().longest()
+
+
+def item(mod, kind, changed):
+    return bugs().item(mod, kind, changed)
 
 
 def stamp(when):
@@ -131,6 +151,6 @@ def test_c2_the_decision_reads_no_clock_no_file_and_no_github(monkeypatch):
         raise AssertionError("decide read something")
     monkeypatch.setattr("builtins.open", none)
     monkeypatch.setattr(mod.facts_mod.subprocess, "run", none)
-    first = mod.decide(facts, waits, {}, data()["now"])
-    assert first == mod.decide(facts, waits, {}, data()["now"]) and first["fact"] == "review"
+    first = mod.decide(facts, waits, {}, NOW)
+    assert first == mod.decide(facts, waits, {}, NOW) and first["fact"] == "review"
     assert repr((facts, waits)) == before, "decide changed what it was given"
