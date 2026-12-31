@@ -210,10 +210,6 @@ name: Autopilot in step with main
 # (`check_wait_rerun_head`, the same step); while that check has no check
 # run yet and another `pull_request` run of the head may still create it
 # (#1968), it is left to the next sweep.
-# One whose decision asked a person at a head where a failed check then
-# passed when the sweep ran it again (#1884, `passed_second` on its board)
-# is decided again once every check of that head is green, with no release
-# asked, once per head (`passed_second_rerun_head`, the same step).
 # One that waits on a person only because an empty commit or a merge of
 # main left its last verdict behind gets one full review at its head
 # (#1559, the same step).
@@ -1254,10 +1250,7 @@ jobs:
       # queued or in progress at its head (#1623, `check_wait_head`), every
       # check of that head now green, with no release asked, once per head
       # (`check_wait_rerun_head`), and, for a check with no check run yet
-      # (#1968), once no other `pull_request` run of that head is going, or
-      # whose decision asked a person at a head where a failed check then
-      # passed when the sweep ran it again (#1884, `passed_second_head`),
-      # every check now green, once per head (`passed_second_rerun_head`):
+      # (#1968), once no other `pull_request` run of that head is going:
       # only the decision job of its head's last pipeline run (the review's
       # outputs reused, nothing paid again), or in a product, when a newer
       # release decides it, that whole run (#1663: a job re-run alone keeps
