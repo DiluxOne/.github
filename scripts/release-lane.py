@@ -78,7 +78,12 @@ in the test repository; a breaking change waits on a person.
         {moved_at, version, previous, major[, error]} on stdout, `previous`
         the highest vN.x.y at `vN` before the move (#1178), and exit 1 when
         `vN` moved but the Release failed (the watch still runs) or when
-        the lease was refused (`vN` did not move). Nothing moves while a
+        the lease was refused (`vN` did not move). Each write of a release
+        (the branch, its pull request, the update with main, the merge, the
+        tag, `vN`, the Release) that fails with GitHub's own error is tried
+        4 times, 5, 10 and 20 seconds apart, and what it leaves is read
+        before each new try, so nothing is made twice (`github_write`,
+        #1995). Nothing moves while a
         run of release-watch.yml is queued or in progress (#1178), and
         `act` names in a Quarantined line each scenario that failed while
         quarantined (scenarios.yml `quarantine:`), which fails nothing.
@@ -508,15 +513,19 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root=".", canaries=()
     # commit.py), which GitHub signs, onto main's commit (main moving again
     # leaves the pull request BEHIND and merge_when_checked updates it). It
     # runs from the checkout, as candidate() does.
-    pushed = run(sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch, "--onto", "HEAD~1", "--force")
-    # The head it pushed (api-commit.py says "<branch> is at <sha> on
-    # GitHub"): the one the merge follows, never the reused pull request's
-    # old head that GitHub may still show for a moment.
-    found = re.search(r" is at (\S+) on GitHub", pushed or "")
-    expect = found.group(1) if found else ""
+    def push():
+        pushed = run(sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch, "--onto", "HEAD~1", "--force")
+        # The head it pushed (api-commit.py says "<branch> is at <sha> on
+        # GitHub"): the one the merge follows, never the reused pull
+        # request's old head that GitHub may still show for a moment.
+        found = re.search(r" is at (\S+) on GitHub", pushed or "")
+        return found.group(1) if found else ""
+    expect = github_write(f"pushing the branch {branch}", push, lambda: pushed_release(branch, head, run, root), sleep)
     if stale:
         number = str(stale)
-        run("gh", "pr", "edit", number, "--repo", repo, "--title", pr["title"], "--body", pr["body"])
+        github_write(f"editing the release pull request #{number}",
+                     lambda: run("gh", "pr", "edit", number, "--repo", repo, "--title", pr["title"], "--body", pr["body"]),
+                     lambda: shows(run("gh", "pr", "view", number, "--repo", repo, "--json", "title,body"), title=pr["title"], body=pr["body"]), sleep)
     else:
         number = open_release_pull(repo, pr, run, sleep)
     sha = merge_when_checked(repo, number, run, sleep, minutes, expect=expect)
@@ -540,7 +549,7 @@ def release(p, repo, run=sh, sleep=time.sleep, minutes=60, root=".", canaries=()
             raise RuntimeError(f"the release pull request #{number} merged onto {parent[:12]}, not {planned[:12]}, the commit the scenarios tried, "
                                f"and {'it changed ' + ', '.join(changed) if changed != ['CHANGELOG.md'] else 'that commit is not below it'}: nothing tagged, {major} did not move")
         target = planned
-    return ship(p, repo, target, run, root, canaries, canary_commit)
+    return ship(p, repo, target, run, root, canaries, canary_commit, sleep)
 
 
 # #1445: what a release's summary says of its canaries.
@@ -557,7 +566,7 @@ def canary_note(major, canaries):
             f"so it reaches the canaries with everyone else.")
 
 
-def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit=""):
+def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit="", sleep=time.sleep):
     """`vX.Y.Z` tagged at `target`, then `vN` moved there with a lease on
     where it was (#1178), and the Release published. With `canaries`
     (#1445): `vN-canary` moved to `canary_commit` instead, with a lease on
@@ -565,7 +574,10 @@ def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit=""):
     (`canary_watch`), and the Release marked as at the canaries; returns
     {stage: canary, canaries, canary_previous (where `vN-canary` was, else
     `vN`'s commit, where it goes back to), canary_commit, lease (`vN`'s
-    commit, the lease of its move)}. Every return carries `canary_note`."""
+    commit, the lease of its move)}. Every return carries `canary_note`.
+    Each push and the Release go through `github_write` (#1995), which reads
+    the remote's own tags: the local ones are made before the push. A tag's
+    move is tried again whole, with the same target and the same lease."""
     version, major = p["version"], p["major"]
     # #1178: `previous` is the release `vN` points at now (after a
     # rollback, not the last vX.Y.Z), and its commit the lease of the move.
@@ -575,12 +587,13 @@ def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit=""):
         raise RuntimeError(f"repos.yml names canaries ({', '.join(canaries)}) but no canary commit was built: nothing tagged, {major} did not move")
     note = canary_note(major, canaries)
     run("git", "-C", root, "tag", version, target)
-    run("git", "-C", root, "push", "origin", f"refs/tags/{version}")
+    github_write(f"pushing the tag {version}", lambda: run("git", "-C", root, "push", "origin", f"refs/tags/{version}"),
+                 lambda: remote_tag(version, run, root) == target, sleep)
     if canaries:
         tag = f"{major}-canary"
         was = at_tag(tag, run, root)
         try:
-            move(tag, canary_commit, run, root, was)
+            github_write(f"moving {tag}", lambda: move(tag, canary_commit, run, root, was), lambda: remote_tag(tag, run, root) == canary_commit, sleep)
         except RuntimeError as err:
             return {"version": version, "previous": previous, "canary_note": note,
                     "error": f"{version} is tagged, but {tag} did not move: it was no longer at {was[:12] or 'nothing'} when pushed ({err})"}
@@ -588,12 +601,12 @@ def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit=""):
                "canary_previous": was or lease, "canary_commit": canary_commit, "lease": lease, "canary_note": note}
         try:
             notes = run("python3", os.path.join(HERE, "changelog.py"), "notes", version)
-            publish(version, f"> At the canaries ({', '.join(canaries)}) first, through `{tag}`: `{major}` moves once their runs stay green.\n\n{notes}", repo, run)
+            publish(version, f"> At the canaries ({', '.join(canaries)}) first, through `{tag}`: `{major}` moves once their runs stay green.\n\n{notes}", repo, run, sleep)
         except RuntimeError as err:
             out["error"] = f"{tag} moved to {version}, but its Release could not be published: {err}"
         return out
     try:
-        move(major, target, run, root, lease)
+        github_write(f"moving {major}", lambda: move(major, target, run, root, lease), lambda: remote_tag(major, run, root) == target, sleep)
     except RuntimeError as err:
         # #1178: `vN` moved since it was read (a rollback, another lane):
         # the tag is out, `vN` stays, and nothing is watched.
@@ -603,7 +616,7 @@ def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit=""):
     # From here `vN` moved: whatever fails, the watch must still run.
     try:
         notes = run("python3", os.path.join(HERE, "changelog.py"), "notes", version)
-        publish(version, notes, repo, run)
+        publish(version, notes, repo, run, sleep)
     except RuntimeError as err:
         out["error"] = f"{major} moved to {version}, but its Release could not be published: {err}"
     return out
@@ -618,6 +631,40 @@ def at_tag(tag, run=sh, root="."):
         return run("git", "-C", root, "rev-parse", "--verify", "-q", f"refs/tags/{tag}^{{commit}}").strip()
     except RuntimeError:
         return ""
+
+
+def remote_ref(ref, run=sh, root="."):
+    """The commit REF (`refs/…`, whole) is at on the remote now, or "" when
+    it has none: read from the remote, never from the checkout (#1995)."""
+    at = dict(reversed(line.split("\t", 1)) for line in run("git", "-C", root, "ls-remote", "origin", ref, f"{ref}^{{}}").splitlines() if "\t" in line)
+    return at.get(f"{ref}^{{}}") or at.get(ref) or ""
+
+
+def remote_tag(tag, run=sh, root="."):
+    """The commit the tag TAG is at on the remote, or "" (#1995). Not
+    `at_tag`: a fetch keeps a local tag the remote lacks, so a new tag whose
+    push failed would pass for one that was pushed."""
+    return remote_ref(f"refs/tags/{tag}", run, root)
+
+
+def pushed_release(branch, parent, run=sh, root="."):
+    """The commit BRANCH is at on the remote when it is the release this
+    checkout pushes (HEAD's tree, on PARENT, main's commit), else "": what an
+    earlier lane left there, or nothing (#1995)."""
+    at = remote_ref(f"refs/heads/{branch}", run, root)
+    if not at:
+        return ""
+    run("git", "-C", root, "fetch", "-q", "origin", at)
+    same = (run("git", "-C", root, "rev-parse", f"{at}^{{tree}}").strip() == run("git", "-C", root, "rev-parse", "HEAD^{tree}").strip()
+            and run("git", "-C", root, "rev-parse", f"{at}^").strip() == parent)
+    return at if same else ""
+
+
+def shows(answer, **want):
+    """Whether gh's JSON ANSWER holds each of WANT's texts, but for the line
+    ends and the outer blank space GitHub may change (#1995). Pure."""
+    got = json.loads(answer or "{}")
+    return all(str(got.get(k) or "").replace("\r\n", "\n").strip() == v.replace("\r\n", "\n").strip() for k, v in want.items())
 
 
 WATCH = "release-watch.yml"
@@ -655,22 +702,24 @@ def own_open_pull(repo, branch, run=sh):
     return pulls[0]["number"] if pulls else None
 
 
-# #1997: GitHub's own failure of a GraphQL call, which names no HTTP status.
-GRAPHQL_ERROR = re.compile(r"Something went wrong while executing your query", re.I)
+# #1995: GitHub's own failure of a call, the one place that names it: an HTTP
+# 500, 502, 503 or 504 as gh and as git say it, a connection cut, and its
+# GraphQL sentence, which names no status (#1997). Never a bare `timeout`,
+# which the name of a required check may hold: autopilot.py's TRANSIENT, which
+# decides what runs again in other jobs, takes it.
+GITHUB_ERROR = re.compile(
+    r"Something went wrong while executing your query"
+    r"|\bHTTP[ /]*(?:[\d.]+ )?(?:500|502|503|504)\b|returned error: (?:500|502|503|504)\b"
+    r"|\b(?:500|502|503|504) (?:Bad Gateway|Service Unavailable|Gateway Time-?out)\b|Internal Server Error"
+    r"|connection (?:was )?reset|(?:unexpected|early) EOF\b|: EOF\b|remote end hung up|unexpected disconnect"
+    r"|(?:connection|operation) timed out|\bi/o timeout\b|TLS handshake timeout", re.I)
 
 
 def github_own_error(text):
-    """Whether TEXT is an error of GitHub's own, worth another try: its
-    GraphQL sentence, or what autopilot.py's `transient` recognises (a 5xx,
-    a time-out, a reset connection), loaded only when asked. Never a
-    permission, a validation or a rate limit."""
-    if GRAPHQL_ERROR.search(text or ""):
-        return True
-    import importlib.util
-    spec = importlib.util.spec_from_file_location("autopilot", os.path.join(HERE, "autopilot.py"))
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod.transient(text)
+    """Whether TEXT is an error of GitHub's own (GITHUB_ERROR), worth another
+    try: never a permission, a ruleset, a conflict, a validation or a rate
+    limit. Pure."""
+    return bool(GITHUB_ERROR.search(text or ""))
 
 
 # #1995: the seconds waited between the tries of one write of the release.
@@ -789,6 +838,20 @@ def merge_pending(repo, number, run=sh):
         return None
 
 
+def merge_taken(repo, number, run=sh):
+    """Whether GitHub took the merge asked for pull request NUMBER (#1995):
+    it merged, or the merge still stands (`merge_pending`, its None too)."""
+    view = json.loads(run("gh", "pr", "view", number, "--repo", repo, "--json", "mergedAt") or "{}")
+    return True if view.get("mergedAt") else merge_pending(repo, number, run)
+
+
+def head_moved(repo, number, head, run=sh):
+    """Whether pull request NUMBER is no longer at HEAD (#1995); None when
+    the answer names no head."""
+    seen = json.loads(run("gh", "pr", "view", number, "--repo", repo, "--json", "headRefOid") or "{}").get("headRefOid")
+    return seen != head if seen else None
+
+
 def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expect=""):
     """The release pull request merged by the lane itself, never by
     auto-merge (#798: it changes only CHANGELOG.md, which the review floors
@@ -837,7 +900,8 @@ def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expec
         if not queued and head and not updating and str(view.get("mergeStateStatus") or "").upper() == "BEHIND":
             # Main moved while it waited (#925): GitHub merges main into it
             # (a commit it makes and signs), once per move of main.
-            run("gh", "pr", "update-branch", number, "--repo", repo)
+            github_write(f"updating the release pull request #{number} with main", lambda: run("gh", "pr", "update-branch", number, "--repo", repo),
+                         lambda: head_moved(repo, number, head, run), sleep)
             updating, why = True, "its update with main did not show"
         elif not queued and head and not updating:
             required = required_checks(repo, number, run)
@@ -857,7 +921,9 @@ def merge_when_checked(repo, number, run=sh, sleep=time.sleep, minutes=60, expec
                 if asks >= MERGE_ASKS:
                     raise RuntimeError(f"the merge of the release pull request #{number} was asked for {asks} times and called off each time: nothing tagged")
                 asks += 1
-                run("gh", "pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head)
+                github_write(f"merging the release pull request #{number}",
+                             lambda: run("gh", "pr", "merge", number, "--repo", repo, "--squash", "--match-head-commit", head),
+                             lambda: merge_taken(repo, number, run), sleep)
                 queued, why = True, "it did not merge from the merge queue"
             else:
                 settled = done if not required else None
@@ -900,22 +966,36 @@ def as_release(run, environ=None):
     return released
 
 
-def publish(version, notes, repo, run=sh):
+def publish(version, notes, repo, run=sh, sleep=time.sleep):
     """The GitHub Release of `version`: engine-release.yml also makes it on
     the tag's push, so the one that exists is edited, and a create that
-    lost the race edits the one the workflow made. With dilux-release's
-    token (as_release, #1529)."""
+    lost the race edits the one the workflow made. GitHub's own error is
+    tried again (github_write, #1995), each try looking first. With
+    dilux-release's token (as_release, #1529)."""
     run = as_release(run)
-    edit = ("gh", "release", "edit", version, "--repo", repo, "--title", version, "--notes", notes, "--latest")
-    try:
-        run("gh", "release", "view", version, "--repo", repo, "--json", "tagName")
-    except RuntimeError:
+
+    def write():
         try:
-            run("gh", "release", "create", version, "--repo", repo, "--title", version, "--notes", notes, "--verify-tag", "--latest")
-            return
-        except RuntimeError:
-            pass
-    run(*edit)
+            run("gh", "release", "view", version, "--repo", repo, "--json", "tagName")
+        except RuntimeError as err:
+            if github_own_error(str(err)):
+                raise
+            try:
+                run("gh", "release", "create", version, "--repo", repo, "--title", version, "--notes", notes, "--verify-tag", "--latest")
+                return
+            except RuntimeError as refused:
+                if github_own_error(str(refused)):
+                    raise
+        run("gh", "release", "edit", version, "--repo", repo, "--title", version, "--notes", notes, "--latest")
+
+    def done():
+        try:
+            return shows(run("gh", "release", "view", version, "--repo", repo, "--json", "name,body"), name=version, body=notes)
+        except RuntimeError as err:
+            if github_own_error(str(err)):
+                raise
+            return False
+    github_write(f"publishing the Release {version}", write, done, sleep)
 
 
 def version_key(tag):
