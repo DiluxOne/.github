@@ -41,18 +41,24 @@ closes the issue); DX_TEST_LOGIN (the test identity, its token's owner,
 it). DX_ORG_YML and DX_REPOS_YML stand in for org.yml and
 repos.yml, and DECIDERS_FIXTURE (a JSON file: roles, codeowners, files,
 acceptor) for GitHub, in the self-test. Exit 2 when what decides could not
-be read: the caller refuses, never takes it for yes. Exit 3 when a read
+be read: the caller refuses, never takes it for yes; a person's permission
+GitHub did not answer (#1977: a 5xx, a 401, no answer at all) is tried once
+more after DX_SERVER_BACKOFF seconds (5) and then is that too, never "no
+access". Exit 3 when a read
 got GitHub's API rate limit (#1200: a 403 or 429 whose headers say no call
 is left, or to retry after a while; a 403 without them is a denial), with
 `rate_limited=<reset, epoch seconds>` as its last line: no answer about
 anyone, so the caller keeps the label and reads again after the reset.
 """
 import base64
+import contextlib
+import io
 import json
 import os
 import re
 import subprocess
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.join(HERE, "..")
@@ -316,7 +322,6 @@ def limit_reset(status, headers, stderr="", now=None, reset_of=None):
     """The reset (epoch seconds) when a failed answer is GitHub's rate limit,
     else None (#1200): a 403 or 429 whose headers say no call is left or to
     retry after a while; with no headers, GitHub's rate-limit message."""
-    import time
     now = int(time.time()) if now is None else now
     if status in (403, 429) and headers:
         if headers.get("retry-after", "").isdigit():
@@ -352,20 +357,49 @@ def _gh(*args):
     return out.stdout
 
 
-def _api_role(repo, login):
-    """LOGIN's role on REPO, read with the response's headers (`gh api -i`):
-    a rate limit raises RateLimited; any other failure is no role."""
-    out = subprocess.run(["gh", "api", "-i", f"repos/{repo}/collaborators/{login}/permission"], capture_output=True, text=True)
-    status, headers, body = split_response(out.stdout)
-    if out.returncode != 0:
-        reset = limit_reset(status, headers, out.stderr)
-        if reset is not None:
-            raise RateLimited(reset, out.stderr.strip()[:300])
-        return "none"
-    try:
-        return str(json.loads(body or "{}").get("role_name") or "none")
-    except ValueError:
-        return "none"
+# GitHub's answers about the person: they have no role there (or the token
+# may not see one, which decides the same). Any other failure says nothing.
+NO_ROLE = (403, 404, 422)
+
+
+def _backoff():
+    """DX_SERVER_BACKOFF, the seconds before a read is tried again; 5 when
+    it is unset or no whole number."""
+    value = os.environ.get("DX_SERVER_BACKOFF", "")
+    return int(value) if re.fullmatch(r"[0-9]+", value) else 5
+
+
+def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
+    """LOGIN's role on REPO, read with the response's headers (`gh api -i`).
+    A rate limit raises RateLimited; a denial, a 404 or a 422 is GitHub's
+    answer, no role (`none`). Anything else (a 5xx, a 401, no status line, a
+    200 that is no JSON object) is no answer about anyone (#1977): it is
+    tried once more, then raises RuntimeError, never `none`. RUN and SLEEP
+    stand in for subprocess.run and time.sleep in the self-test."""
+    for last in (False, True):
+        out = run(["gh", "api", "-i", f"repos/{repo}/collaborators/{login}/permission"], capture_output=True, text=True)
+        status, headers, body = split_response(out.stdout)
+        said = " ".join((out.stderr or "").split())[:300]
+        if out.returncode != 0:
+            reset = limit_reset(status, headers, out.stderr)
+            if reset is not None:
+                raise RateLimited(reset, said)
+            if status in NO_ROLE:
+                return "none"
+        else:
+            try:
+                data = json.loads(body)
+            except ValueError:
+                data = None
+            if isinstance(data, dict):
+                return str(data.get("role_name") or "none")
+            said = "its answer is no JSON object"
+        failure = f"GitHub did not answer what access @{login} has ({f'HTTP {status}' if status else 'no HTTP status'})" + (f": {said}" if said else "")
+        if last:
+            raise RuntimeError(failure)
+        wait = _backoff()
+        print(f"::warning::{failure}; trying once more in {wait}s", file=sys.stderr)
+        sleep(wait)
 
 
 class Live:
@@ -497,6 +531,38 @@ def self_test():
                       reset_of=lambda now: now + 60), 160)
     check("#1200: a 404 is no rate limit", limit_reset(404, {"x-ratelimit-remaining": "0"}, "", now=1), None)
     check("#1200: no status line: the whole text is the body", split_response('{"a": 1}'), (None, {}, '{"a": 1}'))
+
+    # #1977: a failed read of a person's permission is no role of theirs.
+    def role_of(*answers):
+        """(the role, or the error's kind and text; the reads; the waits) of
+        _api_role over ANSWERS, one (exit, stdout, stderr) for each read."""
+        left, waits = list(answers), []
+
+        def run(args, **_):
+            return subprocess.CompletedProcess(args, *left.pop(0))
+        with contextlib.redirect_stderr(io.StringIO()):
+            try:
+                got = _api_role("o/r", "ana", run, waits.append)
+            except RuntimeError as err:
+                got = (type(err).__name__, str(err))
+        return got, len(answers) - len(left), len(waits)
+    admin = (0, 'HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n{"role_name": "admin"}', "")
+
+    def failed_with(line):
+        return 1, f"HTTP/2.0 {line}\r\ncontent-type: text/html\r\n\r\nno", f"gh: HTTP {line[:3]}\n"
+    bad, silent, garbled = failed_with("502 Bad Gateway"), (1, "", "error connecting to api.github.com\n"), (0, "HTTP/2.0 200 OK\r\n\r\n<html>", "")
+    said = "GitHub did not answer what access @ana has"
+    check("#1977: a 502 is tried once more, after a wait, and the admin is one", role_of(bad, admin), ("admin", 2, 1))
+    check("#1977: a 502 twice is no answer, its status named, never no role", role_of(bad, bad, admin), (("RuntimeError", f"{said} (HTTP 502): gh: HTTP 502"), 2, 1))
+    check("#1977: no status line is no answer", role_of(silent, silent), (("RuntimeError", f"{said} (no HTTP status): error connecting to api.github.com"), 2, 1))
+    check("#1977: a 200 that cannot be read is no answer", role_of(garbled, garbled), (("RuntimeError", f"{said} (HTTP 200): its answer is no JSON object"), 2, 1))
+    check("#1977: nor is a 200 with no body, or one that is a list", [role_of(a, admin) for a in ((0, "HTTP/2.0 200 OK\r\n\r\n", ""), (0, "HTTP/2.0 200 OK\r\n\r\n[]", ""))], [("admin", 2, 1)] * 2)
+    check("#1977: a 401 is the token's, not the person's: no answer", role_of(failed_with("401 Unauthorized"), failed_with("401 Unauthorized")), (("RuntimeError", f"{said} (HTTP 401): gh: HTTP 401"), 2, 1))
+    check("#1977: a 403, a 404 and a 422 are answers: no role, read once",
+          [role_of(failed_with(line), admin) for line in ("403 Forbidden", "404 Not Found", "422 Unprocessable Entity")], [("none", 1, 0)] * 3)
+    limited = (1, "HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n\r\n{}", "gh: API rate limit exceeded\n")
+    check("#1977: the rate limit is raised at once, and on the second try too",
+          [role_of(limited, admin), role_of(bad, limited)], [(("RateLimited", "gh: API rate limit exceeded"), n, n - 1) for n in (1, 2)])
 
     fix = os.path.join(HERE, "fixtures", "deciders")
     owners = open(os.path.join(fix, "CODEOWNERS"), encoding="utf-8").read()

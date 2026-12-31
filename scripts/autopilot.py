@@ -7217,11 +7217,13 @@ def autopilot_runs_in_use(where, read=None, org=False, exclude=""):
     """How many runs of autopilot.yml are queued or in progress (#1439 C1):
     in the repository WHERE (OWNER/NAME), or with ORG across the
     organisation WHERE (OWNER) names; a run of it is one with its `may it
-    run` job (AUTOPILOT_PREP). EXCLUDE, a run id left out (the run that
-    asks). READ(path) stands in for the API (a test's); a read that fails
-    raises."""
+    run` job (AUTOPILOT_PREP). Across the organisation the test repository
+    is left out, its runs not read (#1955): its release scenarios have no
+    cap (capacity_applies), so they fill none. EXCLUDE, a run id left out
+    (the run that asks). READ(path) stands in for the API (a test's); a
+    read that fails raises."""
     read = read or _api_read
-    repos = _org_repos(where, read) if org else [where]
+    repos = _capped_repos(_org_repos(where, read)) if org else [where]
     n = 0
     for repo in repos:
         for r in _active_runs(repo, read):
@@ -7239,6 +7241,14 @@ def capacity_applies(conf, repo):
     checkout, never from an issue's text. Pure."""
     name = str(repo or "").rpartition("/")[2]
     return not name or name != org.test_repo(conf)
+
+
+def _capped_repos(repos):
+    """Those of REPOS (OWNER/NAME) whose autopilot runs count towards the
+    organisation's cap (#1955): every one capacity_applies to, by the
+    engine's own org.yml, read once."""
+    conf = org.load()
+    return [r for r in repos if capacity_applies(conf, r)]
 
 
 def capacity_in_force():
@@ -7266,14 +7276,17 @@ def queued_jobs(owner, read=None, label=POOL_LABEL):
 def pool_snapshot(owner, read=None, label=POOL_LABEL):
     """The runner pool in one read of OWNER's repositories (#1439, the
     sweep's `pool` job): (jobs queued for LABEL, autopilot runs queued or
-    in progress), as queued_jobs and autopilot_runs_in_use count them. A
-    read that fails raises."""
+    in progress), as queued_jobs and autopilot_runs_in_use count them: the
+    test repository's queued jobs count, since they take runners, its runs
+    do not (#1955). A read that fails raises."""
     read = read or _api_read
     queued = in_use = 0
-    for repo in _org_repos(owner, read):
+    repos = _org_repos(owner, read)
+    capped = set(_capped_repos(repos))
+    for repo in repos:
         for r in _active_runs(repo, read):
             queued += sum(1 for j in r["jobs"] if j.get("status") == "queued" and label in (j.get("labels") or []))
-            in_use += any(AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"])
+            in_use += repo in capped and any(AUTOPILOT_PREP.search(str(j.get("name") or "")) for j in r["jobs"])
     return queued, in_use
 
 
