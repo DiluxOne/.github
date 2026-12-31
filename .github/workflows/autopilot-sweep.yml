@@ -37,7 +37,9 @@ name: Autopilot in step with main
 # out it stays when a person took it out; once per drop
 # (`queue_answered`; again when no round took it, #1729). So does one whose
 # red checks only ask for a re-run that GitHub refuses, as their run is still
-# going (#1935): nothing started, so the drop does not wait for that run.
+# going (#1935): nothing started, so the drop does not wait for that run,
+# a red check of the repository's own that passes on the default branch
+# included (#1934): the queue's round goes first.
 # So does a draft whose board still holds a
 # `workflows` entry from before #1305 (#1323: no `patch_b64`, the marked
 # comment's `id`), read from its board (receipts.py state get): a counted
@@ -689,11 +691,12 @@ jobs:
           # #1706: whether the merge queue dropped this ready one at its
           # head and nothing answered it, what `dequeued` would have
           # started; not when something else has it (the queue, a person, a
-          # continue asked for, a failed gate or own check). Unread, the
-          # next sweep reads it again.
+          # continue asked for, a failed gate). A failed own check is the
+          # caller's to weigh (#1934). Unread, the next sweep reads it
+          # again.
           drop_read() {
             local rc=0 said
-            [ -n "$issue" ] && [ "$checks_failed" = false ] && [ "$own_failed" = false ] \
+            [ -n "$issue" ] && [ "$checks_failed" = false ] \
               && grep -q '"queue-dropped"' .dx-central/scripts/autopilot.py \
               && jq -e '.isDraft == false and .isInMergeQueue == false and (any(.labels[]; .name == "needs-human") | not)' >/dev/null <<<"$pr" \
               && ! jq -e 'index("autopilot:continue")' >/dev/null <<<"$issue_labels" || return 1
@@ -843,8 +846,9 @@ jobs:
               LIMIT_BOARD=1 GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c "$board_only" <<<"$head_steps")" || true
             fi
-            # #1706: with no other step, a drop of the merge queue is its step.
-            if [ -z "$what" ] && drop_read; then what=dropped; fi
+            # #1706: with no other step, a drop of the merge queue is its
+            # step; not with a failed own check, which has its own round.
+            if [ -z "$what" ] && [ "$own_failed" = false ] && drop_read; then what=dropped; fi
             # #1547: a re-run or a continue only for an issue the one
             # predicate (#1438, autopilot.py accepted) says is accepted: a
             # person's `accepted`, a policy lane, a delegated sub-issue's
@@ -887,7 +891,9 @@ jobs:
                   || { echo "::warning::$repo#$n: a check could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; reran=""; }
                 # #1935: every run it asked for is already running, so
                 # nothing started: a drop of the merge queue does not wait
-                # for that run to end.
+                # for that run to end. #1934: nor when the red check is the
+                # repository's own (own_failed), whose round is asked for
+                # only by a `continue`, never here.
                 if [ "$reran" = running ] && drop_read; then drop_answer; fi ;;
               update)
                 # #934: never under the issue's autopilot run (queued or in

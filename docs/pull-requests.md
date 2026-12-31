@@ -89,7 +89,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    acceptance.
 1. **Checks.** The conventions (branch name, title, every commit, the
    description's required sections, no "Generated with" footer, relative doc
-   links, a `docs` title that changes only documentation (the
+   links, a change of behaviour with the requirement of `openspec/` that
+   describes it, or a line `Behaviour: none, <reason>` under What changes
+   (#2039, [`scripts/openspec.py`](../scripts/openspec.py), the rule
+   [behaviour-description](../rules/behaviour-description.md); a warning
+   while org.yml `behaviour-description` is `warn`), a `docs` title that
+   changes only documentation (the
    organisation's `docs-paths` and the kind's), no new public surface (a
    WordPress plugin's settings, options, REST routes, AJAX endpoints, admin
    pages, post types, taxonomies, hooks, shortcodes, blocks: the kind's
@@ -402,9 +407,9 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    commit names a Composer dependency's new version and no update type (#1943),
    the type is that version against the one the requirement starts at in
    `composer.json` at the base commit, never at the pull request's head
-   (`^7.53.0` to 7.54.0 is a minor, `^6.20` to 7.4.0 a major; below 1.0 the
-   first number that is not 0 counts as the major, as Composer's `^` reads
-   it, so `^0.4.0` to 0.5.0 and `^0.0.3` to 0.0.4 are majors); only one plain
+   (`^7.53.0` to 7.54.0 is a minor, `^6.20` to 7.4.0 a major; inside `0.x`
+   the numbers are read the same way, #2038: `^0.4.0` to 0.5.0 is a minor,
+   `^0.0.3` to 0.0.4 a patch and `^0.9.0` to 1.0.0 a major); only one plain
    `^`, `~` or exact version is compared, and anything else (a range, `||`, a
    wildcard, a branch, a stability suffix, a package the manifest does not name
    once) stays a type that cannot be read. A person merges a major version (one in a

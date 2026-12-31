@@ -89,6 +89,14 @@ attribution: warn
 # `required` fails it. A repository's exception is repos.yml's. It turns
 # `required` once the drift check lists no repository.
 instruction-coherence: warn
+# The description of how a repository behaves (#1372, #2039,
+# rules/behaviour-description.md, scripts/openspec.py, in the conventions
+# check): `warn` lets a pull request that changes a behaviour and leaves its
+# requirement in openspec/ as it was pass with a warning that names it;
+# `required` fails it. A repository's exception is repos.yml's. It turns
+# `required` once the autopilot writes the descriptions itself, so no open
+# pull request is stopped by the release that brings the check.
+behaviour-description: warn
 # The security gate (#956, scripts/security-gate.py, policy/security-gate.yml):
 # leaked secrets, insecure code (the OWASP Top 10 and language rules),
 # dependencies with known vulnerabilities and unsafe GitHub workflows, on

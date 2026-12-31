@@ -2,6 +2,27 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.74.0](https://github.com/DiluxOne/.github/releases/tag/v7.74.0) · 2026-12-31
+
+### Features
+
+- a change of behaviour comes with its description, or says why not… ([#2045](https://github.com/DiluxOne/.github/pull/2045))
+
+### Fixes
+
+- the bug reproduced from #1934 ([#2034](https://github.com/DiluxOne/.github/pull/2034))
+
+### Maintenance
+
+- release v7.73.0 ([#2053](https://github.com/DiluxOne/.github/pull/2053))
+
+## [7.73.0](https://github.com/DiluxOne/.github/releases/tag/v7.73.0) · 2026-12-31
+
+### Features
+
+- an issue that carries an OpenSpec change is shaped into criteria… ([#2046](https://github.com/DiluxOne/.github/pull/2046))
+- read an item's facts in one place, within a budget, and guard it… ([#2037](https://github.com/DiluxOne/.github/pull/2037))
+
 ## [7.72.2](https://github.com/DiluxOne/.github/releases/tag/v7.72.2) · 2026-12-31
 
 ### Fixes
@@ -11,6 +32,7 @@ Every version of the engine (the workflows, scripts, policy and kinds other repo
 
 ### Maintenance
 
+- release v7.72.2 ([#2047](https://github.com/DiluxOne/.github/pull/2047))
 - release v7.72.1 ([#2044](https://github.com/DiluxOne/.github/pull/2044))
 
 ## [7.72.1](https://github.com/DiluxOne/.github/releases/tag/v7.72.1) · 2026-12-31
