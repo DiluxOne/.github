@@ -86,9 +86,9 @@ def test_c6_each_scenario_is_a_criterion_in_order():
 def test_c6_the_shaping_prompt_carries_every_line():
     criteria(BODY)
     prompt = schema.shape_prompt(BODY, [])
-    for _, line in LINES:
-        assert line in prompt.split("The answers, by the author and the maintainers:")[1]
-    assert "Only an example" not in prompt.split("The answers, by the author and the maintainers:")[1]
+    # The whole fenced block: every line, in order, and no other (the fenced example is not there).
+    block = "\n".join([schema.FENCE, *(line for _, line in LINES), schema.FENCE])
+    assert prompt.endswith(f"The criteria:\n{block}\n")
 
 
 def test_c6_a_scenario_past_what_the_prompt_quotes_is_carried_too():
@@ -228,7 +228,7 @@ def test_a_scenario_with_no_when_or_then_is_a_doubt_not_a_loss(steps, missing):
 
 def test_the_ids_go_on_from_the_ones_there():
     body = prd(["C2: Given a, when b, then c.", "C7: Given d, when e, then f."]) + "\n" + CHANGE
-    assert [line.split(":")[0] for _, line in criteria(body)] == ["C8", "C9", "C10"]
+    assert [schema.CRITERION.match(line).group(1) for _, line in criteria(body)] == ["C8", "C9", "C10"]
     huge = prd(["C" + "9" * 5000 + ": Given a, when b, then c."]) + "\n" + CHANGE
     assert len(criteria(huge)) == 3
 
