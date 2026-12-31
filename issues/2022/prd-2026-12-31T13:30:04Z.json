@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 2022,
+  "prd_sha256": "19a4932b4caffe5d73e660cdd109dbae773f6eefbdcc6f9e34603be8a8a18159",
+  "prd": "### Problem\n\nA failure of GitHub's machines, which another try solves, becomes a question for a person. The question is one they may have answered already, and the answer no longer counts, because the new stop is later than it.\n\n### Scope\n\n- The job \"apply and end\" of `.github/workflows/autopilot.yml` and the end rule it calls, for a round in conflict with `main` whose runner GitHub shut down.\n\n### Out of scope\n\n- How many times a lost round is run again.\n- A round a person cancelled.\n- A round that ended by itself and left conflicts.\n\n### Acceptance criteria\n\n- C1: Given a fix round in conflict with `main` whose work job ended `cancelled` with the runner's shutdown line in its log, when the round ends, then no stop comment is written and `needs-human` is not added.\n- C2: Given the same round, when it ends, then it is left to be run again as a lost round, within the limit there is today.\n- C3: Given a maintainer's answer to the previous stop, when the lost round is run again, then that answer still counts and the round reads it.\n- C4: Given a fix round in conflict whose work job ended `cancelled` with no shutdown line in its log, when it ends, then it stops as today.\n- C5: Given a fix round in conflict whose agent ended by itself and left conflicts, when it ends, then the stop comment names them, as today.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T13:30:04Z",
+  "policy": "DiluxOne/.github@46f97ae21f2a",
+  "blocked_by": [
+    "DiluxOne/.github#2021"
+  ]
+}
