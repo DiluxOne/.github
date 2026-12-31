@@ -287,6 +287,13 @@ def test_1934_c2_that_drop_already_answered_gets_no_second_round(tmp_path):
     assert first and first["head"] == HEAD and board(tmp_path, 5)["queue_answered"] == first, log
 
 
+def test_1934_c3_one_never_dropped_starts_nothing_while_that_run_goes(tmp_path):
+    ran = own_red(tmp_path, {"/rerun": RUNNING}, where=node())
+    log = ran.stdout + ran.stderr
+    assert ran.code == 0 and len(reruns(ran)) == 1 and "already running" in log, log
+    assert not continues(ran) and not merges(ran) and not board(tmp_path, 5).get("queue_answered"), log
+
+
 def test_1934_an_own_red_check_with_no_step_leaves_the_drop_as_before(tmp_path):
     # A check at the head that cannot be read: no step, whatever the drop.
     ran = own_red(tmp_path, {}, checks=[dict(check(1, "failure"), name="")])
