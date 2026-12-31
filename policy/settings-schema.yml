@@ -133,6 +133,13 @@ files:
       read-by: [scripts/agent-instructions.py]
       issue: "#1303"
       says: What the coherence check does with an instruction file that contradicts the organisation's block, or a missing AGENTS.md or CLAUDE.md.
+    - key: behaviour-description
+      org: any
+      repo: never
+      limit: "`warn` or `required`"
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: What the conventions check does with a change of behaviour that leaves the requirement describing it in openspec/ as it was, and does not say why.
     - key: security-gate
       org: any
       repo: never
@@ -269,6 +276,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/agent-instructions.py]
       issue: "#1303"
       says: A repository's exception to org.yml `instruction-coherence`.
+    - key: repos.*.behaviour-description
+      default: org.yml `behaviour-description`
+      org: any
+      repo: never
+      limit: "`warn` or `required`"
+      read-by: [scripts/repos_conf.py, scripts/openspec.py]
+      issue: "#2039"
+      says: A repository's exception to org.yml `behaviour-description`.
     - key: repos.*.agents
       default: true
       org: any
@@ -649,6 +664,31 @@ files:
       issue: "#191"
       says: A repository's exceptions to its kind's `settings`.
 
+  # Which files of a repository are its behaviour (#2039).
+  policy/behaviour.yml:
+    - key: instructions
+      merge: add-only
+      org: add-only
+      repo: never
+      limit: "globs, read first: always behaviour; a kind adds its own in its pack's `instructions`"
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: What an agent or the review follows, a change of which is one of behaviour, never docs.
+    - key: central
+      org: any
+      repo: never
+      limit: globs of the paths that are the product only in org.yml `central`, plain CI in any other repository
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: What counts as behaviour in the organisation's central repository alone.
+    - key: none
+      org: any
+      repo: never
+      limit: globs; a path in no list is behaviour
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: What no behaviour comes from, so a change to it alone is asked nothing of openspec/.
+
   # A kind of project (kinds/README.md): an organisation's own pack is laid
   # over the engine's key by key, and a kind the engine has not is its own.
   kinds/*/pack.yml:
@@ -737,6 +777,14 @@ files:
       read-by: [scripts/docs-check.py]
       issue: "#957"
       says: The docs the documentation check asks to change with a path of the kind's repositories.
+    - key: instructions
+      default: []
+      org: any
+      repo: never
+      limit: "globs, beside policy/behaviour.yml's `instructions`"
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: Which files of the kind's repositories an agent follows, a change of which is one of behaviour, never docs.
     - key: battery-needs
       org: any
       repo: never
