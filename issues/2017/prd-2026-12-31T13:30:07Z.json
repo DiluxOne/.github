@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2017,
+  "prd_sha256": "a66bf854ac87ca7c0cf1b74fcd7600f5147119537c0aee5eeb113dc424f731df",
+  "prd": "### Problem\n\nThe engine opens, pays for and waits on a part with nothing to do, and the parent does not close. Closing the extra part does not help: the next sweep reads the same line and opens another, up to the limit of extra parts, and then asks a person.\n\n### Scope\n\n- `scripts/split.py`: how the validation of a split's parent reads the test files of a criterion from the `Test:` line of a merged pull request.\n\n### Out of scope\n\n- Which checks count for the validation.\n- The limit of extra parts.\n- How a pull request's checklist is written.\n\n### Acceptance criteria\n\n- C1: Given a merged part whose `Test:` line names two files separated by a comma, both on the default branch, with its checks green, when the parent is validated, then the criterion is met and no extra part opens for it.\n- C2: Given the same line with one of the two files missing on the default branch, when the parent is validated, then the criterion is not met.\n- C3: Given a `Test:` line that names one file, when the parent is validated, then the result is the same as today, both when the file is on the default branch and when it is not.\n- C4: Given a `Test:` line whose file is between backquotes or followed by a comma or a full stop, when the parent is validated, then the file is looked up without them.\n- C5: Given a `Test:` line with no file in it, when the parent is validated, then the criterion is not met, as today.\n- C6: Given a `Test:` line that names two files and GitHub cannot be asked for one of them, when the parent is validated, then the parent waits, and no extra part opens.\n\n### Criticality\n\nNormal",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T13:30:07Z",
+  "policy": "DiluxOne/.github@46f97ae21f2a",
+  "blocked_by": []
+}
