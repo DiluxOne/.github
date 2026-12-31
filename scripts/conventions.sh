@@ -29,8 +29,11 @@
 # the `Assisted-by:` line to use instead; `warn` or empty only warns: org.yml
 # `attribution`, scripts/credits.py, #491) and BEHAVIOUR (`required` refuses a
 # change of behaviour that leaves the description of it in openspec/ as it
-# was; `warn` or empty only warns: org.yml `behaviour-description` and
-# repos.yml, scripts/openspec.py, #2039; a dependabot/ branch is not asked).
+# was, or adds to it what does not hold: a test that is not there, a page
+# OpenSpec's validator refuses; `warn` or empty only warns: org.yml
+# `behaviour-description` and repos.yml, scripts/openspec.py, #2039, #2040; a
+# dependabot/ branch is not asked). The validator needs npm and node, only
+# when openspec/ changed.
 #
 # `conventions.sh --head-facts REPO PR SHA DIR` writes, for the gate that
 # decides a take-over (#130), what GitHub says about a pull request: the
@@ -273,6 +276,20 @@ check() {
     rm -f "$body_file"
     if [ "$behaviour_code" -gt 1 ]; then
       behaviour=$(printf 'error\tWhether the description of the behaviour changed with it could not be read: %s' "${behaviour//$'\n'/ }")
+    fi
+    # #2040: OpenSpec's own validator, on the head's openspec/ when the change
+    # touches it: each message a line, 1 for an invalid description, more for
+    # a validator that could not run.
+    if ! git diff --quiet "$BASE...$HEAD_REF" -- ':(top)openspec'; then
+      valid_code=0
+      valid=$(python3 -I "$here/openspec.py" validate --head "$HEAD_REF" 2>&1) || valid_code=$?
+      if [ "$valid_code" -gt 1 ]; then
+        valid=$(printf 'error\tThe description in openspec/ could not be validated: %s' "${valid//$'\n'/ }")
+      elif [ "$valid_code" -eq 1 ]; then
+        refused=$'error\t'"OpenSpec's validator refuses the description: "
+        valid=$refused${valid//$'\n'/$'\n'$refused}
+      fi
+      behaviour+=$'\n'$valid
     fi
     while IFS=$'\t' read -r level msg; do
       if [ "$level" = error ] && [ "${BEHAVIOUR:-}" = required ]; then error "$msg" description
