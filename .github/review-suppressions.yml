@@ -86,3 +86,8 @@ suppressions:
     file: scripts/sync-repos.py
     fingerprint: c59bec666a9f
     reason: "A self-test case: it runs sync-repos.py itself (sys.executable and this file's path) as a fixed argv list with no shell, on a temporary guard file, to check that the daily schedule is never skipped."
+  # #2040: OpenSpec's pinned validator, installed and run by openspec.py.
+  - rule: python.lang.security.audit.dangerous-subprocess-use-audit
+    file: scripts/openspec.py
+    fingerprint: dfee34232258
+    reason: "`run` has two callers, both in `validate`, each with a fixed argument list and no shell: `npm ci` with literal flags, and `node` on the pinned validator's own path in a temporary folder this script made. Nothing of the pull request is in the command: its files are only copied as data into the folder the validator reads. The third call is the self-test's, with a literal."
