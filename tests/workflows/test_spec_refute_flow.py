@@ -229,3 +229,78 @@ def test_the_job_reads_the_specs_commit_and_holds_one_token(tmp_path):
     assert ran.code == 0, ran.stderr
     assert (tree / "src" / "a.py").read_text(encoding="utf-8").startswith("alpha") and not (tree / "src" / "link.py").is_symlink()
     assert "AUTHORIZATION" not in (tree / ".git" / "config").read_text(encoding="utf-8")
+
+
+# --- C8: the switch ------------------------------------------------------------------
+
+def switched(tmp_path, on):
+    """The organisation's policy with the switch ON or not, on disk."""
+    pol = yaml.safe_load((ROOT / "policy" / "autonomy.yml").read_text(encoding="utf-8"))
+    assert pol["spec-refutation"].get("enabled") is True, "the switch is `spec-refutation.enabled`, on"
+    pol["spec-refutation"]["enabled"] = on
+    path = tmp_path / "autonomy.yml"
+    path.write_text(json.dumps(pol), encoding="utf-8")
+    return str(path)
+
+
+def planned(tmp_path, **env):
+    """What `prep` gives the other jobs, as its outputs read the step."""
+    ran = steps.run(steps.step(WF, "refute", "prep"), tmp_path, env=dict(fixture(tmp_path), **env))
+    assert ran.code == 0, ran.stdout + ran.stderr
+    out = jobs()["prep"]["outputs"]
+    ctx = {f"steps.refute.outputs.{k}": ran.output.get(k, "") for k in ("refute", "refute-usd")}
+    return {f"needs.prep.outputs.{k}": steps.evaluate(steps.EXPR.fullmatch(out[k]).group(1), ctx) for k in ("refute", "refute-usd")}
+
+
+def runs(job, ctx):
+    return bool(steps.evaluate(steps.EXPR.fullmatch(jobs()[job]["if"]).group(1), ctx))
+
+
+START = {"needs.prep.outputs.go": "true", "needs.prep.outputs.mode": "start", "needs.spec.result": "success"}
+
+
+def test_c8_with_the_switch_off_no_agent_starts_and_the_start_is_todays(tmp_path):
+    jobs()
+    refute.stand_in(tmp_path)
+    off = planned(tmp_path, ORG_AUTONOMY=switched(tmp_path, False), DX_CLAUDE=str(tmp_path / "cli" / "claude"))
+    assert off == {"needs.prep.outputs.refute": "false", "needs.prep.outputs.refute-usd": "0"}
+    assert not runs("refute", dict(START, **off))
+    # A job that did not run is `skipped`, and `draft` goes on from the author's outbox.
+    skipped = {"needs.refute.result": "skipped", "needs.refute.outputs.took": ""}
+    assert runs("draft", dict(START, **off)) and downloads("draft", skipped) == ["autopilot-out-spec"]
+    said = steps.step(WF, "The check of its facts, on the board (#2062)", "draft")
+    assert not steps.evaluate(said["if"], skipped)
+    lost = steps.EXPR.fullmatch(steps.step(WF, "draft", "draft")["env"]["REFUTE_LOST"]).group(1)
+    assert steps.evaluate(lost, skipped) is False
+    assert refute.calls(tmp_path) == [] and not (tmp_path / "fixture" / "comments" / "7").exists(), "no agent, and no key on the board"
+
+
+def test_c8_with_the_switch_on_a_start_that_writes_a_spec_is_checked(tmp_path):
+    jobs()
+    on = planned(tmp_path, ORG_AUTONOMY=switched(tmp_path, True))
+    assert on == {"needs.prep.outputs.refute": "true", "needs.prep.outputs.refute-usd": "1"}
+    assert runs("refute", dict(START, **on)) and not runs("refute", dict(START, **on, **{"needs.spec.result": "failure"}))
+    # Only the organisation's own policy holds the switch.
+    mine = tmp_path / "mine.yml"
+    mine.write_text("spec-refutation: {enabled: false}\n", encoding="utf-8")
+    assert planned(tmp_path, ORG_AUTONOMY=switched(tmp_path, True), REPO_AUTONOMY=str(mine)) == on
+    mine.write_text("spec-refutation: {enabled: true}\n", encoding="utf-8")
+    assert planned(tmp_path, ORG_AUTONOMY=switched(tmp_path, False), REPO_AUTONOMY=str(mine))["needs.prep.outputs.refute"] == "false"
+
+
+def test_c8_only_a_start_whose_spec_a_model_writes_is_asked_about(tmp_path):
+    plan = [s for s in jobs()["prep"]["steps"] if s.get("id") == "refute"][0]
+    assert plan.get("continue-on-error") is True, "it decides nothing of the run"
+    ctx = {"steps.may.outputs.go": "true", "steps.what.outputs.mode": "start", "steps.what.outputs.spec": "", "steps.task.outputs.fixed": ""}
+    asked = lambda **k: steps.evaluate(plan["if"], {**ctx, **{f"steps.{a.replace('__', '.outputs.')}": v for a, v in k.items()}})
+    assert asked() and not any((asked(may__go="false"), asked(what__mode="continue"), asked(what__spec="present"), asked(task__fixed="true")))
+    # An engine without the script checks nothing.
+    ran = steps.run(plan, tmp_path, files={".dx-central/scripts/none": ""}, central=False)
+    assert (ran.code, ran.output) == (0, {})
+
+
+def test_c8_the_policy_says_on_or_off_and_nothing_else():
+    mod, pol = refute.autonomy(), refute.policy()
+    assert pol["spec-refutation"].get("enabled") is True
+    for value, fine in ((True, True), (False, True), ("yes", False), (1, False)):
+        assert (mod.problems(refute.policy(enabled=value)) == []) is fine, value

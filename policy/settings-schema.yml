@@ -362,6 +362,13 @@ files:
       read-by: [scripts/autonomy.py, scripts/autopilot.py, scripts/review-count.py, scripts/spec-refute.py]
       issue: "#287, #1062, #2062"
       says: The most one agent's run may cost; review-per-pr, the most all of a pull request's reviews may cost together; spec-refutation, the most the check of what an issue's Spec says of the code may cost, its starts together.
+    - key: spec-refutation.enabled
+      org: any
+      repo: never
+      limit: "`true` or `false`"
+      read-by: [scripts/autonomy.py, scripts/spec-refute.py]
+      issue: "#2062"
+      says: Whether agents that did not write a Spec check what it says of the code before its draft opens.
     - key: spec-refutation.per-agent
       org: any
       repo: never

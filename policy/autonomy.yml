@@ -146,13 +146,15 @@ budgets-usd:
 
 # What a Spec says of today's code, checked by clean agents that only read,
 # between the Spec and the draft (#2062, scripts/spec-refute.py). It reports
-# and changes nothing of the Spec. `per-agent`: the most things one agent is
+# and changes nothing of the Spec. `enabled: false`: no agent of it starts,
+# and a start is what it was without it. `per-agent`: the most things one agent is
 # given, never more than 3. `size`: the most paths under `### Spec: files` of
 # a small and of a medium Spec; one with more is large. `at-most`: how many
 # things are checked by that size, `high` for a Spec with threats or a
 # Critical issue, `low` for any other, those a threat rests on first. Never
 # read from a repository's own file, which may only lower the cap above.
 spec-refutation:
+  enabled: true
   per-agent: 3
   size:
     small: 3

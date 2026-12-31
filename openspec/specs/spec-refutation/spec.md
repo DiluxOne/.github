@@ -75,3 +75,16 @@ A job that keeps the CLI the token's chooser fetched SHALL hold no secret but th
 - **WHEN** a job asks the chooser to keep the CLI
 - **THEN** it is given its path, and every other job's CLI goes with the chooser as before
 - **TEST** tests/workflows/test_claude_token_wiring.py::test_2062_the_cli_stays_only_for_the_job_that_asks_for_it
+
+### Requirement: With the switch off a start is as it was without the check
+With `spec-refutation.enabled` false in the organisation's policy, no agent of the check SHALL start, the draft SHALL apply the author's outbox itself, and the board SHALL get no key of the check. A repository's own file SHALL neither turn it on nor off.
+
+#### Scenario: The switch is off
+- **WHEN** a Spec ends and the policy has the check off
+- **THEN** no agent of the check starts and the draft goes on from the author's outbox
+- **TEST** tests/workflows/test_spec_refute_flow.py::test_c8_with_the_switch_off_no_agent_starts_and_the_start_is_todays
+
+#### Scenario: The switch is on
+- **WHEN** a start writes its Spec and the policy has the check on
+- **THEN** the Spec is checked, whatever the repository's own file says of the switch
+- **TEST** tests/workflows/test_spec_refute_flow.py::test_c8_with_the_switch_on_a_start_that_writes_a_spec_is_checked

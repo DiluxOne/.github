@@ -9,7 +9,8 @@ each thing the Spec says of the code false. It reports and decides nothing:
 the Spec goes on as its author wrote it.
 
   spec-refute.py plan     in autopilot.yml's `prep`: `refute` (whether the Spec
-                          of NUMBER is checked) and `refute-usd` (what is left
+                          of NUMBER is checked: the policy's switch,
+                          `spec-refutation.enabled`) and `refute-usd` (what is left
                           of the policy's cap after what the issue's earlier
                           starts spent, `refute_usd` on its board; 0 when the
                           board cannot be read) in GITHUB_OUTPUT
@@ -92,8 +93,8 @@ ASKS = 2
 STANDS_ON = ("threat", "decision", "criterion")
 ANSWERS = ("confirmed", "imprecise", "false", "not verifiable")
 # The policy's block where the policy lacks it (scripts/autonomy.py problems
-# holds its shape).
-LIMITS = {"per-agent": MOST_PER_AGENT, "size": {"small": 3, "medium": 10},
+# holds its shape): with no switch, it is off.
+LIMITS = {"enabled": False, "per-agent": MOST_PER_AGENT, "size": {"small": 3, "medium": 10},
           "at-most": {"small": {"low": 6, "high": 12}, "medium": {"low": 9, "high": 18}, "large": {"low": 12, "high": 24}}}
 CRITERION = re.compile(r"C\d{1,3}")
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
@@ -542,6 +543,10 @@ def spent_before(board):
 
 def plan():
     policy = _load("autonomy", "autonomy.py").policy_in_force()
+    if limits(policy)["enabled"] is not True:
+        print("The policy has the check of the Spec's facts off (policy/autonomy.yml spec-refutation.enabled).")
+        outputs(refute="false", refute_usd="0")
+        return 0
     left = 0.0
     try:
         board, intact = autopilot().board_state(os.environ["GITHUB_REPOSITORY"], os.environ["NUMBER"])
