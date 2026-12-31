@@ -175,6 +175,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The base too: facts-boundary.py names the read that is new.
+          fetch-depth: 2
       - run: python3 scripts/self-test-shards.py --test
       - run: python3 scripts/needs-chain.py --test
       - run: python3 scripts/gh-fields.py --test
@@ -301,6 +303,10 @@ jobs:
       - run: python3 scripts/fork-pr.py --test
       - run: python3 scripts/pr-run.py --test
       - run: python3 scripts/pr-secrets.py --test
+      # #1984: GitHub is read in scripts/facts.py: no new read elsewhere, and
+      # no new board key that remembers something was tried.
+      - run: python3 scripts/facts-boundary.py --test
+      - run: python3 scripts/facts-boundary.py check
       - run: python3 scripts/fork-approve.py --test
       - run: python3 scripts/issue-schema.py --test
       - run: python3 scripts/prd-fit.py --test
