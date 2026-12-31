@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """What a repository says of how it behaves, and whether a change left it
-false (#1372, #2039).
+false (#1372, #2039, #2040).
 
 A repository describes its behaviour as OpenSpec does, one
 `openspec/specs/<capability>/spec.md` per capability: a requirement is a
 heading `### Requirement: <name>`, a scenario of it a heading
 `#### Scenario: <name>`, and a scenario names each test that proves it on a
-line of its own, the file and the test's name each between backticks:
+line of its own, the file from the repository's root, `::` and the test's
+name as that file has it, to the end of the line:
 
-  - **TEST** `tests/test_app.py` `test_greets_by_name`
+  - **TEST** tests/test_app.py::test_greets_by_name
 
   openspec.py check --base REF --head REF --title TITLE --body-file PATH
         in the repository's checkout: what the change from the merge base of
@@ -28,7 +29,22 @@ line of its own, the file and the test's name each between backticks:
         that alters none; when a requirement's own test changed it answers
         only for the ones it quotes, and a line that quotes none leaves a
         warning. The repository is GITHUB_REPOSITORY, else its remote's
-        name, else its folder's
+        name, else its folder's.
+        Each requirement added or changed is asked for more, whatever files
+        changed: a name with no issue number nor criterion id, a scenario, a
+        TEST line in every scenario, whose file is at the head and has the
+        test's name, and one of its tests touched by the change, unless a
+        line `Behaviour: corrected "<requirement>", <what the code does>`
+        names it. At most 20 findings are printed, the rest counted
+  openspec.py validate --head REF
+        whether OpenSpec's own validator, 2.4.1 as scripts/openspec/ pins it,
+        takes the description at REF with --strict: its openspec/ files, read
+        from git, are copied to a temporary folder, npm installs the
+        validator in another (no install script), and both run with an
+        environment of their own and a time limit. Exit 0 when it is valid,
+        or there is nothing to validate; 1 with one of the validator's
+        messages a line, at most 20, the rest counted; 2 when it could not
+        run (the reason on stderr), never said as an invalid description
   openspec.py mode REPOSITORY
         what an error does in REPOSITORY: `required` fails the conventions
         check, `warn` only warns. Its repos.yml `behaviour-description`,
@@ -37,16 +53,22 @@ line of its own, the file and the test's name each between backticks:
         self-test
 
 Everything is read from git, between two commits, as text: nothing of the
-repository is imported or run. scripts/conventions.sh runs `check`, so the
-conventions check and the local review give the same answer; the rule is
+repository is imported or run. scripts/conventions.sh runs `check`, and
+`validate` when openspec/ changed, so the conventions check and the local
+review give the same answer; the rule is
 rules/behaviour-description.md. `parse` and `behaviour_lines` are the
 readers every other script goes through.
 """
+import functools
+import json
 import os
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 CENTRAL = os.path.join(HERE, "..")
@@ -60,11 +82,25 @@ SPEC = re.compile(r"openspec/specs/[^/]+/spec\.md")
 # past them cannot be read, which is never a pass; a test file past MAX_TEST
 # counts as changed whole.
 MAX_SPEC, MAX_SPECS, MAX_TEST = 1 << 20, 1000, 2 << 20
-# The most names one finding lists; the rest are counted.
-NAMED = 5
+# What `validate` copies at most, and the seconds each of its two processes has.
+MAX_FILES, MAX_COPY = 5000, 32 << 20
+INSTALL_LIMIT, VALIDATE_LIMIT = 120, 60
+# The pinned validator.
+PINNED = os.path.join(HERE, "openspec")
+# How each of those processes starts: nothing to read, all it says kept, and a
+# group of its own, so what it starts ends with it.
+APART = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "start_new_session": True}
+# How the machine reaches the network, for the install alone.
+NETWORK = [v for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY") for v in (name, name.lower())] + ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+# The most names one finding lists, and the most findings; the rest are counted.
+NAMED, FINDINGS = 5, 20
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
-TEST = re.compile(r"- \*\*TEST\*\* +`([^`]+)` +`([^`]+)`$")
+TEST = re.compile(r"- \*\*TEST\*\* +([^`\s][^`]*?)(?<!\s)::(\S.*)$")
+# What names a requirement by who asked for it, not by what the product does:
+# an issue's number (#12, issue 12, /issues/12) or a criterion's id (C1).
+PASSING = re.compile(r"#\d+\b|(?i:\bissues?[ /]#?\d+)\b|\bC\d+\b|(?i:\bcriteri(?:on|a) \d+)\b")
+FORM = "- **TEST** <file>::<name>"
 LINE = re.compile(r"(?:- )?Behaviour: (?:(none),|(corrected|removed) \"(.+?)\",)[ \t]*(\S.*)$")
 QUOTED = re.compile(r'"(.+?)"')
 # What separates two paths in a requirement's text.
@@ -321,8 +357,8 @@ def block_of(path, text, name):
 
 # --- what changed, from git ---------------------------------------------------
 
-def git(*args):
-    got = subprocess.run(["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args], capture_output=True, timeout=120, check=False)
+def git(*args, stdin=b""):
+    got = subprocess.run(["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args], input=stdin, capture_output=True, timeout=120, check=False)
     if got.returncode:
         raise Unread(f"git {args[0]}: {got.stderr.decode('utf-8', 'replace')}")
     return got.stdout
@@ -367,10 +403,12 @@ def file_at(sha, path):
         return ""
 
 
-def tests_changed(requirements, changed, read_base, read_head):
+def tests_changed(requirements, changed, read_base, read_head, plain=False):
     """Those of REQUIREMENTS one of whose tests changed: the block of the
     test, among the CHANGED files; READ_BASE and READ_HEAD give a file's
-    text at each side ("" when missing, None when it is not read)."""
+    text at each side ("" when missing, None when it is not read). With
+    PLAIN, a name with no block at either side (a shell case, text) changed
+    with its file."""
     texts, blocks, out = {}, {}, []
     for r in requirements:
         for test in dict.fromkeys(t for s in r["scenarios"] for t in s["tests"]):
@@ -380,7 +418,8 @@ def tests_changed(requirements, changed, read_base, read_head):
             if path not in texts:
                 texts[path] = (read_base(path), read_head(path))
             if test not in blocks:
-                blocks[test] = None in texts[path] or block_of(path, texts[path][0], name) != block_of(path, texts[path][1], name)
+                was, now = (None, None) if None in texts[path] else (block_of(path, text, name) for text in texts[path])
+                blocks[test] = None in texts[path] or was != now or (plain and was is None)
             if blocks[test]:
                 out.append(r)
                 break
@@ -455,6 +494,76 @@ def as_docs(title, followed):
     return f" The title says docs, but {listed([clean(p) for p in followed])} is what an agent follows: a change to it is one of behaviour, not docs."
 
 
+def compared(before, after):
+    """(the requirements of BEFORE that AFTER has as they were, those it
+    has no longer so, those of AFTER added or changed): by name and words.
+    One only moved or rewrapped is as it was. Pure."""
+    def key(r):
+        return r["name"], whole(r)
+    kept = {key(r) for r in after} & {key(r) for r in before}
+    return [r for r in before if key(r) in kept], [r for r in before if key(r) not in kept], [r for r in after if key(r) not in kept]
+
+
+def absent(test, read_head):
+    """Why the TEST (file, name) is not there at the head, "" when it is."""
+    path, name = test
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return "that file is no path from the repository's root"
+    text = read_head(path)
+    if text is None:
+        return f"that file is too large to read (more than {MAX_TEST} bytes)"
+    if name in text:
+        return ""
+    return "that file has no such text at the head" if text else "that file is not at the head, or is empty"
+
+
+def corrected(name, lines):
+    """Whether one of LINES (behaviour_lines) says the requirement NAME was
+    corrected; a name with quotes of its own too."""
+    start = f'"{" ".join(name.split())}",'
+    said = [f'"{line["name"]}", {line["why"]}' for line in lines if line["kind"] == "corrected"]
+    return any(text.startswith(start) and text[len(start):].strip() for text in said)
+
+
+def held(written, changed, body, read_base, read_head):
+    """The errors, in order, of the requirements WRITTEN, those the change
+    adds or alters (#2040): each has a name that lasts and a scenario, each
+    scenario a TEST line, each test is there at the head, and the change
+    touched one of them or the description BODY says the requirement was
+    corrected. Pure but for the two readers."""
+    out, lines = [], behaviour_lines(body)
+    rule = "(rules/behaviour-description.md)"
+    for r in written:
+        where, there = f"\"{clean(r['name'])}\" ({clean(r['path'])})", []
+        passing = PASSING.search(" ".join(r["name"].split()))
+        if passing:
+            out.append(f"The requirement {where} is named by {clean(passing.group(0))}, an issue's number or a criterion's id, which says nothing once the "
+                       f"issue is closed: name it by what the product does {rule}.")
+        if not r["scenarios"]:
+            out.append(f"The requirement {where} has no scenario: add a `#### Scenario: <name>` with a line `{FORM}` for each test that proves it {rule}.")
+        for scenario in r["scenarios"]:
+            which = f"The scenario \"{clean(scenario['name'])}\" of the requirement {where}"
+            if not scenario["tests"]:
+                out.append(f"{which} names no test: add a line `{FORM}`, the file from the repository's root and the test's name as the file has it {rule}.")
+            for test in scenario["tests"]:
+                why = absent(test, read_head)
+                if why:
+                    out.append(f"{which} names a test that is not there, {clean('::'.join(test))}: {why}. Write the test, or name the one that proves it {rule}.")
+                else:
+                    there.append(test)
+        if there and not corrected(r["name"], lines) and not tests_changed([{"scenarios": [{"tests": there}]}], changed, read_base, read_head, plain=True):
+            out.append(f"The requirement {where} is added or changed and none of its tests is: change the test that proves it with it or, if only the "
+                       f"description was wrong, write `Behaviour: corrected \"<requirement>\", <what the code does>` {WHERE} {rule}.")
+    return out
+
+
+def few(found):
+    """FOUND, [(level, text)], held to FINDINGS lines, the rest counted."""
+    left = found[FINDINGS:]
+    level = "error" if any(level == "error" for level, _ in left) else "warning"
+    return found[:FINDINGS] + ([(level, f"And {len(left)} more like these.")] if left else [])
+
+
 def judge(changed, asked, before, after, body, read_base, read_head, docs=""):
     """The findings, [(level, text)], of a change to the paths CHANGED,
     those ASKED about behaviour, that finds the requirements BEFORE and
@@ -462,9 +571,8 @@ def judge(changed, asked, before, after, body, read_base, read_head, docs=""):
     text)]. DOCS (as_docs) ends every error. Pure but for the two readers."""
     if not asked:
         return [("", "Nothing is asked of openspec/: no behaviour comes from the files this change touches (policy/behaviour.yml).")]
-    kept = {(r["name"], whole(r)) for r in after} & {(r["name"], whole(r)) for r in before}
-    same = [r for r in before if (r["name"], whole(r)) in kept]
-    updated = [r for r in before + after if (r["name"], whole(r)) not in kept]
+    same, gone, written = compared(before, after)
+    updated = gone + written
     none = [line["why"] for line in behaviour_lines(body) if line["kind"] == "none"]
     known = {" ".join(r["name"].split()) for r in before + after}
     answered = {name for name in known if any(f'"{name}"' in why for why in none)}
@@ -500,8 +608,130 @@ def check(base, head, title, body):
     central = name == org.CENTRAL.split("/")[-1]
     changed = changed_files(start, head)
     asked = [p for p in changed if is_behaviour(p, lists, central)]
-    return judge(changed, asked, described(start), described(head), body, lambda p: file_at(start, p), lambda p: file_at(head, p),
-                 as_docs(title, [p for p in asked if policy.matches(p, lists["instructions"])]))
+    before, after = described(start), described(head)
+    read_base, read_head = (functools.lru_cache(maxsize=32)(functools.partial(file_at, sha)) for sha in (start, head))
+    errors = [("error", text) for text in held(compared(before, after)[2], set(changed), body, read_base, read_head)]
+    found = judge(changed, asked, before, after, body, read_base, read_head, as_docs(title, [p for p in asked if policy.matches(p, lists["instructions"])]))
+    # With an error, a line that says nothing is asked, or all is well, goes.
+    return few(errors + [f for f in found if f[0] or not errors])
+
+
+# --- OpenSpec's own validator ---------------------------------------------------
+
+def copied(sha, folder):
+    """The paths under openspec/ at the commit SHA, once written in FOLDER;
+    [] when it describes nothing. Only regular files: a path with a part `.`
+    or `..`, or a link where the description is, cannot be read."""
+    files, total = [], 0
+    for entry in git("ls-tree", "-r", "-l", "-z", "--full-tree", sha, "--", "openspec").split(b"\0"):
+        meta, _, path = entry.partition(b"\t")
+        if not path.startswith(b"openspec/"):
+            continue
+        if any(part in (b"", b".", b"..") for part in path.split(b"/")):
+            raise Unread(f"{os.fsdecode(path)} is no path of a file")
+        mode, _, blob, size = meta.split()
+        if not mode.startswith(b"100"):  # a link, a submodule
+            if path.startswith((b"openspec/specs/", b"openspec/changes/")):
+                raise Unread(f"{os.fsdecode(path)} is a link or a submodule, which is not followed")
+            continue
+        files.append((path, blob))
+        total += int(size)
+    if not any(path.startswith((b"openspec/specs/", b"openspec/changes/")) for path, _ in files):
+        return []
+    if len(files) > MAX_FILES or total > MAX_COPY:
+        raise Unread(f"openspec/ is {len(files)} files and {total} bytes, more than the {MAX_FILES} and {MAX_COPY} it reads")
+    data, at = git("cat-file", "--batch", stdin=b"".join(blob + b"\n" for _, blob in files)), 0
+    for path, _ in files:  # each `<id> blob <size>`, its bytes, a line break
+        end = data.index(b"\n", at)
+        size = int(data[at:end].split()[2])
+        target = os.path.join(os.fsencode(folder), path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with open(target, "xb") as fh:
+            fh.write(data[end + 1:end + 1 + size])
+        at = end + size + 2
+    return [os.fsdecode(path) for path, _ in files]
+
+
+def run(what, start, limit):
+    """(exit code, stdout, stderr) of the process START gives (a Popen with
+    APART), WHAT it is; with the processes it started, it is killed after
+    LIMIT seconds. Each caller writes its command out, whole and literal."""
+    try:
+        process = start()
+    except FileNotFoundError as e:
+        raise Unread(f"{e.filename} is not installed") from None
+    with process:
+        try:
+            out, err = process.communicate(timeout=limit)
+        except subprocess.TimeoutExpired:
+            raise Unread(f"{what} took more than {limit} seconds") from None
+        finally:
+            if process.returncode is None:
+                os.killpg(process.pid, signal.SIGKILL)
+    return process.returncode, out.decode("utf-8", "replace"), err.decode("utf-8", "replace")
+
+
+def reported(code, out, err, paths, folder):
+    """The messages of the validator's report, [] when it takes every
+    description of PATHS, copied to FOLDER. Its exit CODE is 1 for an
+    invalid description and for an error of its own, so what is invalid is
+    read from the report OUT; one that does not say is Unread. Pure."""
+    def said(text):
+        return clean(str(text).replace(folder + os.sep, "").replace(folder, "."), 400)
+    try:
+        got = json.loads(out)
+    except ValueError:
+        raise Unread(f"OpenSpec's validator gave no report (exit {code}): {said(err or out)}") from None
+    got = got if isinstance(got, dict) else {}
+    status, items = got.get("status"), got.get("items")
+    if isinstance(status, list) and status and all(isinstance(s, dict) for s in status):
+        messages = [said(s.get("message")) for s in status]
+        # The head's own openspec/config.yaml.
+        if all(s.get("code") == "unparseable_config" for s in status):
+            return messages
+        raise Unread(f"OpenSpec's validator could not run ({', '.join(said(s.get('code')) for s in status)}): {'; '.join(messages)}")
+    if not isinstance(items, list) or not all(isinstance(i, dict) and isinstance(i.get("valid"), bool) and isinstance(i.get("issues"), list)
+                                              and all(isinstance(s, dict) for s in i["issues"]) for i in items):
+        raise Unread(f"OpenSpec's validator gave a report of another form (exit {code})")
+    messages = []
+    for item in items:
+        kind, name = item.get("type"), item.get("id")
+        path = {"spec": f"openspec/specs/{name}/spec.md", "change": f"openspec/changes/{name}", "config": "openspec/config.yaml"}.get(kind, name)
+        if not item["valid"]:
+            issues = [s for s in item["issues"] if s.get("level") != "INFO"] or [{"path": "file", "message": "it is not valid, with no reason given"}]
+            messages += [f"{said(path)}: {said(s.get('path'))}: {said(s.get('message'))}" for s in issues]
+    left = [p for p in paths if SPEC.fullmatch(p) and p.split("/")[2] not in [i.get("id") for i in items if i.get("type") == "spec"]]
+    if not messages and (code or left):
+        why = f"ended with {code}: {said(err)}" if code else f"did not read {listed([said(p) for p in left])}"
+        raise Unread(f"OpenSpec's validator says nothing is invalid and {why}")
+    return messages
+
+
+def validate(head):
+    """(what is invalid, [message], the line that says there is nothing) of
+    the description at HEAD, by the pinned validator."""
+    sha = commit(head)
+    with tempfile.TemporaryDirectory(prefix="dx-openspec-") as root:
+        copy, tool, home = (os.path.join(os.path.realpath(root), name) for name in ("head", "tool", "home"))
+        for folder in (copy, tool, home):
+            os.mkdir(folder)
+        paths = copied(sha, copy)
+        if not paths:
+            return [], "Nothing to validate: no file under openspec/specs/ or openspec/changes/."
+        # Nothing of the job's: the validator is somebody else's code.
+        env = {"PATH": os.environ.get("PATH", os.defpath), "HOME": home, "CI": "true", "NO_COLOR": "1", "OPENSPEC_TELEMETRY": "0", "DO_NOT_TRACK": "1",
+               "OPENSPEC_NO_UPDATE_CHECK": "1"}
+        for name in ("package.json", "package-lock.json"):
+            shutil.copyfile(os.path.join(PINNED, name), os.path.join(tool, name))
+        reach = {**env, **{name: os.environ[name] for name in NETWORK if name in os.environ}}
+        code, out, err = run("npm ci", lambda: subprocess.Popen(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=tool, env=reach, **APART), INSTALL_LIMIT)
+        if code:
+            raise Unread(f"OpenSpec's validator could not be installed (npm ci, exit {code}): {err or out}")
+        # From the copy, the command npm left in the folder beside it.
+        code, out, err = run("OpenSpec's validator", lambda: subprocess.Popen(
+            ["node", "../tool/node_modules/@fission-ai/openspec/bin/openspec.js", "validate", "--all", "--strict", "--no-interactive", "--json"],
+            cwd=copy, env=env, **APART), VALIDATE_LIMIT)
+        return reported(code, out, err, paths, copy), "The description in openspec/ is valid (OpenSpec's validator, --strict)."
 
 
 # --- the setting --------------------------------------------------------------
@@ -526,14 +756,14 @@ def self_test():
         if got != want:
             failed.append(name)
 
-    one = "### Requirement: A thing\nIt SHALL.\n\n#### Scenario: Now\n- **TEST** `t/a.py` `test_a`\n"
+    one = "### Requirement: A thing\nIt SHALL.\n\n#### Scenario: Now\n- **TEST** t/a.py::test_a\n"
     ok("parse: a closing run of #, and one that is part of the name", [r["name"] for r in parse("### Requirement: In C# ###\n### Requirement: In C#\n")], ["In C#", "In C#"])
     ok("parse: a fence closes only with its own mark", [r["name"] for r in parse("~~~\n```\n### Requirement: no\n~~~\n### Requirement: yes\n")], ["yes"])
     ok("parse: a longer fence is not closed by a shorter one", parse("````\n```\n### Requirement: no\n```\n````\n"), [])
     ok("parse: a scenario of no requirement, and one after another heading", (parse("#### Scenario: x\n"), parse(one + "## Other\n#### Scenario: y\n")[0]["scenarios"][0]["name"]), ([], "Now"))
-    ok("parse: a TEST line of the one form", [parse(one.replace("- **TEST** `t/a.py` `test_a`", line))[0]["scenarios"][0]["tests"] for line in
-                                              ("  - **TEST** `a` `b c`", "- TEST `a` `b`", "- **TEST** a b", "- **TEST** `a`", "```\n- **TEST** `a` `b`\n```")],
-       [[("a", "b c")], [], [], [], []])
+    ok("parse: a TEST line of the one form", [parse(one.replace("- **TEST** t/a.py::test_a", line))[0]["scenarios"][0]["tests"] for line in
+                                              ("  - **TEST** a::b `c`::d ", "- TEST a::b", "- **TEST** a b", "- **TEST** `a` `B::c`", "- **TEST** a::", "```\n- **TEST** a::b\n```")],
+       [[("a", "b `c`::d")], [], [], [], [], []])
     ok("parse: the texts put together are the text", "\n".join([parse(one)[0]["text"], parse(one)[0]["scenarios"][0]["text"]]), one)
 
     python = "class TestA:\n    @mark(\n        1,\n    )\n    def test_x(\n        self,\n    ):\n        assert '''\nzero\n''' == 1\n\n    def test_y(self):\n        pass\n\n\nclass TestB:\n    def test_x(self):\n        return 2\n"
@@ -557,6 +787,36 @@ def self_test():
     ok("judge: a requirement moved to another file is not a changed one",
        judge(["t/a.py", "a.py"], ["a.py"], [was], [was | {"path": "q"}], "", lambda p: "def test_a():\n    1\n", lambda p: "def test_a():\n    2\n")[0][0], "error")
     ok("judge: a test file too large to read counts as changed", judge(["t/a.py", "a.py"], ["a.py"], [was], [was], "", lambda p: "", lambda p: None)[0][0], "error")
+    asks = lambda r, body="", base="", head="": [("no scenario" in t, "names no test" in t, "not there" in t, "corrected" in t) for t in
+                                                 held([r], {"t/a.py"}, body, lambda p: base, lambda p: head)]
+    ok("held: a test that changed, one that did not, one that is new", [asks(was, base=b, head=h) for b, h in
+                                                                        (("def test_a():\n    1\n", "def test_a():\n    2\n"), ("def test_a():\n    1\n",) * 2, ("", "def test_a():\n    1\n"))],
+       [[], [(False, False, False, True)], []])
+    ok("held: a name with no block changed with its file", asks(was, base="say 'test_a'", head="say 'test_a'\nx"), [])
+    ok("held: a test not there is not also untouched, and one too large is not found", (asks(was), asks(was, head=None)), ([(False, False, True, False)],) * 2)
+    ok("corrected: only the one it names, with its quotes too", [corrected(n, behaviour_lines(f"## What changes\n\nBehaviour: corrected {said}\n")) for n, said in
+                                                                 (("A thing", '"A thing", x'), ("A thing", '"A", x'), ('A "b", c', '"A "b", c", x'), ('A "b", c', '"A "b", c",'))],
+       [True, False, True, False])
+    ok("PASSING: an issue's number or a criterion's id, never a number of the product's", [bool(PASSING.search(n)) for n in
+                                                                                         ("a/b#12", "Issues 12", "CRITERION 1", "C1", "C1x", "AC1", "#1a", "12 issues", "c1")],
+       [True, True, True, True, False, False, False, False, False])
+    ok("few: the rest counted, an error among them kept one", [few([("warning", "w")] * FINDINGS + rest)[-1] for rest in ([], [("warning", "w")], [("error", "e")])],
+       [("warning", "w"), ("warning", "And 1 more like these."), ("error", "And 1 more like these.")])
+
+    def unread(call):
+        try:
+            return call()
+        except Unread as e:
+            return str(e)
+
+    start = time.monotonic()
+    ok("run: a process, and what it started, ends at its limit",
+       unread(lambda: run("it", lambda: subprocess.Popen(["sh", "-c", "sleep 60; true"], **APART), 1)),
+       "it took more than 1 seconds")
+    ok("run: and is not waited for", time.monotonic() - start < 30, True)
+    item = {"id": "a", "type": "spec", "valid": False, "issues": []}
+    ok("reported: not valid with no reason, and an id that is no text", [reported(1, json.dumps({"items": [item | more]}), "", ["openspec/specs/a/spec.md"], "/x") for more in ({}, {"id": ["b"]})],
+       [["openspec/specs/a/spec.md: file: it is not valid, with no reason given"], ["openspec/specs/['b']/spec.md: file: it is not valid, with no reason given"]])
     lists = lists_of(policy.load_yaml(os.path.join(CENTRAL, "policy", "behaviour.yml")))
     ok("is_behaviour: a path in no list is", [is_behaviour(p, lists, False) for p in ("src/a.py", "Makefile", "a/tests/x.py", "tests/x.py", "docs/a.md", ".github/workflows/a.yml")],
        [True, True, False, False, False, False])
@@ -588,6 +848,11 @@ def main(argv):
         import org
         print(mode_of(org.load(), org.load(os.path.join(CENTRAL, "repos.yml")), argv[1]))
         return 0
+    if argv[:2] == ["validate", "--head"] and len(argv) == 3:
+        invalid, well = validate(argv[2])
+        for _, text in few([("error", message) for message in invalid]) or [("", well)]:
+            print(text)
+        return 1 if invalid else 0
     given = options(argv[1:]) if argv[:1] == ["check"] else None
     if given is None:
         print(__doc__, file=sys.stderr)
