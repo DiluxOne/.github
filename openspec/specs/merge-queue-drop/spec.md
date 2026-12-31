@@ -1,4 +1,6 @@
-# The merge queue's drop
+# merge-queue-drop
+
+## Purpose
 
 What the hourly sweep (`.github/workflows/autopilot-sweep.yml`) does with a ready autopilot pull request the merge queue dropped at its head while a check is red there.
 
