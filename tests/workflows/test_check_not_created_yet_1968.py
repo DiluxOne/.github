@@ -1,9 +1,10 @@
 """#1968: a required check with no check run at the head waits while another
 workflow run of the head may still create it (a job with `needs`), and is a
 person's otherwise. What tests/repro/test_issue_1968.py does not cover: which
-runs count (never the decision's own, another event's, or one held for an
-environment's approval), a mix with a failed check, and that the decide step
-of auto-merge.yml writes the fields the decision reads."""
+runs count (every one not finished; never the decision's own or another
+event's), each way G7 names a check that has no run, what the board says of the
+wait, a mix with a failed check, and that the decide step of auto-merge.yml
+writes the fields the decision reads."""
 import importlib.util
 import json
 import shlex
@@ -31,6 +32,8 @@ def load(name, file):
 
 
 ap = load("autopilot_1968_runs", "autopilot.py")
+mm = load("merge_method_1968_runs", "merge-method.py")
+wt = load("waiting_1968_runs", "waiting.py")
 PRODUCT = f"{ap.org.ORG}/plugin"
 # Two criteria: `pipeline` runs the test of C1, `lint` the test of C2.
 BODY = yaml.safe_load((ROOT / "tests/release/scenarios.yml").read_text(encoding="utf-8"))["bodies"]["bug-by-person-merges"].replace(
@@ -49,18 +52,19 @@ def lines(path, rows):
     return str(path)
 
 
-def evidence(tmp_path, runs_file, lint="success"):
+def evidence(tmp_path, runs_file, lint="success", test_first=True):
     """check_evidence as the decide step calls it: `pipeline` has no check
     run at the head, "Test first" passed, `lint` concluded LINT (None: it
-    is still running)."""
+    is still running). With TEST_FIRST False, "Test first" has no check run
+    either, and it is the check that runs the test of C1."""
     row = lambda name, n, conclusion: {"name": name, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,  # noqa: E731
                                        "id": n, "started_at": "2026-12-30T15:40:00Z", "check_suite": {"id": 7}}
-    env = {"HEAD_CHECKS": lines(tmp_path / "checks", [row(ap.TEST_FIRST_CHECK, 1, "success"), row(LINT, 2, lint)]),
+    env = {"HEAD_CHECKS": lines(tmp_path / "checks", [row(ap.TEST_FIRST_CHECK, 1, "success")] * test_first + [row(LINT, 2, lint)]),
            "REQUIRED_CHECKS": lines(tmp_path / "required", [{"type": "required_status_checks", "parameters": {"required_status_checks": [
                {"context": c} for c in (PIPELINE, LINT, ap.TEST_FIRST_CHECK)]}}]),
            "HEAD_RUNS": str(runs_file), "TITLE": "fix: the word", "HEAD": SHA, "GITHUB_RUN_ID": OWN}
     got = ap.check_evidence(env, PRODUCT)
-    got["decl"] = {"tests": [{"paths": ["tests/test_*.py"], "check": PIPELINE}, {"paths": ["checks/test_*.py"], "check": LINT}]}
+    got["decl"] = {"tests": [{"paths": ["tests/test_*.py"], "check": PIPELINE if test_first else ap.TEST_FIRST_CHECK}, {"paths": ["checks/test_*.py"], "check": LINT}]}
     return got
 
 
@@ -76,16 +80,74 @@ def why_of(tmp_path, runs, **kw):
     return why
 
 
-@pytest.mark.parametrize("status", ["queued", "in_progress", "requested", "pending"])
+@pytest.mark.parametrize("status", ["queued", "waiting", "requested", "pending", "in_progress"])
 def test_another_run_of_the_head_not_finished_is_a_wait(tmp_path, status):
     assert why_of(tmp_path, [a_run(id=int(OWN)), a_run(status=status)]) == f"{WAIT}`{PIPELINE}` at {SHA}"
+
+
+def test_test_first_itself_with_no_run_is_the_check_it_waits_for(tmp_path):
+    assert why_of(tmp_path, [a_run()], test_first=False) == f"{WAIT}`{ap.TEST_FIRST_CHECK}` at {SHA}"
+
+
+def test_pending_names_reads_test_first_s_own_sentence_only_when_it_did_not_run():
+    said = f"C1: `tests/test_footer.py` did not pass in `{ap.TEST_FIRST_CHECK}` (%s at {SHA}) (G6)"
+    assert mm.pending_names(said % "did not run", not_run=True) == [ap.TEST_FIRST_CHECK]
+    assert mm.pending_names(said % "did not run") is None
+    assert mm.pending_names(said % "concluded failure", not_run=True) is None
+
+
+def on_the_board(monkeypatch, why):
+    """The board `merge-method.py wait` writes for WHY, over one where an
+    earlier decision asked a person."""
+    board = {"person_merges": "C1: x", "person_merges_head": SHA}
+
+    def write(repo, pr, *pairs):
+        for key, _, value in (p.partition("=") for p in pairs):
+            board.pop(key, None)
+            if value:
+                board[key] = json.loads(value)
+        return True, ""
+    monkeypatch.setattr(mm, "board", write)
+    assert mm.wait(PRODUCT, 9, SHA, why) == 0
+    return board
+
+
+def shown(monkeypatch, board, nodes, more=False):
+    """(what, whom) the waiting view shows for that board and those check
+    runs of the head; MORE: not every one of them was read."""
+    monkeypatch.setattr(wt, "board_of", lambda item, read_all=None: (board, True))
+    state = "PENDING" if any(n["status"] != "COMPLETED" for n in nodes) else "SUCCESS"
+    return wt.blocker_of({"labels": {"nodes": [{"name": "autopilot"}]}, "author": {"login": ap.BOT}, "isDraft": False,
+                          "closingIssuesReferences": {"nodes": []}, "reviewThreads": {"nodes": []},
+                          "commits": {"nodes": [{"commit": {"oid": SHA, "statusCheckRollup": {"state": state, "contexts": {
+                              "pageInfo": {"hasNextPage": more}, "nodes": nodes}}}}]}})
+
+
+def check_run(name, status="COMPLETED"):
+    return {"__typename": "CheckRun", "name": name, "status": status, "conclusion": "SUCCESS" if status == "COMPLETED" else None}
+
+
+def test_the_board_names_the_check_it_waits_for_and_no_person(tmp_path, monkeypatch, capsys):
+    board = on_the_board(monkeypatch, why_of(tmp_path, [a_run()]))
+    said = capsys.readouterr().out
+    assert f"`{PIPELINE}`" in said and "A human merges" not in said and "@" not in said
+    assert board["check_wait"] == [PIPELINE] and board["check_wait_head"] == SHA and board["decision"] == "wait"
+    assert "person_merges" not in board
+    names_it = (wt.CHECK_WAIT.format(names=f"`{PIPELINE}`"), wt.CHECKS)
+    # Every check that exists is green, and the awaited one does not exist yet.
+    assert shown(monkeypatch, board, [check_run(LINT)]) == names_it
+    assert shown(monkeypatch, board, []) == names_it
+    assert shown(monkeypatch, board, [check_run(LINT), check_run(PIPELINE, "QUEUED")]) == names_it
+    # It finished: the next sweep's. Not every check read: nothing is said to be missing.
+    finished = (wt.CHECK_WAIT_SWEEP, wt.AUTOPILOT)
+    assert shown(monkeypatch, board, [check_run(LINT), check_run(PIPELINE)]) == finished
+    assert shown(monkeypatch, board, [check_run(LINT)], more=True) == finished
 
 
 @pytest.mark.parametrize("runs", [
     pytest.param([], id="no run read"),
     pytest.param([a_run(id=int(OWN))], id="the decision's own run"),
     pytest.param([a_run(event="push"), a_run(event="workflow_dispatch")], id="another event"),
-    pytest.param([a_run(status="waiting")], id="held for an approval"),
     pytest.param([a_run(status="completed")], id="finished"),
     pytest.param([{"path": "p", "check_suite_id": 8}], id="a row without the new fields"),
     pytest.param([a_run(id=None)], id="a row without its id"),

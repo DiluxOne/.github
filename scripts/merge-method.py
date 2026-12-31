@@ -436,6 +436,10 @@ PENDING_PART = re.compile(r"(?:.*?: )?`([^`]+)` is pending(?: at \S+)?(?:: each 
 # is read by G7 as "did not run"; the sweep counts it with the pending ones,
 # and so does G7 while another run of the head is going (#1968).
 NOT_RUN_PART = re.compile(r"(?:.*?: )?`([^`]+)` did not run(?: at \S+)?(?:: each criterion's test must fail at the base and pass at the head)?")
+# #1968: the same said of "Test first" when it is the check that runs a
+# criterion's test (autopilot.py check_problem names the test first): the
+# check's name, and never one that concluded.
+TEST_NOT_RUN_PART = re.compile(r"(?:.*?: )?`[^`]+` did not pass in `([^`]+)` \(did not run(?: at \S+)?\)")
 
 
 def pending_names(why, not_run=False):
@@ -447,19 +451,33 @@ def pending_names(why, not_run=False):
     second review missing…) or there is none. With NOT_RUN (#1873, the
     sweep's check_wait_due; #1968, G7 while another run of the head is
     going), a "`<name>` did not run …" part counts too: a check GitHub had
-    not created yet. Pure."""
+    not created yet; so does "`<test>` did not pass in `<name>` (did not
+    run …)", for the check, never the test. Pure."""
     text = str(why or "").strip()
     if text.endswith(" (G6)"):
         text = text[:-len(" (G6)")]
     if text.startswith("evidence missing: "):
         text = text[len("evidence missing: "):]
     names = []
+    reads = (PENDING_PART, NOT_RUN_PART, TEST_NOT_RUN_PART) if not_run else (PENDING_PART,)
     for part in text.split("; "):
-        m = PENDING_PART.fullmatch(part.strip()) or (NOT_RUN_PART.fullmatch(part.strip()) if not_run else None)
+        m = next((m for m in (r.fullmatch(part.strip()) for r in reads) if m), None)
         if not m:
             return None
         names.append(m.group(1))
     return list(dict.fromkeys(names)) or None
+
+
+def not_created(rollup, names):
+    """Those of the check NAMES with no check run in the head's ROLLUP
+    (GraphQL's statusCheckRollup with its contexts, #1968): GitHub has not
+    created them yet. [] when its checks were not read, or not every one:
+    nothing is known to be missing. Pure."""
+    contexts = (rollup if isinstance(rollup, dict) else {}).get("contexts")
+    if not isinstance(contexts, dict) or "nodes" not in contexts or (contexts.get("pageInfo") or {}).get("hasNextPage"):
+        return []
+    there = {c.get("name") for c in contexts["nodes"] or [] if isinstance(c, dict)}
+    return [n for n in names if n not in there]
 
 
 def wait(repo, pr, head, why):
@@ -560,6 +578,12 @@ def self_test():
     check("#1873 with not_run, Test first's did-not-run reason counts",
           pending_names("evidence missing: `test-first / Test first` did not run at h: each criterion's test must fail at the base and pass at the head", not_run=True),
           ["test-first / Test first"])
+    check("#1968 with not_run, a test's Test first that did not run counts, named by its check; one that concluded does not",
+          [pending_names(f"C1: `tests/t.py` did not pass in `test-first / Test first` ({said} at h) (G6)", not_run=True) for said in ("did not run", "concluded failure")],
+          [["test-first / Test first"], None])
+    rolled = lambda more=False: {"contexts": {"pageInfo": {"hasNextPage": more}, "nodes": [{"name": "a"}, {"context": "b"}]}}  # noqa: E731
+    check("#1968 not_created: the names with no check run, none when not every check was read",
+          [not_created(r, ["a", "b"]) for r in (rolled(), rolled(more=True), {}, None)], [["b"], [], [], []])
     check("#1873 with not_run, a failed part is still no wait", pending_names("C1: `a` did not run at h; C2: `b` concluded failure at h (G6)", not_run=True), None)
     said.clear()
     check("#1623 wait names the checks, clears a person's merge, asks nobody",

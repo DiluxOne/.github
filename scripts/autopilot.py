@@ -10995,9 +10995,9 @@ def read_json_lines(path):
         return []
 
 
-# #1968: a workflow run's status while it may still create a check. Not
-# `waiting`: that one is held for a person's approval of an environment.
-RUN_GOING = ("queued", "in_progress", "requested", "pending")
+# #1968: a workflow run's status while it is not `completed`, so it may still
+# create a check: `waiting`, held for an environment's approval, too.
+RUN_GOING = ("queued", "waiting", "requested", "pending", "in_progress")
 
 
 def runs_going(runs, own=""):

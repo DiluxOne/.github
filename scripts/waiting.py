@@ -86,8 +86,9 @@ What blocks a pull request, read from GitHub, the first that applies:
   waits for the        the merge decision at its head waits    the checks
   required check(s)    for a required check still queued or
                        in progress (#1623: merge-method.py
-                       wait, `check_wait` on its board); once
-                       none runs, the next sweep decides it
+                       wait, `check_wait` on its board), or
+                       not created yet (#1968); once each
+                       finished, the next sweep decides it
                        again                                  the autopilot
   a person's merge     the merge decision at its head said
   (the decision's)     `A human merges this one` (#1282:
@@ -598,7 +599,8 @@ def elsewhere_wait(board, head):
 
 # #1623: a merge decision that waits for a required check still queued or
 # in progress at the head (merge-method.py wait, the board's `check_wait` at
-# `check_wait_head`): on those checks while one runs, then on the sweep.
+# `check_wait_head`): on those checks while one runs or, #1968, while one of
+# them has no check run yet, then on the sweep.
 CHECK_WAIT = "waits for the required check(s) {names}"
 CHECK_WAIT_SWEEP = "its required checks finished: decided again by the next sweep"
 
@@ -771,10 +773,12 @@ def blocker_of(pr, rounds=None, deciders=None):
         return failed, MAINTAINER
     # #1623: the decision at this head waits for a required check still
     # queued or in progress (merge-method.py wait): those checks while one
-    # runs, then the next sweep's decision; never a person.
+    # runs, or while one of them is not created yet (#1968: nothing listed
+    # runs, and it has not finished), then the next sweep's decision; never
+    # a person.
     waits = check_wait(board, head)
     if waits:
-        if state in ("PENDING", "EXPECTED") and not checks_idle(rollup):
+        if (state in ("PENDING", "EXPECTED") and not checks_idle(rollup)) or _merge_method().not_created(rollup, waits):
             return CHECK_WAIT.format(names=", ".join(f"`{n}`" for n in waits)), CHECKS
         return CHECK_WAIT_SWEEP, AUTOPILOT
     # #1282: the decision at this head left the merge to a person, while
