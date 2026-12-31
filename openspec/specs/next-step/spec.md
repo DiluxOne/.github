@@ -15,6 +15,12 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **THEN** it gives the step that bug's fix gives, or the one its report expected
 - **TEST** `tests/workflows/test_table_bugs.py` `test_c1_the_table_gives_the_step_the_bugs_fix_gives`
 
+#### Scenario: The facts cannot tell a known bug from another
+- **GIVEN** a bug of `tests/table/bugs.yml` that names in `missing` the fact its state lacks
+- **WHEN** the table is asked with what can be said of it
+- **THEN** it gives the step the entry records in `gives`, and the bug does not count as covered
+- **TEST** `tests/workflows/test_table_bugs.py` `test_c1_the_table_gives_the_step_the_bugs_fix_gives`
+
 #### Scenario: A developer asks for the step of a file of facts
 - **WHEN** `step_table.py decide` is given what `facts.py read` printed
 - **THEN** it prints the step, or the wait and why, and exits 2 on a file or a call it does not know
@@ -71,6 +77,11 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** the step for its fact would change its branch
 - **THEN** the table does not give it
 - **TEST** `tests/workflows/test_table_past_longest.py` `test_c9_nothing_is_pushed_to_a_branch_that_is_not_the_autopilots`
+
+#### Scenario: A pull request that is not the autopilot's asks for one thing alone
+- **WHEN** GitHub did not start a workflow its base requires, or that could not be read
+- **THEN** the workflow runs again once, and then a person is asked once; its merge state, checks, review or decision, unread alone, are neither a wait nor a question
+- **TEST** `tests/workflows/test_table_past_longest.py` `test_c9_a_pull_request_of_somebody_else_asks_only_for_a_workflow_that_did_not_start`
 
 ### Requirement: The table is one of the engine's controls
 A change to the table, to the facts, to their boundary or to the longest times SHALL be judged at its merge as a change to the engine's controls: the second review is asked for it by name.

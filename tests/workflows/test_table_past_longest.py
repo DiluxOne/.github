@@ -205,6 +205,30 @@ def test_c9_nothing_is_pushed_to_a_branch_that_is_not_the_autopilots():
     assert mod.decide(facts, longest(), {}, NOW)["step"] == "start"
 
 
+def test_c9_a_pull_request_of_somebody_else_asks_only_for_a_workflow_that_did_not_start():
+    """One that is not the autopilot's has one step of the engine's: a workflow
+    its base requires and GitHub did not start runs again, and then a person
+    finds why, as nothing is pushed to its branch. Its merge state, its checks,
+    its review and its decision, unread, are neither a wait nor a question."""
+    mod = table()
+    others = {"autopilots": {"state": "no"}}
+    for name in ("merge_state", "checks_finished", "checks_green", "review", "decision", "queued", "dropped"):
+        facts = item(mod, PULL, {**others, name: {"state": "unknown", "value": "HTTP 502", "since": stamp(LONG_AGO)}})
+        assert mod.decide(facts, longest(), {}, NOW)["step"] == "none", name
+    for state in ("no", "pending", "unknown"):
+        facts = item(mod, PULL, {**others, "required_started": {"state": state}})
+        assert [got["step"] for got in climb(mod, facts, "required_started")] == ["run-check", "ask", "wait"], state
+
+
+@pytest.mark.parametrize("now", [None, "", "soon", 3], ids=repr)
+def test_c9_a_now_that_is_no_time_is_refused_whatever_the_step(now):
+    """Said at once and by name, not only where a wait would count from it."""
+    mod = table()
+    for changed in ({}, {"review": {"state": "pending"}}):
+        with pytest.raises(ValueError, match="`now` is no time"):
+            mod.decide(item(mod, PULL, changed), longest(), {}, now)
+
+
 def test_c9_a_key_with_no_time_or_nothing_known_in_it_counts_from_now():
     mod = table()
     facts = item(mod, PULL, {"review": {"state": "pending"}})

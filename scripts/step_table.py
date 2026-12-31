@@ -16,8 +16,8 @@ Pure: it reads no GitHub, no file and no clock. `waits` is facts.waits()'s
 (policy/waits.yml), `steps` the board's key of that name ({} with none).
 `step` is one of STEPS; `why`, of a round alone, one of WHYS; `fact` and
 `since` name what a wait or an ask lacks, and since when; `reason` says it in
-words. Nothing calls it yet: P3 of #1984 compares it with today's steps, P4
-carries out what it says.
+words. A `now` that is no time raises ValueError. Nothing calls it yet: P3 of
+#1984 compares it with today's steps, P4 carries out what it says.
 
 ROWS holds the table, one list for each kind of item. The first row whose
 facts (`when`) all answer as it asks gives the step. An answer that did not
@@ -182,6 +182,8 @@ ROWS = {
     PULL: FIRST + [
         # GitHub starts no run of a pull request in conflict: before its checks.
         row("round", "merge_state", "it conflicts with its base", {**OURS, "merge_state": "no:dirty"}, why="conflict", then=("start",)),
+        # Of anybody's pull request, before `autopilots`: with no push to a
+        # branch that is not the engine's, a person then finds why.
         row("run-check", "required_started", "GitHub could not start a workflow its base requires",
             {**FREE, "draft": "no", "head": "yes", "merge_state": ("yes", "no:behind"), "required_started": "no"}),
         row("none", "autopilots", "it is not the autopilot's", {**FREE, "autopilots": "no"}),
@@ -290,7 +292,10 @@ def words(value):
 
 def decide(facts, waits, steps, now):
     """The one next step of the item whose FACTS these are."""
-    facts, steps, now = facts if isinstance(facts, dict) else {}, steps if isinstance(steps, dict) else {}, when_of(now)
+    asked_at, now = now, when_of(now)
+    if now is None:
+        raise ValueError(f"`now` is no time: {asked_at!r}")
+    facts, steps = facts if isinstance(facts, dict) else {}, steps if isinstance(steps, dict) else {}
     kind = kind_of(facts)
     for one in ROWS[kind]:
         missing = None
