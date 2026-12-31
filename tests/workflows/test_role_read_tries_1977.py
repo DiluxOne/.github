@@ -117,3 +117,14 @@ def test_c3_a_200_that_holds_no_role_is_no_answer(tmp_path):
         # The next try's answer decides, as after a 502.
         ran, reads = may(tmp_path, ok(body), role("write"))
         assert (ran.returncode, reads) == (0, 2), (body, ran.stdout, ran.stderr)
+
+
+def test_c4_github_s_answer_that_they_may_not_is_read_once(tmp_path):
+    for answer, had in ((role("none"), "no"), (role("read"), "read"), (failed("404 Not Found"), "no")):
+        ran, reads = may(tmp_path, answer, role("admin"))
+        assert (ran.returncode, reads) == (1, 1), (had, ran.stdout, ran.stderr)
+        assert f"@ana has {had} access here" in ran.stdout
+        assert "::warning::" not in ran.stderr
+        # Also when it comes after a read that got none.
+        ran, reads = may(tmp_path, BAD, answer, role("admin"))
+        assert (ran.returncode, reads) == (1, 2), (had, ran.stdout, ran.stderr)
