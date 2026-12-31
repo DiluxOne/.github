@@ -13,3 +13,11 @@ spec-facts-verify:
 	python3 scripts/spec-facts.py verify
 
 pre-pr: spec-facts-verify
+
+# #1984: GitHub is read in scripts/facts.py: no new read of it elsewhere, and
+# no new board key that remembers something was tried.
+.PHONY: facts-boundary
+facts-boundary:
+	python3 scripts/facts-boundary.py check
+
+pre-pr: facts-boundary

@@ -1,0 +1,57 @@
+# What the table of the next step (#1984) takes the place of: the passes of
+# the hourly sweep that try something again, and the board keys by which
+# they remember that they did. They all run today, and go when the table
+# carries out the step of every repository.
+#
+#   passes: sweep      the command, `autopilot.py sweep <it>`
+#           step       the step of autopilot-sweep.yml that runs it (three of
+#                      them share one)
+#           function   the function of scripts/autopilot.py that does it, or
+#                      that decides it where the command itself does it
+#   fields: the keys. One that says why something waits is a fact, not a
+#           memory, and is not here: `rate_limited` and its head,
+#           `model_limited`, `infra_rerun`, `infra_retry`, a stop's own
+#           record (`stop_ref`, `stop_head`), `required_unstarted_head`.
+#
+# tests/workflows/test_table_retired_list.py holds it to the code.
+passes:
+  - {sweep: decision-rerun, step: "Run the merge decision again", function: sweep_decision_rerun}
+  - {sweep: engine-stops, step: "Decide again what an older release stopped", function: sweep_engine_stops}
+  - {sweep: infra-rerun, step: "Bring each one in step", function: infra_rerun_step}
+  - {sweep: infra-retry, step: "Bring each one in step", function: infra_retry_step}
+  - {sweep: limit-stops, step: "Lift a stop made only for the API rate limit", function: sweep_limit_stops}
+  - {sweep: model-limited, step: "Run again a job the model's limit refused", function: sweep_model_limited}
+  - {sweep: pr-rate-limited, step: "Run again a job the rate limit stopped", function: sweep_pr_rate_limited}
+  - {sweep: rate-limited, step: "Bring each one in step", function: rate_limit_step}
+  - {sweep: required-start, step: "Start a required workflow that did not start (#1500)", function: sweep_required_start}
+  - {sweep: setup-rerun, step: "Run again the checks an engine set-up failure stopped", function: sweep_setup_rerun}
+
+fields:
+  # The merge decision run again, and what it asks for on the way.
+  - decision_rerun_head
+  - decision_rerun_ref
+  - elsewhere_rerun_at
+  - check_wait_rerun_head
+  - passed_second_rerun_head
+  - verdict_rerun_policy
+  - kept_rereview_head
+  - empty_rereview_head
+  - rereview
+  - rereview_ran
+  # Failed checks run again.
+  - setup_rerun_head
+  - setup_rerun_ref
+  - limit_rerun_head
+  - limit_rerun_ref
+  # A stop decided again.
+  - stop_swept_head
+  - stop_swept_ref
+  - stop_redecide_ref
+  - stop_confirmed_ref
+  - stop_rule_swept
+  - conflict_round_ref
+  - limit_lift_head
+  - stale_stop_head
+  # A run started again.
+  - required_push_head
+  - rate_limited_rerun

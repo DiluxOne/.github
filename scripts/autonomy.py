@@ -1370,12 +1370,14 @@ def new_caller_ok(path, head_text, texts, owned, values):
     return re.fullmatch(pattern, head_text) is not None
 
 
-def files_sources_differ(conf, block, conf_now, block_now):
-    """Whether a files run written from CONF (repos.yml as data) and BLOCK
-    (agents-block.md's text) writes from other sources than one from
-    CONF_NOW and BLOCK_NOW: the test of a stale files run, the one
-    sync_merge() refuses and scripts/sync-repos.py replaces (#1708)."""
-    return (conf or {}).get("files") != (conf_now or {}).get("files") or block != block_now
+def files_sources_differ(conf, block, conf_now, block_now, name):
+    """Whether a files run for repository NAME written from CONF (repos.yml
+    as data) and BLOCK (agents-block.md's text) writes from other sources
+    than one from CONF_NOW and BLOCK_NOW: the test of a stale files run, the
+    one sync_merge() refuses and scripts/sync-repos.py replaces (#1708). The
+    files are the repository's (repos_conf.files_of, #2027): another one's
+    own CODEOWNERS lines are none of its sources."""
+    return repos_conf.files_of(conf, name) != repos_conf.files_of(conf_now, name) or block != block_now
 
 
 def sync_merge(policy, issue, repository, autopilot_var, sync, review):
@@ -1416,7 +1418,7 @@ def sync_merge(policy, issue, repository, autopilot_var, sync, review):
     short = repository.split("/")[-1]
     kind = entry_kind(conf, short)
     if mode == "files":
-        stale = files_sources_differ(conf, facts.get("agents-block.md"), conf_now, now.get("agents-block.md"))
+        stale = files_sources_differ(conf, facts.get("agents-block.md"), conf_now, now.get("agents-block.md"), short)
     elif mode in ("pre-pr", "dependabot"):
         # That run's sources: the kind's pack and templates, the default
         # template and the repository's entry (#562).
@@ -1441,7 +1443,7 @@ def sync_merge(policy, issue, repository, autopilot_var, sync, review):
                     return False, f"AGENTS.md: {exc}"
                 if head[path] != want:
                     return False, f"AGENTS.md changes more than the organisation's block at {CENTRAL}@{org[:12]}"
-            elif head[path] != (conf.get("files") or {}).get(path):
+            elif head[path] != repos_conf.files_of(conf, short).get(path):
                 return False, f"{path} is not what repos.yml holds at {CENTRAL}@{org[:12]}"
         elif mode == "callers":
             owned = (conf.get("callers") or {}).get("repository-owned") or {}
