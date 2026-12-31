@@ -88,12 +88,9 @@ def reads_and_keys(root):
     want["scripts/run-issue.sh:5"] = "`bar_retry_ref`"
     flow = ("  fresh:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          gh pr view 3 --json state\n"
             "          python3 .dx-central/scripts/receipts.py state set 'baz_swept_head=\"x\"'\n")
-    path = root / ".github/workflows/issue-claim.yml"
-    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
-    n = lines.index("jobs:\n") + 1
-    path.write_text("".join(lines[:n]) + flow + "".join(lines[n:]), encoding="utf-8")
-    want[f".github/workflows/issue-claim.yml:{n + 5}"] = "read of GitHub"
-    want[f".github/workflows/issue-claim.yml:{n + 6}"] = "`baz_swept_head`"
+    n = put(root, ".github/workflows/issue-claim.yml", "  claim:", flow)
+    want[f".github/workflows/issue-claim.yml:{n + 4}"] = "read of GitHub"
+    want[f".github/workflows/issue-claim.yml:{n + 5}"] = "`baz_swept_head`"
     return want
 
 
