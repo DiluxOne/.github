@@ -78,3 +78,27 @@ def test_one_file_is_met_only_when_it_is_on_main():
                        (f" {A} (one, two.py)", A), (f" {A} the first case, e.g. the 2.0 one, i.e. it", A)):
         assert parent(line, (name,)) == (CLOSED, [name]), line
         assert parent(line) == (EXTRA, [name]), line
+
+
+def test_a_file_is_looked_up_without_its_backquotes_comma_or_full_stop():
+    # C4: one file, then two, whichever of them carries the marks.
+    for line in (f" `{A}`", f" {A},", f" {A}.", f" `{A}`,", f" `{A}`.", f" `{A}.`", f" ``{A}``", f" `{A}` (one, two)."):
+        assert parent(line, (A,)) == (CLOSED, [A]), line
+        assert parent(line) == (EXTRA, [A]), line
+    for line in (f" `{A}`, `{B}`", f" `{A}`, `{B}`.", f" {A}, {B}.", f" {A}, `{B}`", f" `{A}, {B}`", f" `{A}`, {B}, `{A}`."):
+        assert parent(line, (A, B)) == (CLOSED, [A, B]), line
+        assert parent(line, (A,)) == (EXTRA, [A, B]), line
+
+
+def test_only_the_marks_around_a_file_are_removed():
+    # C4: a path that starts with a full stop keeps it, a second file with
+    # no directory counts, and a word of marks alone names no file.
+    assert parent(" `.github/tests/a.yml`.", (".github/tests/a.yml",)) == (CLOSED, [".github/tests/a.yml"])
+    assert parent(f" {A}, `conftest.py`.", (A,)) == (EXTRA, [A, "conftest.py"])
+    assert parent(" `.`") == (EXTRA, [])
+
+
+def test_an_abbreviation_after_a_file_is_a_note_s_word():
+    # C4: without its last full stop, "e.g." would read as a file.
+    for note in ("e.g. the 2.0 case", "i.e. the first", "etc."):
+        assert parent(f" `{A}`, {note}", (A,)) == (CLOSED, [A]), note
