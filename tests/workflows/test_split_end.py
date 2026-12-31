@@ -287,11 +287,12 @@ def test_a_check_nothing_says_an_issue_started_counts():
     listed = [(1, "push"), (2, "issues")]
     assert met([ran(1), {"status": "completed", "conclusion": "failure"}], listed) is False
     assert met([ran(1), ran(9, "failure")], listed) is False
-    assert met([ran(1), ran(3, "failure")], listed + [(3, "dynamic")]) is False
+    # #1972: once listed, its event says it, and `dynamic` is not one that counts.
+    assert met([ran(1), ran(3, "failure")], listed + [(3, "dynamic")]) is True
 
 
 def test_a_check_of_the_code_still_counts_beside_a_dispatch_s():
-    # #1973: only the runs that bring no code are left out; a check of the
+    # #1973: only the runs of other events are left out; a check of the
     # push, or one whose workflow run is not known (suite 3), is judged as it was.
     listed = [(1, "push"), (2, "workflow_dispatch")]
     for suite in (1, 3):
@@ -308,9 +309,78 @@ def test_only_checks_that_bring_no_code_reads_the_pull_request_s_head():
         assert met([ran(2, conclusion)], listed, head_runs=[ran(4)]) is True
         assert met([ran(2, conclusion)], listed, head_runs=[ran(4, "failure")]) is False
         assert met([ran(2, conclusion)], listed) == split.UNCHECKED
-        # At the head only an issue's round is left out: a dispatch's run
-        # there may hold a verdict on the code.
-        assert met([ran(2)], listed, head_runs=[ran(2, conclusion)]) is (conclusion == "success")
+        # #1972: the same rule at the head, where a dispatch's run proves
+        # nothing either.
+        assert met([ran(2)], listed, head_runs=[ran(2, conclusion)]) == split.UNCHECKED
+
+
+# #1972: what counts is listed, never what does not. The events the criteria
+# name, and some that no list of split.py names.
+NAMED = ("workflow_dispatch", "schedule", "workflow_run", "issues", "issue_comment")
+UNNAMED = ("release", "repository_dispatch", "dynamic")
+
+
+def test_a_run_of_any_other_event_that_ended_badly_does_not_count():
+    # C1: beside the push's green checks at the merge commit, and beside the
+    # pull request's at the head.
+    for event in NAMED + UNNAMED:
+        listed = [(1, "push"), (2, event), (4, "pull_request")]
+        for conclusion in ("cancelled", "failure", "timed_out"):
+            assert met([ran(1), ran(2, conclusion)], listed) is True, (event, conclusion)
+            assert met([], listed, head_runs=[ran(4), ran(2, conclusion)]) is True, (event, conclusion)
+
+
+def test_a_run_of_any_other_event_in_progress_is_not_waited_for():
+    # C2: at the merge commit and at the head; the code's own is, as before.
+    for event in NAMED + UNNAMED:
+        listed = [(1, "push"), (2, event), (4, "pull_request")]
+        assert met([ran(1), ran(2, None)], listed) is True, event
+        assert met([ran(1, None), ran(2)], listed) is None, event
+        assert met([], listed, head_runs=[ran(4), ran(2, None)]) is True, event
+        assert met([], listed, head_runs=[ran(4, None), ran(2)]) is None, event
+
+
+def test_an_issue_s_round_that_failed_does_not_count():
+    # C3: as #1960 made it, whichever of the two events started it, and
+    # with both beside the push at once.
+    for event in ("issues", "issue_comment"):
+        assert met([ran(1), ran(2, "failure")], [(1, "push"), (2, event)]) is True, event
+        assert met([ran(2, "failure")], [(2, event)]) == split.UNCHECKED, event
+    listed = [(1, "push"), (2, "issues"), (3, "issue_comment")]
+    assert met([ran(1), ran(2, "failure"), ran(3, "failure")], listed) is True
+
+
+def test_a_failed_check_of_each_event_that_counts_is_not_met():
+    # C4: at both commits, beside a run that does not count and passed.
+    for event in ("push", "merge_group", "pull_request", "pull_request_target"):
+        listed = [(1, event), (2, "release")]
+        for conclusion, want in (("success", True), ("failure", False), ("cancelled", False), (None, None)):
+            assert met([ran(1, conclusion), ran(2)], listed) is want, (event, conclusion)
+            assert met([], listed, head_runs=[ran(1, conclusion), ran(2)]) is want, (event, conclusion)
+
+
+def test_a_failed_check_no_listed_event_speaks_for_counts():
+    # C5: a check with no suite, one of another app's suite (no workflow run
+    # has it), and one of a run listed with no event, at both commits; a run
+    # listed with no suite takes none of them away.
+    listed = [(1, "push"), (2, "release"), (5, None), (None, "release")]
+    bare = {"status": "completed", "conclusion": "failure"}
+    for failed in (bare, dict(bare, check_suite=None), dict(ran(9, "failure"), app={"slug": "another-app"}), ran(5, "failure")):
+        assert met([ran(1), ran(2), failed], listed) is False, failed
+        assert met([], listed, head_runs=[ran(1), ran(2), failed]) is False, failed
+
+
+def test_a_merge_commit_with_only_other_events_reads_the_head_s_checks():
+    # C6: whatever those runs ended as, the head's checks decide, and a head
+    # with none that counts leaves the criterion unchecked, never met.
+    for event in NAMED + UNNAMED:
+        listed = [(2, event), (4, "pull_request")]
+        for conclusion in ("success", "failure", None):
+            only = [ran(2, conclusion)]
+            assert met(only, listed, head_runs=[ran(4)]) is True, (event, conclusion)
+            assert met(only, listed, head_runs=[ran(4, "failure")]) is False, (event, conclusion)
+            assert met(only, listed) == split.UNCHECKED, (event, conclusion)
+            assert met(only, listed, head_runs=only) == split.UNCHECKED, (event, conclusion)
 
 
 def test_an_issue_comment_s_round_is_left_out_too():
