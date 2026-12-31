@@ -3645,6 +3645,28 @@ def check_wait_missing(board, head, rollup):
     return _merge_method().not_created(rollup, check_wait_names(board, head) or [])
 
 
+# #1884: why the sweep decides again a decision that asked a person at a head
+# where the engine then ran a failed check again and it passed.
+PASSED_SECOND_RERUN = "its decision asked a person, and a check of its head that had failed passed when it ran again: it is decided again"
+# #1623, #1884: the reasons taken once per head, whatever the release, each
+# with the board's key that holds the head, which no other branch clears.
+HEAD_RERUNS = {CHECK_WAIT_RERUN: "check_wait_rerun_head", PASSED_SECOND_RERUN: "passed_second_rerun_head"}
+
+
+def passed_second_due(board, head):
+    """Whether the board's decision asked a person at HEAD (`person_merges`,
+    or `decision` = person, at `person_merges_head` = HEAD), a check that had
+    failed there passed when the engine ran it again (`passed_second` at
+    `passed_second_head` = HEAD, #1392), and it was not decided again for
+    that at that head yet (`passed_second_rerun_head`, #1884). Pure."""
+    board = board if isinstance(board, dict) else {}
+    second = board.get("passed_second")
+    return (bool(head) and board.get("person_merges_head") == head
+            and (bool(board.get("person_merges")) or board.get("decision") == "person")
+            and isinstance(second, list) and bool(second) and board.get("passed_second_head") == head
+            and board.get("passed_second_rerun_head") != head)
+
+
 def decision_rerun(pr, board, latest_ref, now=None):
     """Whether the hourly sweep runs the merge decision of an open pull
     request again (#1274, autopilot-sweep.yml): `rerun` when it is not a
@@ -3675,6 +3697,11 @@ def decision_rerun(pr, board, latest_ref, now=None):
     green, once per head (`check_wait_rerun_head`), with no release asked;
     so is one that, before that wait, asked a person only for such checks,
     or (#1873) for checks that did not run at that head (created late).
+    A decision that asked a person at this head where a failed check then
+    passed when the engine ran it again (#1884, passed_second_due) is decided
+    again once every check is green, once per head
+    (`passed_second_rerun_head`), with no release asked; one an older engine
+    took is #1477's first, whose re-run brings the latest release.
     A decision that waits on another repository's issue
     at this head (#1641, `elsewhere_wait`) is taken again once per sweep
     (`elsewhere_rerun_at`, elsewhere_rerun_key). A decision that ran at this
@@ -3706,6 +3733,16 @@ def decision_rerun(pr, board, latest_ref, now=None):
     # (`check_wait_rerun_head`), with no release asked.
     if checks_done_green(rollup) and check_wait_due(board, head):
         return "rerun", CHECK_WAIT_RERUN
+    # #1884: a decision that asked a person at this head, where a failed
+    # check then passed when the engine ran it again, every check now green:
+    # once per head (`passed_second_rerun_head`), with no release asked. One
+    # an older engine took, not decided again on the latest release yet, is
+    # left to the branches below: the job alone would keep the older engine
+    # (#1663) and spend that release's one re-run.
+    on_latest = not latest or board.get("decision_ref") == latest or (
+        board.get("decision_rerun_head") == head and board.get("decision_rerun_ref") == latest)
+    if on_latest and checks_done_green(rollup) and passed_second_due(board, head):
+        return "rerun", PASSED_SECOND_RERUN
     # A failure the board does not record names no engine: older than any release.
     failed_ref = board.get("merge_failed_ref") if on_board else None
     if failed_here and latest and failed_ref != latest:
@@ -4560,7 +4597,10 @@ def sweep_decision_rerun(repo, latest_ref):
     `check_wait_rerun_head`, also when GitHub refuses the re-run. While
     that check has no check run (#1968, check_wait_missing) and another
     `pull_request` run of the head is going (runs_going), or the runs
-    cannot be read, it is left to the next sweep and nothing is marked. One that
+    cannot be read, it is left to the next sweep and nothing is marked. One
+    that asked a person at a head where a failed check then passed when it ran
+    again (#1884, PASSED_SECOND_RERUN) is decided again once per head too
+    (`passed_second_rerun_head`), refused or not. One that
     ran at its head and left no outcome on the board (#1855,
     NO_OUTCOME_RERUN) is decided again once per head and release. A board
     edited by hand re-runs nothing
@@ -4681,10 +4721,9 @@ def sweep_decision_rerun(repo, latest_ref):
             continue
         # #1641: the sweep's hour, for the once-per-sweep re-run.
         done = {"elsewhere_rerun_at": elsewhere_rerun_key()} if why == ELSEWHERE_RERUN else {}
-        # #1623: a check wait is decided again once per head, refused or not;
-        # a key of its own, which no other branch clears.
-        if why == CHECK_WAIT_RERUN:
-            done["check_wait_rerun_head"] = head
+        # #1623, #1884: decided again once per head, refused or not.
+        if why in HEAD_RERUNS:
+            done[HEAD_RERUNS[why]] = head
         try:
             status, detail = decision_redo(repo, n, head, latest_ref, whole=whole, done=done,
                                            ran={"verdict_rerun_policy": digest} if stale else None, mark_refused=not stale)
@@ -16700,6 +16739,23 @@ Clamp the value in Sum::add.
               {"person_merges": f"{EVIDENCE_MISSING}`{TEST_FIRST_CHECK}` did not run at h1: each criterion's test must fail at the base and pass at the head"},
               {"person_merges": "C1: `P` did not run at h1 (G6)", "check_wait_rerun_head": "h1"},
               {"person_merges": "C1: `P` concluded failure at h1 (G6)"})], ["rerun", "rerun", "", ""])
+    second1884 = {"person_merges": "C1: `P` concluded failure at h1 (G6)", "person_merges_head": "h1", "decision": "person", "decision_ref": "r2",
+                  "passed_second": [{"check": "P", "failed_url": "u1", "url": "u2"}], "passed_second_head": "h1"}
+    check("#1884 decision_rerun: a person asked for a failed check that then passed at the same head, once per head, no release asked",
+          [decision_rerun(green1623, b, r) == ("rerun", PASSED_SECOND_RERUN) for b, r in (
+              (second1884, "r2"), (second1884, ""), (dict(second1884, person_merges=None), "r2"),
+              (dict(second1884, decision_rerun_head="h1", decision_rerun_ref="r2"), "r2"),
+              (dict(second1884, passed_second_rerun_head="h0"), "r2"), (dict(second1884, passed_second_rerun_head="h1"), "r2"))],
+          [True, True, True, True, True, False])
+    check("#1884 decision_rerun: a check that passed or a person asked at another head, no such check, nobody asked: nothing",
+          [decision_rerun(green1623, dict(second1884, **b), "r2")[0] for b in (
+              {"passed_second_head": "h0"}, {"person_merges_head": "h0"}, {"passed_second": []}, {"passed_second": None},
+              {"person_merges": None, "decision": "merge"})], [""] * 5)
+    check("#1884 decision_rerun: one an older engine took is the release's first, then this one's, once each",
+          [decision_rerun(green1623, dict(second1884, decision_ref="r1", **b), "r2")[1] for b in (
+              {}, {"decision_rerun_head": "h1", "decision_rerun_ref": "r2"})], [PERSON_RERUN, PASSED_SECOND_RERUN])
+    check("#1884 its re-run is the decision job's alone, marked on a key of its own", (PASSED_SECOND_RERUN in RELEASE_RERUNS, HEAD_RERUNS[PASSED_SECOND_RERUN]),
+          (False, "passed_second_rerun_head"))
     red = {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE", "contexts": {
         "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "P / Auto-merge decision", "status": "COMPLETED", "conclusion": "FAILURE"}]}}}}]}}
     check("#1282 decision_rerun: a red decision with no failure on the board, once per head and release",
@@ -16707,6 +16763,8 @@ Clamp the value in Sum::add.
     def ran1855(name="P / Auto-merge decision", conclusion="SUCCESS", state="SUCCESS"):
         return {"isDraft": False, "headRefOid": "h1", "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": state, "contexts": {
             "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": name, "status": "COMPLETED", "conclusion": conclusion}]}}}}]}}
+    check("#1884 decision_rerun: a check of its head not green: nothing",
+          decision_rerun(ran1855("P", "FAILURE", "FAILURE"), second1884, "r2")[0], "")
     earlier1855 = {"person_merges": "risk is high", "person_merges_head": "h0", "decision": "person", "decision_ref": "r2", "decision_head": "h0"}
     check("#1855 decision_rerun: it ran at this head and the board has no outcome of it there, once per head and release; a person asked here not",
           [decision_rerun(ran1855(), b, "r2") == ("rerun", NO_OUTCOME_RERUN) for b in (
