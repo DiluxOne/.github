@@ -87,6 +87,7 @@ def reached(tree, roots):
 def test_the_fields_are_the_keys_the_ten_remember_a_try_by():
     spec = importlib.util.spec_from_file_location("facts_boundary", ROOT / "scripts/facts-boundary.py")
     listed = retired()
+    assert (ROOT / "scripts/facts-boundary.py").exists(), "nothing tells which keys remember a try"
     boundary = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(boundary)
     tree = autopilot()

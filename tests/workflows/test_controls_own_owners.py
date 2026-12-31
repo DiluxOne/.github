@@ -37,11 +37,10 @@ def replace():
     return load("replace_stale", "tests/workflows/test_sync_replace_stale.py")
 
 
-@pytest.fixture(scope="module")
-def files_of():
+def files_of(conf, name):
     found = getattr(load("repos_conf_owners", "scripts/repos_conf.py"), "files_of", None)
     assert callable(found), "repos_conf.py has no files_of(conf, name): a repository cannot have CODEOWNERS lines of its own"
-    return found
+    return found(conf, name)
 
 
 @pytest.fixture(scope="module")
@@ -53,7 +52,7 @@ def repository(name):
     return {"name": name, "visibility": "PRIVATE", "defaultBranchRef": {"name": "main"}}
 
 
-def test_the_controls_are_a_persons_and_owned(files_of, conf):
+def test_the_controls_are_a_persons_and_owned(conf):
     deciders = load("deciders_owners", "scripts/deciders.py")
     policy = load("autonomy_owners", "scripts/autonomy.py")
     person_only = policy.load(str(ROOT / "policy/autonomy.yml"))["person-only"]
@@ -68,7 +67,7 @@ def test_the_controls_are_a_persons_and_owned(files_of, conf):
         assert mine and all(owners == deciders.catch_all(rules) for _, owners in mine), path
 
 
-def test_every_other_repositorys_file_stays_as_it_is(files_of, conf):
+def test_every_other_repositorys_file_stays_as_it_is(conf):
     others = [name for name in conf["repos"] if name != ".github"]
     assert others and all(files_of(conf, name) == conf["files"] for name in [*others, "one-not-listed"])
     assert files_of({}, "r") == {} and files_of({"files": None}, "r") == {}
@@ -93,7 +92,7 @@ def written(sync, replace, monkeypatch, name, text, block):
     return got
 
 
-def test_the_sync_keeps_the_lines_and_puts_back_one_taken_off(sync, replace, files_of, monkeypatch):
+def test_the_sync_keeps_the_lines_and_puts_back_one_taken_off(sync, replace, monkeypatch):
     whole = files_of(CONF, ".github")[OWNERS]
     run = lambda name, text: written(sync, replace, monkeypatch, name, text, replace.BLOCK)
     assert run(".github", whole) == {}
@@ -103,9 +102,10 @@ def test_the_sync_keeps_the_lines_and_puts_back_one_taken_off(sync, replace, fil
     assert run("other", whole) == {OWNERS: SHARED}
 
 
-def test_an_open_pull_request_is_stale_when_its_own_lines_changed(sync, replace, files_of, monkeypatch):
+def test_an_open_pull_request_is_stale_when_its_own_lines_changed(sync, replace, monkeypatch):
     """The sync's test and its lane's are one: a change of this repository's
     lines makes a run written before it stale here, and nowhere else."""
+    assert files_of(CONF, ".github") != files_of(CONF, "other")
     differ = sync.autonomy.files_sources_differ
     before = {"files": CONF["files"], "repos": {".github": {"code-owners": OWN[:1]}}}
     assert differ(before, "x", CONF, "x", ".github") and not differ(before, "x", CONF, "x", "other")
@@ -128,11 +128,12 @@ def test_the_sources_at_a_commit_hold_the_own_lines(sync, replace, monkeypatch, 
     replace.git(tmp_path, "add", ".")
     sha = replace.git(tmp_path, "commit", "-q", "-m", "x")
     monkeypatch.setattr(sync, "CENTRAL", str(tmp_path))
+    assert files_of(CONF, ".github") != files_of(CONF, "other")
     then = sync.files_sources(sha)
     assert not sync.autonomy.files_sources_differ(then, then["agents-block.md"], CONF, replace.BLOCK, ".github")
 
 
-def test_the_lane_merges_the_file_with_its_lines_and_nothing_less(sync, files_of):
+def test_the_lane_merges_the_file_with_its_lines_and_nothing_less(sync):
     """In any repository with lines of its own: the lane never applies to
     DiluxOne/.github, whose changes a person accepts."""
     autonomy = sync.autonomy

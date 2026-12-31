@@ -6,8 +6,8 @@ GraphQL points. The points are those the reader's own queries cost
 import sys
 from pathlib import Path
 
+ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import test_facts_budget_repository as repository  # noqa: E402
 
 # What GitHub's `rate_limit` answers for this App's installation (the
 # maintainer's answer on #2027). Not GitHub's general 5,000.
@@ -15,11 +15,19 @@ POINTS_AN_HOUR = 10000
 REPOSITORIES, WHOLE_READS, EVENTS = 30, 6, 100
 
 
+def reader():
+    """test_facts_budget_repository.py: its reader, its busy repository."""
+    assert (ROOT / "scripts/facts.py").exists(), "scripts/facts.py is not there: nothing reads an item's facts"
+    import test_facts_budget_repository
+    return test_facts_budget_repository
+
+
 def an_hour(whole, item):
     return REPOSITORIES * (WHOLE_READS * whole + EVENTS * item)
 
 
 def test_c11_thirty_repositories_take_half_the_hour_at_most():
+    repository = reader()
     mod, world = repository.facts(), repository.busy()
     found = mod.read_repository(repository.REPO, world.gh, repository.NOW)
     whole, items = world.points, []
@@ -34,7 +42,7 @@ def test_c11_thirty_repositories_take_half_the_hour_at_most():
 
 def test_c11_the_most_the_reader_may_cost_still_fits():
     """A repository at the most its contract allows, an item at its 1."""
-    repository.facts()
+    repository = reader()
     assert an_hour(repository.MOST, 1) == 4980 <= POINTS_AN_HOUR / 2
     # One point more for each whole read would not.
     assert an_hour(repository.MOST + 1, 1) > POINTS_AN_HOUR / 2

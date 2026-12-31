@@ -35,7 +35,6 @@ def git(root, *args):
 
 @pytest.fixture(scope="module")
 def base(tmp_path_factory):
-    assert SCRIPT.exists(), "scripts/facts-boundary.py is not there"
     root = tmp_path_factory.mktemp("tree")
     for where in ("scripts", "kinds", ".github/workflows", ".github/actions"):
         shutil.copytree(ROOT / where, root / where, ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
@@ -68,6 +67,7 @@ def put(root, path, before, new):
 
 
 def run(root):
+    assert (root / "scripts/facts-boundary.py").exists(), "scripts/facts-boundary.py is not there: nothing keeps GitHub's reads in one place"
     out = subprocess.run([sys.executable, "scripts/facts-boundary.py", "check"], cwd=root, capture_output=True, text=True)
     return out.returncode, [line for line in out.stdout.splitlines() if re.match(r"^[^ :]+:\d+: ", line)], out.stdout + out.stderr
 
