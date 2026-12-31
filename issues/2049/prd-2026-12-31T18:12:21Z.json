@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2049,
+  "prd_sha256": "d4e488276367ab6c70c0e9cca4e52dd4ad4b8e1e0a6d1b204fe8b1d323e240fc",
+  "prd": "### Problem\n\nA person's accepted issue cannot give a secret to a reusable workflow, although it names it: a called workflow can only be given one secret in this form, so the autopilot cannot write it otherwise, and a person is asked for what they already decided.\n\n### Scope\n\n- `workflows_named` in `scripts/autopilot.py` takes `(passes KEY)` as named when the accepted PRD names `KEY`, and so `workflows_runs_named` can ask the second review of the patch (#1786).\n- The tests of both functions cover a secret passed to a called workflow.\n\n### Out of scope\n\n- What `scripts/no-widening.py` counts as a widening: a secret passed to a called workflow still is one.\n- `secrets: inherit`, which hands over every secret: it stays refused.\n- Who may name a widening, and the second review's questions (#1544, #1786).\n\n### Acceptance criteria\n\nC1: Given a PRD whose Scope names the secret `DEPLOY_KEY`, when a patch passes `DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}` to a called workflow, then `workflows_named` returns that line.\nC2: Given a PRD that names the workflow file and the secret, when a patch passes that secret to a called workflow and changes what the job runs, then `workflows_runs_named` returns the file.\nC3: Given a PRD that names only `DEPLOY_KEY`, when a patch passes `DEPLOY_KEY: ${{ secrets.OTHER_KEY }}` to a called workflow, then `workflows_named` returns nothing for that line.\nC4: Given a patch that writes `secrets: inherit`, when its line is read, then `workflows_named` returns nothing for it.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T18:12:21Z",
+  "policy": "DiluxOne/.github@f0d7362488ac",
+  "blocked_by": []
+}
