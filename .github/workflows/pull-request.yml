@@ -218,6 +218,8 @@ jobs:
       - run: python3 scripts/spec-facts.py --test
       # #1880: the fact checker's copy is the one pinned.
       - run: python3 scripts/spec-facts.py verify
+      # #2062: what a Spec says of the code, checked by agents.
+      - run: python3 scripts/spec-refute.py --test
       # #1368: the families the engine proposes, from evidence.
       - run: python3 scripts/family-proposal.py --test
       - run: bash scripts/accept-guard.sh --test
