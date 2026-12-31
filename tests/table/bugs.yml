@@ -20,9 +20,12 @@
 #           expect   the step; with the fact of a wait, the why of a round
 #           missing  the fact that would tell this state from one whose step is
 #                    another, and that scripts/facts.py does not give: the
-#                    table is not asked, and the bug counts as not covered.
-#                    Once the fact exists the test fails until the entry is
-#                    completed with it.
+#                    bug counts as not covered. Once the fact exists the test
+#                    fails until the entry is completed with it.
+#           gives    with `missing` alone: what the table gives meanwhile, from
+#                    what can be said. Where it is not `expect`, that is what
+#                    would go wrong; where it is, the same facts can still be
+#                    those of an item whose step is another.
 #
 # A new bug of the next step: docs/testing-and-quality.md. States are quoted:
 # a bare yes or no is not text in YAML.
@@ -98,6 +101,7 @@ bugs:
       checks_green: {state: "no", value: [e2e, test], since: "2026-12-31T08:30:00Z"}
     expect: {step: run-check}
     missing: failure
+    gives: {step: round, why: checks}
 
   - number: 1457
     says: main was merged into it cleanly after its last review, and its new head has no verdict; the decision asked a person
@@ -112,6 +116,7 @@ bugs:
     item: issue
     expect: {step: seal}
     missing: complete
+    gives: {step: start}
 
   - number: 1477
     says: its decision asked a person under an engine older than the one in force
@@ -121,6 +126,7 @@ bugs:
     steps: {step: decide, at: "2026-12-31T08:40:00Z"}
     expect: {step: decide}
     missing: engine
+    gives: {step: ask, fact: decision}
 
   - number: 1515
     says: stopped because the set-up of a check failed, which a newer release fixed
@@ -130,6 +136,7 @@ bugs:
       checks_green: {state: "no", value: ["test-first / Test first"], since: "2026-12-31T08:30:00Z"}
     expect: {step: run-check}
     missing: engine
+    gives: {step: wait, fact: needs_human}
 
   - number: 1519
     says: a draft with every criterion met and nothing red, at the cap of runs
@@ -138,6 +145,7 @@ bugs:
       draft: {state: "yes"}
     expect: {step: start}
     missing: rounds
+    gives: {step: wait, fact: draft}
 
   - number: 1530
     says: asked to go on days ago, with the label kept from an earlier run, so no run started
@@ -151,6 +159,7 @@ bugs:
     item: issue
     expect: {step: start}
     missing: closed_by_person
+    gives: {step: start}
 
   - number: 1539
     says: a sync's pull request whose description was judged against an empty range by an older engine
@@ -160,6 +169,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: review}
     missing: engine
+    gives: {step: none}
 
   - number: 1542
     says: stopped for GitHub's API rate limit before the engine noted limits
@@ -169,6 +179,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: decide}
     missing: stop
+    gives: {step: wait, fact: needs_human}
 
   - number: 1546
     says: stopped by a rule of the engine that the release in force changed
@@ -178,6 +189,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: decide}
     missing: engine
+    gives: {step: wait, fact: needs_human}
 
   - number: 1547
     says: its issue lost `accepted`, and a check of it is red
@@ -186,6 +198,7 @@ bugs:
       checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
     expect: {step: wait, fact: issue_accepted}
     missing: issue_accepted
+    gives: {step: round, why: checks}
 
   - number: 1549
     says: a red check whose run is too old for GitHub to run again, so it needs a new head
@@ -194,6 +207,7 @@ bugs:
       checks_green: {state: "no", value: [unit], since: "2026-11-20T08:30:00Z"}
     expect: {step: update}
     missing: failure
+    gives: {step: round, why: checks}
 
   - number: 1559
     says: the engine pushed an empty commit after its last review, and its new head has no verdict; the decision asked a person
@@ -219,6 +233,7 @@ bugs:
       review: {state: "no", value: {risk: low, complexity: low}, since: "2026-12-31T08:20:00Z"}
     expect: {step: round, why: review}
     missing: names_issue
+    gives: {step: round, why: review}
 
   - number: 1580
     says: a draft whose round is due, and GitHub links no issue; its body and its branch name the same one
@@ -228,6 +243,7 @@ bugs:
       draft: {state: "yes"}
     expect: {step: start}
     missing: names_issue
+    gives: {step: wait, fact: draft}
 
   - number: 1590
     says: two pull requests of the autopilot for one issue, GitHub linking neither; the older one has the work
@@ -236,6 +252,7 @@ bugs:
       continue_asked: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-31T10:00:00Z"}
     expect: {step: start}
     missing: names_issue
+    gives: {step: start}
 
   - number: 1593
     says: finished, and its last commit came after its last automatic review
@@ -245,6 +262,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: review}
     missing: criteria
+    gives: {step: review}
 
   - number: 1595
     says: a round rewrote its description with no commit, and the review it asked for never ran
@@ -264,6 +282,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: decide}
     missing: names_issue
+    gives: {step: decide}
 
   - number: 1626
     says: an edit of its title turned the last red check green, and the merge verdict is still the old one
@@ -272,6 +291,7 @@ bugs:
       checks_green: {state: "no", value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
     expect: {step: decide}
     missing: verdict
+    gives: {step: decide}
 
   - number: 1642
     says: its fix rounds are spent, and somebody who decides gave it one more
@@ -281,6 +301,7 @@ bugs:
       review: {state: "no", value: {risk: low, complexity: low}, since: "2026-12-31T08:20:00Z"}
     expect: {step: round, why: answer}
     missing: rounds
+    gives: {step: wait, fact: needs_human}
 
   - number: 1651
     says: a red check beside the engine's own merge verdict, red for it
@@ -297,6 +318,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: review}
     missing: issue_spec
+    gives: {step: decide}
 
   - number: 1663
     says: decided again by a newer release, with the workflow of the older one
@@ -306,6 +328,7 @@ bugs:
     steps: {step: decide, at: "2026-12-31T08:40:00Z"}
     expect: {step: decide}
     missing: engine
+    gives: {step: ask, fact: decision}
 
   - number: 1670
     says: its Spec was corrected after its seal, with its pull request stopped for a person
@@ -323,18 +346,21 @@ bugs:
       checks_green: {state: pending, value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
     expect: {step: decide}
     missing: verdict
+    gives: {step: run-check}
 
   - number: 1680
     says: its pull request merged, GitHub had not linked them, and it stayed open
     item: issue
     expect: {step: none}
     missing: names_issue
+    gives: {step: start}
 
   - number: 1684
     says: a lane's issue whose Dependabot pull request merged by itself
     item: issue
     expect: {step: none}
     missing: dependabot
+    gives: {step: start}
 
   - number: 1689
     says: no run of it goes on; reading that gave a 404 that was taken for one
@@ -357,12 +383,14 @@ bugs:
       autopilots: {state: "no"}
     expect: {step: none}
     missing: sync
+    gives: {step: none}
 
   - number: 1718
     says: a second issue of the lane for the same group of Dependabot's
     item: issue
     expect: {step: none}
     missing: dependabot
+    gives: {step: start}
 
   - number: 1729
     says: the merge queue dropped it, and the round asked for never took the drop
@@ -372,6 +400,7 @@ bugs:
     steps: {step: round, at: "2026-12-31T09:05:00Z"}
     expect: {step: round, why: drop}
     missing: rounds
+    gives: {step: start}
 
   - number: 1736
     says: the merge queue dropped it for a check of its own, and its fix rounds are spent, not those for drops
@@ -380,6 +409,7 @@ bugs:
       dropped: {state: "yes", value: {reason: failed_checks, by: github-merge-queue}, since: "2026-12-31T11:50:00Z"}
     expect: {step: round, why: drop}
     missing: rounds
+    gives: {step: round, why: drop}
 
   - number: 1738
     says: the merge verdict refused it for something a round can fix
@@ -388,6 +418,7 @@ bugs:
       checks_green: {state: "no", value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
     expect: {step: round, why: review}
     missing: verdict
+    gives: {step: decide}
 
   - number: 1740
     says: a label put on it replaced the run its required review was published in, with every check green
@@ -396,6 +427,7 @@ bugs:
       merge_state: {state: "yes", value: blocked}
     expect: {step: enqueue}
     missing: job
+    gives: {step: enqueue}
 
   - number: 1745
     says: CodeQL's check is red, with alerts no round has seen
@@ -404,6 +436,7 @@ bugs:
       checks_green: {state: "no", value: [CodeQL], since: "2026-12-31T08:30:00Z"}
     expect: {step: round, why: checks}
     missing: failure
+    gives: {step: round, why: checks}
 
   - number: 1749
     says: the merge verdict asked for `accepted` on its issue, and it was added since
@@ -412,12 +445,14 @@ bugs:
       checks_green: {state: "no", value: [Merge verdict], since: "2026-12-31T08:30:00Z"}
     expect: {step: decide}
     missing: issue_accepted
+    gives: {step: decide}
 
   - number: 1770
     says: it waits for the engine's core, held by a ready pull request that waits for a person
     item: issue
     expect: {step: start}
     missing: core
+    gives: {step: start}
 
   - number: 1782
     says: refused again at the same head for another reason than the one its round answered
@@ -427,6 +462,7 @@ bugs:
     steps: {step: round, at: "2026-12-31T08:40:00Z"}
     expect: {step: round, why: review}
     missing: verdict
+    gives: {step: decide}
 
   - number: 1784
     says: it waited for its issue to be accepted again, and it was
@@ -435,18 +471,21 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: start}
     missing: issue_accepted
+    gives: {step: decide}
 
   - number: 1812
     says: it waits for the engine's core, held by a pull request whose issue is closed
     item: issue
     expect: {step: start}
     missing: core
+    gives: {step: start}
 
   - number: 1819
     says: another issue goes first, and waits for the same part of the engine's core
     item: issue
     expect: {step: wait, fact: core}
     missing: core
+    gives: {step: start}
 
   - number: 1831
     says: the decision asked for `accepted` on its issue while the merge verdict passed, and it was added since
@@ -455,6 +494,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: decide}
     missing: issue_accepted
+    gives: {step: decide}
 
   - number: 1855
     says: its decision ran, and its board holds no outcome of it at this head
@@ -471,6 +511,7 @@ bugs:
     steps: {step: decide, at: "2026-12-31T08:40:00Z"}
     expect: {step: decide}
     missing: issue_accepted
+    gives: {step: ask, fact: decision}
 
   - number: 1884
     says: a required check failed and then passed at the same head; the decision had asked a person for it
@@ -488,6 +529,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: review}
     missing: criteria
+    gives: {step: decide}
 
   - number: 1920
     says: a round answered the review that blocks in the description, with no commit, and asked for it again
@@ -504,6 +546,7 @@ bugs:
     item: issue
     expect: {step: start}
     missing: core
+    gives: {step: start}
 
   - number: 1934
     says: the merge queue dropped it for a test of its group, and a workflow it does not need still runs at its head with a job that failed
@@ -523,6 +566,7 @@ bugs:
       checks_green: {state: "no", value: ["test-first / Test first"], since: "2026-12-31T08:30:00Z"}
     expect: {step: run-check}
     missing: failure
+    gives: {step: wait, fact: needs_human}
 
   # --- an answer that was missing, taken for a no (24) ------------------------------
 
@@ -547,6 +591,7 @@ bugs:
       checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
     expect: {step: wait, fact: failure}
     missing: failure
+    gives: {step: round, why: checks}
 
   - number: 1500
     says: GitHub could not start a workflow its base requires, with every other check green
@@ -565,6 +610,7 @@ bugs:
     steps: {step: run-check, at: "2026-12-31T09:00:00Z"}
     expect: {step: update}
     missing: sync
+    gives: {step: ask, fact: required_started}
 
   - number: 1533
     says: GitHub's API rate limit stopped its merge decision, and has not reset
@@ -579,6 +625,7 @@ bugs:
     item: issue
     expect: {step: wait, fact: job}
     missing: job
+    gives: {step: start}
 
   - number: 1615
     says: its only red check is a job of the engine that GitHub's API limit stopped
@@ -587,6 +634,7 @@ bugs:
       checks_green: {state: "no", value: [conventions / Conventions], since: "2026-12-31T08:30:00Z"}
     expect: {step: run-check}
     missing: failure
+    gives: {step: round, why: checks}
 
   - number: 1623
     says: the decision asked a person while a required check ran, which has passed since
@@ -604,6 +652,7 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: review}
     missing: criteria
+    gives: {step: decide}
 
   - number: 1640
     says: its only red check is a job of the engine that GitHub's API limit stopped, and the limit has not reset
@@ -612,6 +661,7 @@ bugs:
       checks_green: {state: "no", value: [conventions / Conventions], since: "2026-12-31T11:50:00Z"}
     expect: {step: wait, fact: failure}
     missing: failure
+    gives: {step: round, why: checks}
 
   - number: 1653
     says: a person accepted it, and the job that seals it failed
@@ -625,6 +675,7 @@ bugs:
     item: issue
     expect: {step: wait, fact: job}
     missing: job
+    gives: {step: start}
 
   - number: 1692
     says: a lane's issue the autopilot stopped on, answered since by somebody who decides
@@ -633,12 +684,14 @@ bugs:
       needs_human: {state: "yes", value: "dilux-bot[bot]", since: "2026-12-31T08:40:00Z"}
     expect: {step: start}
     missing: answered
+    gives: {step: wait, fact: needs_human}
 
   - number: 1705
     says: GitHub did not see yet the tree a push had just made, and the push was lost
     item: pull request
     expect: {step: wait, fact: job}
     missing: job
+    gives: {step: enqueue}
 
   - number: 1827
     says: its own red check, filed by GitHub under main's head, was taken for main's
@@ -647,6 +700,7 @@ bugs:
       checks_green: {state: "no", value: [unit], since: "2026-12-31T08:30:00Z"}
     expect: {step: round, why: checks}
     missing: failure
+    gives: {step: round, why: checks}
 
   - number: 1862
     says: in a private repository, a token that cannot see it was told that it does not exist
@@ -677,6 +731,7 @@ bugs:
     item: issue
     expect: {step: none}
     missing: split
+    gives: {step: start}
 
   - number: 1968
     says: a required check has no run yet, as it needs jobs that still run
@@ -694,6 +749,7 @@ bugs:
     item: issue
     expect: {step: none}
     missing: split
+    gives: {step: start}
 
   - number: 1977
     says: "`accepted` is on, and the permission of who added it could not be read"

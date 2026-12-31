@@ -77,12 +77,13 @@ def test_c1_the_table_gives_the_step_the_bugs_fix_gives(number):
     want = bug["expect"]
     assert want["step"] in mod.STEPS and (want["step"] == "round") == (want.get("why") in mod.WHYS), want
     assert (want["step"] == "wait") == bool(want.get("fact")), want
+    assert ("missing" in bug) == ("gives" in bug), f"#{number}: `gives` goes with `missing`, and only with it"
     if "missing" in bug:
         # Not covered, and never by mistake: once facts.py gives that fact,
-        # the entry says its state with it.
+        # the entry says its state with it. What the table gives meanwhile is
+        # held too, so that no change of a row moves it unseen.
         assert bug["missing"] not in mod.facts_mod.FACTS, f"facts.py gives `{bug['missing']}` now: complete the entry of #{number}"
-        asked(mod, bug)
-        return
+        want = bug["gives"]
     got = asked(mod, bug)
     assert (got["step"], got["why"], got["fact"]) == (want["step"], want.get("why"), want.get("fact")), got["reason"]
 
