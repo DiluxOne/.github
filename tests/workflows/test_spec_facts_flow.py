@@ -202,6 +202,7 @@ def test_c4_a_long_stop_is_cut_with_the_rest_counted(repo):
 
 
 def test_c4_evidence_in_many_files_never_pushes_itself_out_of_the_stop(repo):
+    needs(facts, "premise_stop")
     for n in range(20):
         commit(repo, f"{'deep/' * 40}f{n:02d}.py", "set_option('many', 1)\n")
     section = SAVE + ALL_WRITERS + "- FACT-03 writers supports: C1\n  search: `set_option('many'`\n  in: deep/\n  files: {}\n".format(
@@ -213,8 +214,11 @@ def test_c4_evidence_in_many_files_never_pushes_itself_out_of_the_stop(repo):
 
 
 def test_c4_a_draft_is_never_opened_from_one(repo):
-    with pytest.raises(ValueError, match="ASSUME-01"):
-        draft_of(FACTS + BESIDE + WHAT)
+    try:
+        said = f"opened: {draft_of(FACTS + BESIDE + WHAT)['title']}"
+    except ValueError as err:
+        said = str(err)
+    assert "ASSUME-01" in said and "a maintainer decides first" in said, said
 
 
 def test_c4_where_no_facts_are_required_it_still_asks(helper):
@@ -236,7 +240,7 @@ def test_c4_one_that_changes_only_how_goes_on_and_the_decision_is_written(helper
 
 def test_c4_a_long_decision_still_names_its_assumption_and_facts(repo):
     log = ap.decision_log(draft_of(FACTS + BESIDE + HOW.replace(DECIDED, "because " * 90))["body"])
-    assert "ASSUME-01" in log[0][1] and "FACT-03" in log[0][1], log
+    assert len(log) == 1 and "ASSUME-01" in log[0][1] and "FACT-03" in log[0][1], log
 
 
 def test_c4_a_spec_with_no_such_assumption_goes_through_as_before(helper):
