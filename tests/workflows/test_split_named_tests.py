@@ -102,3 +102,9 @@ def test_an_abbreviation_after_a_file_is_a_note_s_word():
     # C4: without its last full stop, "e.g." would read as a file.
     for note in ("e.g. the 2.0 case", "i.e. the first", "etc."):
         assert parent(f" `{A}`, {note}", (A,)) == (CLOSED, [A]), note
+
+
+def test_a_line_with_no_file_is_not_met():
+    # C5: nothing is looked up, on this line or the next.
+    for line in ("", "  ", " (to be written, later)"):
+        assert parent(line, (A,)) == (EXTRA, []), line
