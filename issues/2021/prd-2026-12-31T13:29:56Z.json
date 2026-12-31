@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2021,
+  "prd_sha256": "37ba93c93c86edaea4b1261dc58c74a9634e9bc61e394b87dac5d8675e7a714f",
+  "prd": "### Problem\n\nAnswering in words is the only way a person has to get a stopped pull request going, and it does nothing. Every pull request that waits for an answer stays stopped, each try spends a round, and the maintainer is asked again for what they already said.\n\n### Scope\n\n- `scripts/deciders.py`: how a role answer with `permission` `none` and an empty `role_name` is read.\n- `scripts/deciders.py list`: what happens to the other logins when one cannot be read.\n\n### Out of scope\n\n- Who may decide or answer (`who-decides`).\n- What happens to a label when the role of the person who added it cannot be read (#1977).\n- Which comments count as an answer to a stop.\n\n### Acceptance criteria\n\n- C1: Given a login for which GitHub answers HTTP 200 with `permission` `none` and an empty `role_name`, when its role is read, then it is `none`, after one read.\n- C2: Given an HTTP 200 answer with no `role_name` and no `permission`, when the role is read, then it is read again and in the end it is a failed read, as today.\n- C3: Given the logins `dilux-bot[bot]`, answered as in C1, and a maintainer who may answer, when `deciders.py list answer` runs, then it prints the maintainer and ends with success.\n- C4: Given three logins and one whose role cannot be read on any try, when `deciders.py list answer` runs, then it prints the others who may answer, warns with the name of the one it could not read, and does not print that one.\n- C5: Given that GitHub's rate limit is spent while the list is read, when `deciders.py list answer` runs, then it ends as today, with the time of the reset.\n- C6: Given a pull request with a stop of the bot and a later answer of a maintainer who may answer, and the bot's role answered as in C1, when a fix round is prepared, then its prompt carries that answer.\n\n### Criticality\n\nCritical",
+  "accepted_by": "soydiloreto",
+  "at": "2026-12-31T13:29:56Z",
+  "policy": "DiluxOne/.github@46f97ae21f2a",
+  "blocked_by": []
+}
