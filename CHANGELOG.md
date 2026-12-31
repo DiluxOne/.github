@@ -2,6 +2,43 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.71.1](https://github.com/DiluxOne/.github/releases/tag/v7.71.1) · 2026-12-31
+
+### Fixes
+
+- the bug reproduced from #1995 ([#1998](https://github.com/DiluxOne/.github/pull/1998))
+
+### Maintenance
+
+- release v7.71.0 ([#1999](https://github.com/DiluxOne/.github/pull/1999))
+
+## [7.71.0](https://github.com/DiluxOne/.github/releases/tag/v7.71.0) · 2026-12-31
+
+### Features
+
+- writers of a datum and the revert answer in G3 (P2 of A Spec prov… ([#1985](https://github.com/DiluxOne/.github/pull/1985))
+- pinned facts checker in G3, asked for by the Spec prompt (P1 of A… ([#1969](https://github.com/DiluxOne/.github/pull/1969))
+
+### Fixes
+
+- the bug reproduced from #1955 ([#1994](https://github.com/DiluxOne/.github/pull/1994))
+- the bug reproduced from #1977 ([#1993](https://github.com/DiluxOne/.github/pull/1993))
+- a split parent is validated on runs that check no code ([#1992](https://github.com/DiluxOne/.github/pull/1992))
+- the bug reproduced from #1942 ([#1989](https://github.com/DiluxOne/.github/pull/1989))
+- a review cut by the API limit starts a fix round and asks a person ([#1986](https://github.com/DiluxOne/.github/pull/1986))
+- a sealed reproduction test can break its repository's own checks ([#1976](https://github.com/DiluxOne/.github/pull/1976))
+- the bug reproduced from #1980 ([#1982](https://github.com/DiluxOne/.github/pull/1982))
+- test first refuses an integration test with network-only cases ([#1975](https://github.com/DiluxOne/.github/pull/1975))
+- test first refuses an integration test with network-only cases ([#1975](https://github.com/DiluxOne/.github/pull/1975))
+- the bug reproduced from #1972 ([#1979](https://github.com/DiluxOne/.github/pull/1979))
+- the bug reproduced from #1958 ([#1960](https://github.com/DiluxOne/.github/pull/1960))
+- the bug reproduced from #1965 ([#1967](https://github.com/DiluxOne/.github/pull/1967))
+- the bug reproduced from #1855 ([#1961](https://github.com/DiluxOne/.github/pull/1961))
+
+### Maintenance
+
+- release v7.70.2 ([#1971](https://github.com/DiluxOne/.github/pull/1971))
+
 ## [7.70.2](https://github.com/DiluxOne/.github/releases/tag/v7.70.2) · 2026-12-30
 
 ### Fixes
