@@ -156,7 +156,7 @@ class World:
         if argv[0] == "rev-parse":
             name = argv[-1]
             if name.startswith("refs/tags/"):
-                tag = name[len("refs/tags/"):].split("^")[0]
+                tag = name.removeprefix("refs/tags/").removesuffix("^{commit}")
                 if tag not in self.local:
                     raise RuntimeError("exit 1")
                 return self.local[tag] + "\n"
@@ -170,14 +170,15 @@ class World:
             if "--points-at" in argv:
                 return "".join(f"{name}\n" for name, at in self.local.items() if at == argv[argv.index("--points-at") + 1])
             if argv[1] == "-f":
-                self.local[argv[2]] = argv[3].split("^")[0]
+                self.local[argv[2]] = argv[3].removesuffix("^{commit}")
             else:
                 assert argv[1] not in self.local, "the local tag is made once"
                 self.local[argv[1]] = argv[2]
             return ""
         if argv[0] == "push":
-            tag = argv[-1][len("refs/tags/"):]
-            lease = next((a.rsplit(":", 1)[1] for a in argv if a.startswith("--force-with-lease")), None)
+            tag = argv[-1].removeprefix("refs/tags/")
+            leased = f"--force-with-lease=refs/tags/{tag}:"  # a lease on another ref is no lease on this one
+            lease = next((a.removeprefix(leased) for a in argv if a.startswith(leased)), None)
 
             def push():
                 there = self.remote.get(tag, "")
