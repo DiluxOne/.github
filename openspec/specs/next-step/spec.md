@@ -27,6 +27,12 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **THEN** its reason names that check, or says why the read failed, beside the fact
 - **TEST** `tests/workflows/test_table_bugs.py` `test_c1_a_wait_names_the_check_or_the_read_it_waits_for`
 
+#### Scenario: A red check only looks like one of the engine's own
+- **GIVEN** a pull request of the autopilot whose only red check is a job of its own, named like the review, the merge decision or the merge verdict
+- **WHEN** the table is asked
+- **THEN** the step is a round for the checks, as for any other check of the change
+- **TEST** `tests/workflows/test_table_bugs.py` `test_c1_a_check_that_only_looks_like_the_engines_starts_a_round`
+
 #### Scenario: A developer asks for the step of a file of facts
 - **WHEN** `step_table.py decide` is given what `facts.py read` printed
 - **THEN** it prints the step, or the wait and why, and exits 2 on a file or a call it does not know

@@ -121,6 +121,26 @@ def test_c1_the_engines_own_checks_are_known_by_the_names_they_have():
     assert mod.JUDGED == {"Claude review": "review", "Auto-merge decision": "decision", gate: "decision"}
 
 
+@pytest.mark.parametrize("name", ["Claude review", "Auto-merge decision", "unit / Merge verdict", "Claude review / unit", "review / Not a Claude review", "Merge verdict of the docs"])
+def test_c1_a_check_that_only_looks_like_the_engines_starts_a_round(name):
+    """The review and the decision are jobs of a workflow that is called, so
+    their names always say its caller first; the verdict is a check of
+    dilux-gate's, by its whole name. Any other is the change's own, and red it
+    is for a round."""
+    mod = table()
+    facts = item(mod, "pull request", {"checks_green": {"state": "no", "value": [name], "since": "2026-12-31T08:30:00Z"}})
+    got = mod.decide(facts, longest(), {}, data()["now"])
+    assert (got["step"], got["why"]) == ("round", "checks"), got
+
+
+@pytest.mark.parametrize("name,step", [("review / Claude review", "review"), ("auto-merge / Auto-merge decision", "decide"),
+                                       ("Pipeline / Auto-merge / Auto-merge decision", "decide"), ("Merge verdict", "decide")])
+def test_c1_a_red_check_of_the_engines_own_starts_no_round(name, step):
+    mod = table()
+    facts = item(mod, "pull request", {"checks_green": {"state": "no", "value": [name], "since": "2026-12-31T08:30:00Z"}})
+    assert mod.decide(facts, longest(), {}, data()["now"])["step"] == step
+
+
 def test_c1_a_developer_passes_a_file_of_facts_and_sees_the_step(tmp_path):
     """The command, on what `facts.py read` prints: of one item, and of a
     repository with the item's number."""

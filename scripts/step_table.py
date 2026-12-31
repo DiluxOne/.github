@@ -67,9 +67,13 @@ STEPS = ("none", "wait", "unaccept", "seal", "start", "round", "update", "run-ch
 WHYS = ("conflict", "drop", "checks", "review", "answer")
 ISSUE, PULL = facts_mod.ISSUE, facts_mod.PULL
 
-# The checks that say what another part of the engine judged, by the name
-# their run ends with: red, they are that part's answer, not the change's.
+# The checks that say what another part of the engine judged: red, they are
+# that part's answer, not the change's. The review and the decision are jobs of
+# a workflow that is called, so GitHub names them after who calls it
+# (`review / Claude review`); the verdict is dilux-gate's own check, by its
+# whole name. A job of the change's that is only named like one is not one.
 JUDGED = {"Claude review": "review", "Auto-merge decision": "decision", "Merge verdict": "decision"}
+CALLED = ("Claude review", "Auto-merge decision")
 
 
 # --- what a value says ----------------------------------------------------------
@@ -80,6 +84,12 @@ def of_merge_state(state, value):
     return "" if state == "yes" else value if value in ("dirty", "behind") else None
 
 
+def judged(name):
+    """Which part of the engine the check NAME is the answer of, or `others`."""
+    caller, _, job = str(name).rpartition(" / ")
+    return JUDGED.get(job, "others") if bool(caller) == (job in CALLED) else "others"
+
+
 def of_checks(state, value):
     """Whose the red checks are: `others`, when one is the change's own, else
     `review` or `decision`, the engine's own judgement at this head."""
@@ -87,7 +97,7 @@ def of_checks(state, value):
         return ""
     if not isinstance(value, list) or not value:
         return None
-    whose = {JUDGED.get(str(name).rsplit(" / ", 1)[-1], "others") for name in value}
+    whose = {judged(name) for name in value}
     return "others" if "others" in whose else "review" if "review" in whose else "decision"
 
 
