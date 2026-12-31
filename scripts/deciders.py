@@ -42,9 +42,9 @@ it). DX_ORG_YML and DX_REPOS_YML stand in for org.yml and
 repos.yml, and DECIDERS_FIXTURE (a JSON file: roles, codeowners, files,
 acceptor) for GitHub, in the self-test. Exit 2 when what decides could not
 be read: the caller refuses, never takes it for yes; a person's permission
-GitHub did not answer (#1977: a 5xx, a 401, no answer at all) is tried once
-more after DX_SERVER_BACKOFF seconds (5) and then is that too, never "no
-access". Exit 3 when a read
+GitHub did not answer (#1977: a 5xx, a 401, no answer at all) is read up to
+3 times, DX_SERVER_BACKOFF seconds (5) after the first and twice that after
+the second, and then is that too, never "no access". Exit 3 when a read
 got GitHub's API rate limit (#1200: a 403 or 429 whose headers say no call
 is left, or to retry after a while; a 403 without them is a denial), with
 `rate_limited=<reset, epoch seconds>` as its last line: no answer about
@@ -360,6 +360,13 @@ def _gh(*args):
 # GitHub's answers about the person: they have no role there (or the token
 # may not see one, which decides the same). Any other failure says nothing.
 NO_ROLE = (403, 404, 422)
+# How often a person's role is read before it is "could not be read" (#1977).
+ROLE_READS = 3
+# In most engine jobs `gh` is gh-wait.sh, which tries a 5xx DX_SERVER_TRIES
+# times by itself: 3 for each of these reads, not its 4, so that all of them
+# and their waits (about 60 s) end well inside the 120 s autopilot.py
+# `_may_accept` gives this script. The real gh does not read it.
+WRAPPER_TRIES = 3
 
 
 def _backoff():
@@ -374,10 +381,12 @@ def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
     A rate limit raises RateLimited; a denial, a 404 or a 422 is GitHub's
     answer, no role (`none`). Anything else (a 5xx, a 401, no status line, a
     200 that is no JSON object) is no answer about anyone (#1977): it is
-    tried once more, then raises RuntimeError, never `none`. RUN and SLEEP
-    stand in for subprocess.run and time.sleep in the self-test."""
-    for last in (False, True):
-        out = run(["gh", "api", "-i", f"repos/{repo}/collaborators/{login}/permission"], capture_output=True, text=True)
+    read again, ROLE_READS times in all, then raises RuntimeError, never
+    `none`. RUN and SLEEP stand in for subprocess.run and time.sleep in the
+    self-test."""
+    env = dict(os.environ, DX_SERVER_TRIES=str(WRAPPER_TRIES))
+    for tried in range(1, ROLE_READS + 1):
+        out = run(["gh", "api", "-i", f"repos/{repo}/collaborators/{login}/permission"], capture_output=True, text=True, env=env)
         status, headers, body = split_response(out.stdout)
         said = " ".join((out.stderr or "").split())[:300]
         if out.returncode != 0:
@@ -395,10 +404,10 @@ def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
                 return str(data.get("role_name") or "none")
             said = "its answer is no JSON object"
         failure = f"GitHub did not answer what access @{login} has ({f'HTTP {status}' if status else 'no HTTP status'})" + (f": {said}" if said else "")
-        if last:
+        if tried == ROLE_READS:
             raise RuntimeError(failure)
-        wait = _backoff()
-        print(f"::warning::{failure}; trying once more in {wait}s", file=sys.stderr)
+        wait = _backoff() * 2 ** (tried - 1)
+        print(f"::warning::{failure}; try {tried} of {ROLE_READS}, again in {wait}s", file=sys.stderr)
         sleep(wait)
 
 
@@ -533,36 +542,43 @@ def self_test():
     check("#1200: no status line: the whole text is the body", split_response('{"a": 1}'), (None, {}, '{"a": 1}'))
 
     # #1977: a failed read of a person's permission is no role of theirs.
+    wrapped, old_wait = set(), os.environ.pop("DX_SERVER_BACKOFF", None)
+
     def role_of(*answers):
         """(the role, or the error's kind and text; the reads; the waits) of
         _api_role over ANSWERS, one (exit, stdout, stderr) for each read."""
         left, waits = list(answers), []
 
-        def run(args, **_):
+        def run(args, env, **_):
+            wrapped.add(env["DX_SERVER_TRIES"])
             return subprocess.CompletedProcess(args, *left.pop(0))
         with contextlib.redirect_stderr(io.StringIO()):
             try:
                 got = _api_role("o/r", "ana", run, waits.append)
             except RuntimeError as err:
                 got = (type(err).__name__, str(err))
-        return got, len(answers) - len(left), len(waits)
+        return got, len(answers) - len(left), waits
     admin = (0, 'HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n{"role_name": "admin"}', "")
 
     def failed_with(line):
         return 1, f"HTTP/2.0 {line}\r\ncontent-type: text/html\r\n\r\nno", f"gh: HTTP {line[:3]}\n"
     bad, silent, garbled = failed_with("502 Bad Gateway"), (1, "", "error connecting to api.github.com\n"), (0, "HTTP/2.0 200 OK\r\n\r\n<html>", "")
     said = "GitHub did not answer what access @ana has"
-    check("#1977: a 502 is tried once more, after a wait, and the admin is one", role_of(bad, admin), ("admin", 2, 1))
-    check("#1977: a 502 twice is no answer, its status named, never no role", role_of(bad, bad, admin), (("RuntimeError", f"{said} (HTTP 502): gh: HTTP 502"), 2, 1))
-    check("#1977: no status line is no answer", role_of(silent, silent), (("RuntimeError", f"{said} (no HTTP status): error connecting to api.github.com"), 2, 1))
-    check("#1977: a 200 that cannot be read is no answer", role_of(garbled, garbled), (("RuntimeError", f"{said} (HTTP 200): its answer is no JSON object"), 2, 1))
-    check("#1977: nor is a 200 with no body, or one that is a list", [role_of(a, admin) for a in ((0, "HTTP/2.0 200 OK\r\n\r\n", ""), (0, "HTTP/2.0 200 OK\r\n\r\n[]", ""))], [("admin", 2, 1)] * 2)
-    check("#1977: a 401 is the token's, not the person's: no answer", role_of(failed_with("401 Unauthorized"), failed_with("401 Unauthorized")), (("RuntimeError", f"{said} (HTTP 401): gh: HTTP 401"), 2, 1))
+    check("#1977: a 502 is read again, after a wait, and the admin is one", role_of(bad, admin), ("admin", 2, [5]))
+    check("#1977: and a third time, after twice that wait", role_of(bad, bad, admin), ("admin", 3, [5, 10]))
+    check("#1977: a 502 on the 3 tries is no answer, its status named, never no role", role_of(bad, bad, bad, admin), (("RuntimeError", f"{said} (HTTP 502): gh: HTTP 502"), 3, [5, 10]))
+    check("#1977: no status line is no answer", role_of(silent, silent, silent), (("RuntimeError", f"{said} (no HTTP status): error connecting to api.github.com"), 3, [5, 10]))
+    check("#1977: a 200 that cannot be read is no answer", role_of(garbled, garbled, garbled), (("RuntimeError", f"{said} (HTTP 200): its answer is no JSON object"), 3, [5, 10]))
+    check("#1977: nor is a 200 with no body, or one that is a list", [role_of(a, admin) for a in ((0, "HTTP/2.0 200 OK\r\n\r\n", ""), (0, "HTTP/2.0 200 OK\r\n\r\n[]", ""))], [("admin", 2, [5])] * 2)
+    check("#1977: a 401 is the token's, not the person's: no answer", role_of(*[failed_with("401 Unauthorized")] * 3), (("RuntimeError", f"{said} (HTTP 401): gh: HTTP 401"), 3, [5, 10]))
     check("#1977: a 403, a 404 and a 422 are answers: no role, read once",
-          [role_of(failed_with(line), admin) for line in ("403 Forbidden", "404 Not Found", "422 Unprocessable Entity")], [("none", 1, 0)] * 3)
+          [role_of(failed_with(line), admin) for line in ("403 Forbidden", "404 Not Found", "422 Unprocessable Entity")], [("none", 1, [])] * 3)
     limited = (1, "HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n\r\n{}", "gh: API rate limit exceeded\n")
-    check("#1977: the rate limit is raised at once, and on the second try too",
-          [role_of(limited, admin), role_of(bad, limited)], [(("RateLimited", "gh: API rate limit exceeded"), n, n - 1) for n in (1, 2)])
+    check("#1977: the rate limit is raised at once, on any try",
+          [role_of(*[bad] * n, limited, admin) for n in range(3)], [(("RateLimited", "gh: API rate limit exceeded"), n + 1, [5, 10][:n]) for n in range(3)])
+    check("#1977: gh-wait.sh, when it is the gh, tries each read 3 times, not 4", wrapped, {"3"})
+    if old_wait is not None:
+        os.environ["DX_SERVER_BACKOFF"] = old_wait
 
     fix = os.path.join(HERE, "fixtures", "deciders")
     owners = open(os.path.join(fix, "CODEOWNERS"), encoding="utf-8").read()
