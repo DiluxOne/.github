@@ -68,6 +68,30 @@ def test_c5_a_secret_and_a_trigger_named_by_the_prd_are_named():
     assert ap.workflows_named([".github/workflows/nightly.yml: job build reads or passes OTHER_KEY"], prd) == []
 
 
+def test_2050_a_secret_passed_to_a_called_workflow_is_named_by_its_key():
+    # `(passes X)` is the key a secret is passed under: read as the name X,
+    # and every name of the line must still be one the PRD asks for.
+    at = ".github/workflows/nightly.yml: job build reads or passes "
+    prd = PRD.replace("`contents: write`", "`DEPLOY_KEY`")
+    both = PRD.replace("`contents: write`", "`DEPLOY_KEY` and `secrets.OTHER_KEY`")
+    for line in (at + "(passes DEPLOY_KEY), DEPLOY_KEY", at + "(passes DEPLOY_KEY)"):
+        assert ap.workflows_named([line], prd) == [line], line
+        assert ap.workflows_named([line], PRD) == [], line
+    # One secret passed under the name of another: both must be named.
+    for line in (at + "(passes DEPLOY_KEY), OTHER_KEY", at + "(passes OTHER_KEY), DEPLOY_KEY"):
+        assert ap.workflows_named([line], prd) == [], line
+        assert ap.workflows_named([line], both) == [line], line
+
+
+def test_2050_what_is_not_wholly_a_passed_key_has_no_name():
+    at = ".github/workflows/nightly.yml: job build reads or passes "
+    prd = PRD.replace("`contents: write`", "`DEPLOY_KEY`, (inherit), (every secret), passes")
+    for keys in ("(every secret), (passes DEPLOY_KEY), DEPLOY_KEY", "(inherit), DEPLOY_KEY", "(every secret)", "(inherit)",
+                 "(passes DEPLOY_KEY", "passes DEPLOY_KEY)", "(passes )", "(passes)", "(passes DEPLOY_KEY) x", "x (passes DEPLOY_KEY)",
+                 "(passes (passes DEPLOY_KEY))", "(passes DEPLOY_KEY DEPLOY_KEY)", "(passes DEPLOY.KEY)", "(passes DEPLOY_KEY),"):
+        assert ap.workflows_named([at + keys], prd) == [], keys
+
+
 def test_c5_what_has_no_name_is_never_named():
     prd = PRD + "\nsomeone/action@v1 attacker contents: write\n"
     for line in (".github/workflows/nightly.yml: someone/action@v1 is not pinned to a full commit SHA",

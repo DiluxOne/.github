@@ -2798,6 +2798,7 @@ def workflows_drop(repo, pr, entry, patch, why):
 # is no workflow, what could not be told, `*` or `(inherit)`) has none.
 WF_PERMS = re.compile(r"^(?:the workflow's permissions raised \(([^()]+)\)|job \S+ gets (.+) it did not have)$")
 WF_SECRETS = re.compile(r"^job \S+ reads or passes (.+)$")
+WF_PASSES = re.compile(r"^\(passes ([^()\s]+)\)$")
 WF_TRIGGER = re.compile(r"^a new (\S+) trigger$")
 WF_NAME = re.compile(r"^[A-Za-z_][\w-]*$")
 
@@ -2814,6 +2815,8 @@ def workflows_named(lines, prd):
     as `scope: write` (the line names the scope raised, never its level, so
     only the highest counts), a secret as `secrets.X` or `X`, a trigger by
     its name, each a whole token of the PRD's Scope or Acceptance criteria.
+    `(passes X)`, the key a secret is passed under to a called workflow, is
+    read as the name X (#2049), and every name of a line must be asked for.
     A line with no name to pull out is never named. Only the PRD's text is
     read; the caller passes it only when its seal holds. Pure."""
     text = "\n".join(t for h, t in schema.parse(prd or "")[0] if h in ("Scope", "Acceptance criteria"))
@@ -2827,7 +2830,7 @@ def workflows_named(lines, prd):
             scopes = [x.strip() for x in (m.group(1) or m.group(2)).split(",")]
             names = [[f"{x}: write"] for x in scopes] if all(WF_NAME.match(x) for x in scopes) else []
         elif WF_SECRETS.match(what):
-            keys = [x.strip() for x in WF_SECRETS.match(what).group(1).split(",")]
+            keys = [WF_PASSES.sub(r"\1", x.strip()) for x in WF_SECRETS.match(what).group(1).split(",")]
             names = [[f"secrets.{x}", x] for x in keys] if all(WF_NAME.match(x) for x in keys) else []
         elif WF_TRIGGER.match(what) and WF_NAME.match(WF_TRIGGER.match(what).group(1)):
             names = [[WF_TRIGGER.match(what).group(1)]]
