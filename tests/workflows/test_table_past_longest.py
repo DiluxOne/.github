@@ -187,6 +187,24 @@ def test_c9_what_changed_since_starts_again():
             assert (got["step"], got["why"]) == ("round", "review"), got
 
 
+@pytest.mark.parametrize("name,state,step", [("review", "unknown", "review"), ("decision", "unknown", "decide"), ("decision", "pending", "decide"),
+                                             ("checks_green", "unknown", "run-check"), ("merge_state", "unknown", "update")])
+def test_c9_an_answer_missing_only_now_does_not_count_from_a_step_tried_before(name, state, step):
+    """The step was taken at this head long ago and changed something: the
+    facts say another thing now. An answer that first fails to come after that
+    has its own longest time, whole, before the step is taken again; and so
+    has one that was missing then, when any other fact changed."""
+    mod = table()
+    before = [item(mod, PULL, {}), item(mod, PULL, {name: {"state": state}, "fork": {"state": "yes"}})]
+    facts = item(mod, PULL, {name: {"state": state}})
+    for then in before:
+        got = mod.decide(facts, longest(), written(mod, then, step, LONG_AGO), NOW)
+        assert (got["step"], got["fact"], got["since"]) == ("wait", name, stamp(NOW)), got
+        steps, minutes = written(mod, facts, "wait", NOW), limit(name)[0]
+        for after, want in ((minutes - 1, "wait"), (minutes, step)):
+            assert mod.decide(facts, longest(), steps, NOW + datetime.timedelta(minutes=after))["step"] == want, after
+
+
 def test_c9_when_it_was_read_and_why_a_read_failed_start_nothing_again():
     mod = table()
     facts = item(mod, PULL, {"review": {"state": "unknown", "value": "HTTP 502"}})

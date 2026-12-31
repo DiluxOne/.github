@@ -336,8 +336,7 @@ def climbed(facts, waits, steps, now, name, says, ladder, acts=None):
     fact = facts.get(name) if isinstance(facts.get(name), dict) else {}
     said_now = digest(facts)
     head = facts["head"].get("value") if isinstance(facts.get("head"), dict) else None
-    same_head = (steps.get("head") or None) == (head or None)
-    same = same_head and steps.get("facts") == said_now
+    same = (steps.get("head") or None) == (head or None) and steps.get("facts") == said_now
     tried = ladder.index(steps["step"]) if same and steps.get("step") in ladder else -1
     asked = bool(steps.get("asked")) and steps["asked"] == said_now
     detail = words(fact.get("value"))
@@ -350,8 +349,9 @@ def climbed(facts, waits, steps, now, name, says, ladder, acts=None):
         since = written or now
     else:
         # A fact that does not say since when counts from what the board wrote
-        # of it: at this digest, or a step of its own at this head.
-        since = when_of(fact.get("since")) or (written if same or (same_head and steps.get("step") in ladder) else None) or now
+        # while the facts said the same: a step tried before they changed says
+        # nothing of how long this one is missing.
+        since = when_of(fact.get("since")) or (written if same else None) or now
     minutes, from_reset = longest(waits, name)
     count = since
     if from_reset and tried < 0 and isinstance(fact.get("value"), dict):

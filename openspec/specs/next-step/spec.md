@@ -84,6 +84,12 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **THEN** the table starts again from the row's own step
 - **TEST** `tests/workflows/test_table_past_longest.py` `test_c9_what_changed_since_starts_again`
 
+#### Scenario: An answer is missing only now
+- **GIVEN** a step tried at this head long ago, and facts that say something else since
+- **WHEN** a fact that does not say since when is `pending` or `unknown`
+- **THEN** its longest time counts whole from now, never from that step
+- **TEST** `tests/workflows/test_table_past_longest.py` `test_c9_an_answer_missing_only_now_does_not_count_from_a_step_tried_before`
+
 #### Scenario: The pull request is not the autopilot's
 - **WHEN** the step for its fact would change its branch
 - **THEN** the table does not give it
