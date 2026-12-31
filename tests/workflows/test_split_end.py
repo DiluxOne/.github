@@ -371,6 +371,19 @@ def test_a_failed_check_no_listed_event_speaks_for_counts():
         assert met([], listed, head_runs=[ran(1), ran(2), failed]) is False, failed
 
 
+def test_a_merge_commit_with_only_other_events_reads_the_head_s_checks():
+    # C6: whatever those runs ended as, the head's checks decide, and a head
+    # with none that counts leaves the criterion unchecked, never met.
+    for event in NAMED + UNNAMED:
+        listed = [(2, event), (4, "pull_request")]
+        for conclusion in ("success", "failure", None):
+            only = [ran(2, conclusion)]
+            assert met(only, listed, head_runs=[ran(4)]) is True, (event, conclusion)
+            assert met(only, listed, head_runs=[ran(4, "failure")]) is False, (event, conclusion)
+            assert met(only, listed) == split.UNCHECKED, (event, conclusion)
+            assert met(only, listed, head_runs=only) == split.UNCHECKED, (event, conclusion)
+
+
 def test_an_issue_comment_s_round_is_left_out_too():
     listed = [(1, "push"), (2, "issue_comment")]
     assert met([ran(1), ran(2, None)], listed) is True
