@@ -243,8 +243,8 @@ class NamedReader(PagedReader):
     def api(self, path, repo=None, *a):
         if path.endswith("/pulls/7"):
             return {"body": f"- [x] **C1** Given …\n  Test:{self.line}\n- [ ] **C2** Given …\n", "head": {"sha": "h"}}
-        if "/contents/" in path:
-            name = path.split("/contents/", 1)[1].split("?", 1)[0]
+        if path.startswith("repos/o/r/contents/"):
+            name = urlsplit(path).path.removeprefix("repos/o/r/contents/")
             if name == self.unreadable:
                 raise RuntimeError(f"gh api {path}: HTTP 502 Bad Gateway")
             if name not in self.on_main:
