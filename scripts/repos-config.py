@@ -94,6 +94,8 @@ def problems(conf, kinds, systems):
         for key in sorted(set(entry) - ATTRIBUTES):
             out.append(f"repos.{name}.{key}: not an attribute of a repository ({', '.join(sorted(ATTRIBUTES))})")
         out += attribute_problems(name, entry, systems)
+        if entry.get("code-owners") and not isinstance((conf.get("files") or {}).get(repos_conf.CODEOWNERS), str):
+            out.append(f"repos.{name}.code-owners: `files` has no {repos_conf.CODEOWNERS} to add them to, so the sync would drop them")
         seen = []
         for i, k in enumerate(entry["kinds"]):
             where = f"repos.{name}.kinds[{i}]"
@@ -224,8 +226,12 @@ def self_test():
           [problems(with_b(**{"required-checks": v}), kinds, systems) for v in (["a", "b / c"], "a", [], ["a", "a"], [""])],
           [[]] + [["repos.b.required-checks: a list of check names, none twice"]] * 4)
     check("#2027 a repository's own CODEOWNERS lines: a path from the root and its owners, none twice",
-          [problems(with_b(**{"code-owners": v}), kinds, systems) for v in (["/a.py @o", "/b/ @o @o/team"], ["* @o"], ["/a.py"], ["/a @o", "/a @o"])],
+          [problems(dict(with_b(**{"code-owners": v}), files={repos_conf.CODEOWNERS: "* @o\n"}), kinds, systems)
+           for v in (["/a.py @o", "/b/ @o @o/team"], ["* @o"], ["/a.py"], ["/a @o", "/a @o"])],
           [[]] + [["repos.b.code-owners: a list of CODEOWNERS lines, each `/path @owner`, none twice"]] * 3)
+    check("#2027 CODEOWNERS lines with no shared file to follow are said, never dropped in silence",
+          problems(with_b(**{"code-owners": ["/a.py @o"]}), kinds, systems),
+          ["repos.b.code-owners: `files` has no .github/CODEOWNERS to add them to, so the sync would drop them"])
     check("#1809 the most jobs at once is a positive whole number",
           [problems(with_b(**{"max-jobs-per-run": v}), kinds, systems) for v in (150, 0, "150", True)],
           [[]] + [["repos.b.max-jobs-per-run: a positive whole number"]] * 3)

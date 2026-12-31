@@ -167,7 +167,10 @@ def test_the_lane_merges_the_file_with_its_lines_and_nothing_less(sync):
 
 def test_repos_yml_refuses_a_line_that_is_no_rule():
     config = load("repos_config_owners", "scripts/repos-config.py")
-    said = lambda lines: config.problems({"repos": {"r": {"kinds": [], "code-owners": lines}}}, set(), set())
+    said = lambda lines, files=CONF["files"]: config.problems({"files": files, "repos": {"r": {"kinds": [], "code-owners": lines}}}, set(), set())
     assert said(OWN) == []
+    # With no shared CODEOWNERS to follow, the sync would drop them unsaid.
+    for none in ({}, None):
+        assert len(said(OWN, none)) == 1 and said(OWN, none)[0].startswith("repos.r.code-owners") and OWNERS in said(OWN, none)[0]
     for wrong in ("/a.py @boss", [], ["/a.py"], ["* @other"], ["/a.py boss"], ["/a.py @boss", "/a.py @boss"], ["/a.py @boss\n* @other"], [3], ["# a comment @x"]):
         assert len(said(wrong)) == 1 and said(wrong)[0].startswith("repos.r.code-owners"), wrong
