@@ -204,8 +204,9 @@ person-only:
   - "scripts/issue-schema.py"
   - "scripts/conventions.sh"
   # What says whether a change left the description of a behaviour as it was
-  # (#2039), run by conventions.sh.
+  # (#2039), run by conventions.sh, and the validator it pins (#2040).
   - "scripts/openspec.py"
+  - "scripts/openspec/**"
   - "scripts/caller-contract.py"
   - "scripts/fixed-review.py"
   - "scripts/review-*"

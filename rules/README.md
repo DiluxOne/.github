@@ -30,7 +30,7 @@ What the rule asks, and why, in plain paragraphs.
 | Rule | Level | Applies to | Enforced by |
 | --- | --- | --- | --- |
 | [test-first](test-first.md) | mandatory | everything | the "Test first" check ([`test-first.yml`](../.github/workflows/test-first.yml), #734), and the review checks it too |
-| [behaviour-description](behaviour-description.md) | mandatory | everything | the conventions check ([`conventions.yml`](../.github/workflows/conventions.yml), [`scripts/openspec.py`](../scripts/openspec.py), #2039; a warning while org.yml `behaviour-description` is `warn`), and the review checks it too |
+| [behaviour-description](behaviour-description.md) | mandatory | everything | the conventions check ([`conventions.yml`](../.github/workflows/conventions.yml), [`scripts/openspec.py`](../scripts/openspec.py), #2039, #2040; a warning while org.yml `behaviour-description` is `warn`), and the review checks it too |
 | [front-no-credentials](front-no-credentials.md) | mandatory | the front end | the review |
 
 A rule is added, changed or removed by a pull request a maintainer merges: like the autonomy policy, the rules never change on their own.

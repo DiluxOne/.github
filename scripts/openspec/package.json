@@ -1,0 +1,14 @@
+{
+  "name": "diluxone-openspec",
+  "private": true,
+  "description": "OpenSpec, pinned, to validate a description (scripts/openspec.py validate).",
+  "engines": {
+    "node": ">=22.20.0"
+  },
+  "dependencies": {
+    "@fission-ai/openspec": "2.4.1"
+  },
+  "overrides": {
+    "tar": "8.2.3"
+  }
+}

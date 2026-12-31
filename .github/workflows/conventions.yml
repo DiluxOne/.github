@@ -32,9 +32,14 @@ name: Conventions
 # `attribution` is `warn`, a failure once it is `required`; and that a change
 # of behaviour changes the requirement that describes it in openspec/, or
 # says why there is none to change (rules/behaviour-description.md, #2039,
-# scripts/openspec.py, read from git, nothing of the pull request run): a
-# warning while `behaviour-description` is `warn` (org.yml, repos.yml), a
-# failure where it is `required`.
+# scripts/openspec.py, read from git, nothing of the pull request run), and
+# that each requirement it adds or changes has a name that is no issue's nor
+# criterion's, and names tests that are there, one of them touched, and
+# that OpenSpec's own validator takes the description (#2040, pinned in
+# scripts/openspec/, installed from npm only when openspec/ changed, with
+# nothing of the job in its environment): a warning while
+# `behaviour-description` is `warn` (org.yml, repos.yml), a failure where it
+# is `required`.
 # The checks themselves are scripts/conventions.sh,
 # which scripts/local-review.sh runs before a pull request is opened. Plus a docs check whenever the caller runs (pull requests and
 # pushes to main): relative Markdown links resolve, no retired product
@@ -197,6 +202,26 @@ jobs:
           mode=$(python3 .dx-central/scripts/openspec.py mode "$REPO")
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
+      # #2040: OpenSpec's validator needs Node 22.20 or later, and is run by
+      # conventions.sh only when the change touches openspec/. With no Node
+      # the job goes on, and the check says the validator could not run.
+      - name: Whether the description changed
+        id: described
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=true
+          if git diff --quiet "$BASE...$HEAD" -- openspec; then changed=false; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+      - name: Node, for OpenSpec's validator
+        if: steps.described.outputs.changed == 'true'
+        continue-on-error: true
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
       - name: The title, the labels and the review's comments, as they are now
         id: live
         env:
@@ -279,8 +304,9 @@ jobs:
           # are in step.
           ATTRIBUTION: ${{ steps.attribution.outputs.mode }}
           # `required` fails a change of behaviour that leaves its
-          # description as it was (#2039); org.yml `behaviour-description`
-          # keeps it `warn` until the autopilot writes the descriptions.
+          # description as it was, or whose description does not hold
+          # (#2039, #2040); org.yml `behaviour-description` keeps it `warn`
+          # until the autopilot writes the descriptions.
           BEHAVIOUR: ${{ steps.behaviour.outputs.mode }}
           # Each error by what it is about (#699 C3), kept below for the
           # autopilot's fix round.
