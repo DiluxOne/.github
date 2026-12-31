@@ -22,7 +22,7 @@ numbers), never a body nor a comment's text. `at` is when it was read, `since`
 when it became so as GitHub or the engine's own board tells it, null where
 neither does.
 
-Nothing decides from them yet: the table of the next step (#1984) does. This
+The table of the next step decides from them (scripts/step_table.py). This
 is the only script that reads GitHub for a decision (scripts/facts-boundary.py
 keeps it so), and it writes nothing there.
 

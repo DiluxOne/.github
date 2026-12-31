@@ -239,10 +239,11 @@ person-only:
   - "scripts/claim.py"
   - "scripts/credits.py"
   # What the next step is decided from (#1984): the facts, the check that
-  # keeps GitHub's reads in them and the table's data. Its longest times are
-  # policy/waits.yml, above.
+  # keeps GitHub's reads in them, the table and its data. Its longest times
+  # are policy/waits.yml, above.
   - "scripts/facts.py"
   - "scripts/facts-boundary.py"
+  - "scripts/step_table.py"
   - "tests/table/**"
   - "AGENTS.md"
   - "CLAUDE.md"

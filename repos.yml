@@ -97,11 +97,12 @@ repos:
     instruction-coherence: required
     # #842: its pull requests merge only with their tests green.
     required-checks: ["Scripts (self-tests)", "test-first / Test first", "security-gate / Security gate"]
-    # #2027: its CODEOWNERS has these lines after the shared ones (`files`
+    # #2027, #2028: its CODEOWNERS has these lines after the shared ones (`files`
     # below): what the next step is decided from, and what checks it.
     code-owners:
       - "/scripts/facts.py @soydiloreto"
       - "/scripts/facts-boundary.py @soydiloreto"
+      - "/scripts/step_table.py @soydiloreto"
       - "/policy/waits.yml @soydiloreto"
       - "/tests/table/ @soydiloreto"
     dependabot:
