@@ -173,7 +173,7 @@ def test_c7_a_list_with_a_login_it_cannot_read_exits_2_without_it(tmp_path):
     assert "@bea's role could not be read on 3 tries: HTTP 502" in lines[-1]
     # It stops there: the logins read before it stay, none after it is read.
     assert lines[:-1] == ["ana"]
-    assert [c["args"][-1].split("/")[-2] for c in reads] == ["ana", "bea", "bea", "bea"]
+    assert [Path(c["args"][-1]).parent.name for c in reads] == ["ana", "bea", "bea", "bea"]
     # Read on the last try, the list is whole.
     ran, _, _ = deciders(tmp_path, ["list", "answer"], dict(answers, bea=[BAD, BAD, role("write")]), stdin="cai\nbea\nana\n")
     assert (ran.returncode, ran.stdout.splitlines()) == (0, ["ana", "bea", "cai"])
