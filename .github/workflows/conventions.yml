@@ -29,7 +29,12 @@ name: Conventions
 # repos.yml `pre-pr` names one that has none by design); and that no commit,
 # nor the description, names a model as a `Co-authored-by` (a model is named
 # in `Assisted-by:`, #491, scripts/credits.py): a warning while org.yml
-# `attribution` is `warn`, a failure once it is `required`.
+# `attribution` is `warn`, a failure once it is `required`; and that a change
+# of behaviour changes the requirement that describes it in openspec/, or
+# says why there is none to change (rules/behaviour-description.md, #2039,
+# scripts/openspec.py, read from git, nothing of the pull request run): a
+# warning while `behaviour-description` is `warn` (org.yml, repos.yml), a
+# failure where it is `required`.
 # The checks themselves are scripts/conventions.sh,
 # which scripts/local-review.sh runs before a pull request is opened. Plus a docs check whenever the caller runs (pull requests and
 # pushes to main): relative Markdown links resolve, no retired product
@@ -181,6 +186,17 @@ jobs:
           mode=$(python3 .dx-central/scripts/org.py attribution)
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
 
+      # #2039: what a change of behaviour that leaves its description as it
+      # was does, from org.yml `behaviour-description` and repos.yml (the
+      # organisation's, never the pull request's): `warn` or `required`.
+      - name: Whether a behaviour left undescribed fails
+        id: behaviour
+        env:
+          REPO: ${{ github.event.repository.name }}
+        run: |
+          mode=$(python3 -I .dx-central/scripts/openspec.py mode "$REPO")
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+
       - name: The title, the labels and the review's comments, as they are now
         id: live
         env:
@@ -262,6 +278,10 @@ jobs:
           # org.yml `attribution` keeps it `warn` until the repositories
           # are in step.
           ATTRIBUTION: ${{ steps.attribution.outputs.mode }}
+          # `required` fails a change of behaviour that leaves its
+          # description as it was (#2039); org.yml `behaviour-description`
+          # keeps it `warn` until the autopilot writes the descriptions.
+          BEHAVIOUR: ${{ steps.behaviour.outputs.mode }}
           # Each error by what it is about (#699 C3), kept below for the
           # autopilot's fix round.
           ERRORS_FILE: ${{ runner.temp }}/conventions-errors.tsv

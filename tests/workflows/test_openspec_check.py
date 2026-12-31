@@ -1,0 +1,326 @@
+"""A change of behaviour comes with its description (#1372, #2039):
+scripts/openspec.py reads the requirements of `openspec/specs/`, and its
+`check`, which scripts/conventions.sh runs for the conventions check and the
+local review, asks a pull request that changes behaviour to change the
+requirement that describes it. Every case runs the command, or
+conventions.sh, on a scratch repository."""
+import importlib.util
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/openspec.py"
+CONVENTIONS = ROOT / "scripts/conventions.sh"
+SPEC = "openspec/specs/greeting/spec.md"
+
+HELLO = "def hello(name):\n    return 'Hello ' + name\n"
+TESTS = """import app
+
+
+def test_greets_by_name():
+    said = app.hello('Ana')
+    assert said == 'Hello Ana'
+
+
+def test_says_goodbye():
+    assert app.bye() == 'Bye'
+"""
+GREETS = """### Requirement: It greets a person by name
+The app SHALL greet with the name it is given.
+
+#### Scenario: A name is given
+- **WHEN** the app is given a name
+- **THEN** it greets with it
+- **TEST** `tests/test_app.py` `test_greets_by_name`
+"""
+LEAVES = """### Requirement: It says goodbye
+The app SHALL say goodbye.
+
+#### Scenario: Someone leaves
+- **WHEN** someone leaves
+- **THEN** it says goodbye
+- **TEST** `tests/test_app.py` `test_says_goodbye`
+"""
+
+
+def described(*requirements):
+    return "# greeting\n\n## Purpose\n\nHow the app greets.\n\n## Requirements\n\n" + "\n".join(requirements)
+
+
+BASE = {"app.py": HELLO, "tests/test_app.py": TESTS, SPEC: described(GREETS, LEAVES)}
+# The greeting changes, and its test with it.
+SHOUT = {"app.py": HELLO.replace("Hello", "HELLO"), "tests/test_app.py": TESTS.replace("Hello Ana", "HELLO Ana")}
+
+
+def body(*lines):
+    return "## 📝 What changes\n\nA thing.\n" + "".join(line + "\n" for line in lines) + "\n## 💡 Why\n\nA reason. Closes #1.\n"
+
+
+def script():
+    assert SCRIPT.is_file(), "scripts/openspec.py: nothing reads the description of how the repository behaves"
+    return str(SCRIPT)
+
+
+def module():
+    spec = importlib.util.spec_from_file_location("openspec", script())
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def git(root, *args):
+    return subprocess.run(["git", "-c", "user.email=t@t", "-c", "user.name=t", "-c", "commit.gpgsign=false", *args],
+                          cwd=root, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def write(root, files):
+    for path, text in files.items():
+        target = root / path
+        if text is None:
+            target.unlink()
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+
+
+def repo(tmp_path, change, base=None):
+    """A repository whose main holds BASE and whose branch adds CHANGE
+    ({path: text}, None to delete it) in one commit."""
+    root = tmp_path / "product"
+    root.mkdir()
+    git(root, "init", "-q", "-b", "main")
+    write(root, BASE if base is None else base)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "--allow-empty", "-m", "chore: base")
+    git(root, "checkout", "-q", "-b", "feat/a-thing")
+    write(root, change)
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "--allow-empty", "-m", "feat: a thing")
+    return root
+
+
+def environment(**extra):
+    """This process's, with nothing of the run it is in."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("GITHUB_", "DX_")) and k not in ("KIND", "BEHAVIOUR", "BASE", "TITLE")}
+    return {**env, "GITHUB_REPOSITORY": "acme/product", **extra}
+
+
+def check(root, text, title="feat: a thing", base="main", **env):
+    """(exit code, output) of `openspec.py check` on ROOT's branch."""
+    path = root.parent / "body.md"
+    path.write_text(text, encoding="utf-8")
+    got = subprocess.run([sys.executable, "-I", script(), "check", "--base", base, "--head", "HEAD", "--title", title, "--body-file", str(path)],
+                         cwd=root, env=environment(**env), capture_output=True, text=True)
+    return got.returncode, got.stdout
+
+
+def findings(out, level):
+    return [line.partition("\t")[2] for line in out.splitlines() if line.startswith(level + "\t")]
+
+
+def conventions(root, text, mode, title="feat: a thing", branch="feat/a-thing", **env):
+    """(exit code, output, the errors kept for the fix round) of
+    conventions.sh, as conventions.yml runs it."""
+    script()
+    kept = root.parent / "errors.tsv"
+    kept.write_text("", encoding="utf-8")
+    got = subprocess.run(["bash", str(CONVENTIONS)], cwd=root, capture_output=True, text=True,
+                         env=environment(BRANCH=branch, TITLE=title, BODY=text, BASE=git(root, "rev-parse", "main"), HEAD_REF=git(root, "rev-parse", "HEAD"),
+                                         REVIEW_BOT="bot[bot]", ERRORS_FILE=str(kept), BEHAVIOUR=mode, **env))
+    return got.returncode, got.stdout, kept.read_text(encoding="utf-8")
+
+
+# --- C2: a described behaviour changes and its description does not ------------
+
+def test_c2_a_described_behaviour_left_as_it_was_fails_and_is_named(tmp_path):
+    code, out = check(repo(tmp_path, SHOUT), body())
+    assert code == 1, out
+    [said] = findings(out, "error")
+    assert '"It greets a person by name"' in said and SPEC in said, said
+    # Only the one whose own test changed, not every one of the same file.
+    assert "It says goodbye" not in said, said
+
+
+def test_c2_the_conventions_check_fails_it_where_it_is_required(tmp_path):
+    code, out, kept = conventions(repo(tmp_path, SHOUT), body(), "required")
+    assert code == 1, out
+    [said] = [line for line in out.splitlines() if line.startswith("::error::")]
+    assert "It greets a person by name" in said, out
+    # Kept for the autopilot's fix round, by what it is about.
+    assert re.fullmatch(r"description\t.*It greets a person by name.*\n", kept), kept
+
+
+def test_c2_while_the_setting_is_warn_it_is_a_warning(tmp_path):
+    root = repo(tmp_path, SHOUT)
+    for mode in ("warn", ""):
+        code, out, kept = conventions(root, body(), mode)
+        assert code == 0 and "Conventions OK." in out, out
+        assert [line for line in out.splitlines() if line.startswith("::warning::") and "It greets a person by name" in line], out
+        assert not kept and "::error::" not in out, out
+
+
+def test_c2_with_its_description_changed_it_passes(tmp_path):
+    changed = {**SHOUT, SPEC: described(GREETS.replace("SHALL greet", "SHALL greet, in capitals,"), LEAVES)}
+    root = repo(tmp_path, changed)
+    code, out = check(root, body())
+    assert code == 0 and not findings(out, "error") and not findings(out, "warning"), out
+    assert conventions(root, body(), "required")[0] == 0
+
+
+def test_c2_another_requirement_changed_does_not_answer_for_it(tmp_path):
+    changed = {**SHOUT, SPEC: described(GREETS, LEAVES.replace("SHALL say goodbye", "SHALL say goodbye once"))}
+    code, out = check(repo(tmp_path, changed), body())
+    assert code == 1, out
+    [said] = findings(out, "error")
+    assert '"It greets a person by name"' in said and "It says goodbye" not in said, said
+
+
+def test_c2_the_description_only_reflowed_is_left_as_it_was(tmp_path):
+    changed = {**SHOUT, SPEC: described(GREETS.replace("SHALL greet with", "SHALL greet\nwith"), LEAVES)}
+    code, out = check(repo(tmp_path, changed), body())
+    assert code == 1 and "It greets a person by name" in out, out
+
+
+def test_c2_a_test_beside_the_described_one_is_not_its_test(tmp_path):
+    """The block of the test decides, not its file: a new test beside the
+    described ones, with a new requirement, leaves the others alone."""
+    new = LEAVES.replace("It says goodbye", "It waves").replace("test_says_goodbye", "test_waves")
+    changed = {"app.py": HELLO + "\n\ndef wave():\n    return 1\n", "tests/test_app.py": TESTS + "\n\ndef test_waves():\n    assert app.wave()\n",
+               SPEC: described(GREETS, LEAVES, new)}
+    code, out = check(repo(tmp_path, changed), body())
+    assert code == 0, out
+
+
+def test_c2_without_a_changed_test_the_requirement_that_names_the_file_is_named(tmp_path):
+    base = {**BASE, SPEC: described(GREETS.replace("The app SHALL", "The app (`app.py`) SHALL"), LEAVES)}
+    code, out = check(repo(tmp_path, {"app.py": SHOUT["app.py"]}, base), body())
+    assert code == 1, out
+    [said] = findings(out, "error")
+    assert '"It greets a person by name"' in said and "It says goodbye" not in said, said
+
+
+def test_c2_a_behaviour_nothing_describes_says_how_to_describe_it(tmp_path):
+    root = repo(tmp_path, {"other.py": "x = 1\n"}, {"other.py": "x = 0\n"})
+    code, out = check(root, body())
+    assert code == 1, out
+    [said] = findings(out, "error")
+    assert "other.py" in said and "### Requirement:" in said and "Behaviour: none, <reason>" in said, said
+
+
+def test_c2_a_removed_test_or_requirement(tmp_path):
+    only_bye = "import app\n\n\ndef test_says_goodbye():\n    assert app.bye() == 'Bye'\n"
+    gone = {"app.py": "def bye():\n    return 'Bye'\n", "tests/test_app.py": only_bye}
+    code, out = check(repo(tmp_path, gone), body())
+    assert code == 1 and '"It greets a person by name"' in out, out
+    again = tmp_path / "again"
+    again.mkdir()
+    code, out = check(repo(again, {**gone, SPEC: described(LEAVES)}), body())
+    assert code == 0, out
+
+
+def test_c2_what_changed_on_main_since_is_not_this_changes(tmp_path):
+    root = repo(tmp_path, {"README.md": "Hi.\n"})
+    git(root, "checkout", "-q", "main")
+    write(root, SHOUT)
+    git(root, "commit", "-qam", "feat: capitals")
+    git(root, "checkout", "-q", "feat/a-thing")
+    assert "It greets a person by name" not in check(root, body())[1]
+
+
+def test_c2_a_check_that_cannot_run_is_never_a_pass(tmp_path):
+    root = repo(tmp_path, SHOUT)
+    code, _ = check(root, body(), base="nowhere")
+    assert code == 2
+    huge = {**SHOUT, SPEC: described(GREETS, LEAVES) + "x" * (3 << 20)}
+    again = tmp_path / "again"
+    again.mkdir()
+    root = repo(again, huge)
+    assert check(root, body())[0] == 2
+    code, out, kept = conventions(root, body(), "required")
+    assert code == 1 and kept.startswith("description\t"), out
+    code, out, kept = conventions(root, body(), "warn")
+    assert code == 0 and "::warning::" in out and not kept, out
+
+
+def test_c2_a_name_never_starts_a_line_nor_a_command(tmp_path):
+    """Names are anyone's text: no control character is printed."""
+    bad = GREETS.replace("by name", "by name\r::error::x \x1b[31m ::add-mask::y", 1)
+    code, out = check(repo(tmp_path, SHOUT, {**BASE, SPEC: described(bad, LEAVES)}), body())
+    assert code == 1 and "It greets a person by name" in out, out
+    assert len(out.splitlines()) == 1 and "\x1b" not in out and "\r" not in out, repr(out)
+
+
+def test_c2_dependabot_is_not_asked(tmp_path):
+    root = repo(tmp_path, SHOUT)
+    code, out, _ = conventions(root, "Bumps x.", "required", title="feat: bump x", branch="dependabot/pip/x", AUTHOR_TYPE="Bot")
+    assert code == 0 and "It greets" not in out, out
+
+
+# --- the contracts ----------------------------------------------------------------
+
+def test_parse_gives_the_requirements_in_order_with_their_scenarios():
+    parse = module().parse
+    fenced = "```markdown\n### Requirement: An example\n#### Scenario: Of the form\n```\n"
+    text = described(GREETS.replace("\n#### Scenario", "\n" + fenced + "\n#### Scenario"), LEAVES)
+    got = parse(text)
+    assert [r["name"] for r in got] == ["It greets a person by name", "It says goodbye"]
+    assert set(got[0]) == {"name", "text", "scenarios"} and set(got[0]["scenarios"][0]) == {"name", "text", "tests"}
+    [scenario] = got[0]["scenarios"]
+    assert scenario["name"] == "A name is given" and scenario["tests"] == [("tests/test_app.py", "test_greets_by_name")]
+    assert "An example" in got[0]["text"] and "**WHEN**" not in got[0]["text"] and "**WHEN**" in scenario["text"]
+    assert parse("") == [] and parse("# A page\n\n## Requirement: not one\n\n" + fenced) == []
+    assert parse(text.replace("\n", "\r\n")) == got
+
+
+def test_mode_is_the_repositorys_else_the_organisations():
+    def mode(name):
+        return subprocess.run([sys.executable, "-I", script(), "mode", name], capture_output=True, text=True, env=environment())
+    conf = yaml.safe_load((ROOT / "org.yml").read_text(encoding="utf-8"))
+    assert conf.get("behaviour-description") == "warn"
+    got = mode("a-repository-with-no-exception")
+    assert (got.returncode, got.stdout) == (0, "warn\n"), got.stderr
+    mod = module()
+    repos = {"repos": {"a": {"behaviour-description": "required"}, "b": {"behaviour-description": "off"}}}
+    assert [mod.mode_of({"behaviour-description": "warn"}, repos, "a"), mod.mode_of({}, repos, "c"),
+            mod.mode_of({"behaviour-description": "required"}, repos, "c")] == ["required", "warn", "required"]
+    for wrong in (({}, repos, "b"), ({"behaviour-description": "maybe"}, repos, "c")):
+        try:
+            mod.mode_of(*wrong)
+        except ValueError as e:
+            assert "warn or required" in str(e)
+        else:
+            raise AssertionError(f"{wrong}: an unknown value is an error, never a guess")
+
+
+def test_the_conventions_workflow_passes_the_mode():
+    """conventions.yml works the mode out in a step of its own, from the
+    engine's checkout, and hands it to conventions.sh."""
+    script()
+    steps = yaml.safe_load((ROOT / ".github/workflows/conventions.yml").read_text(encoding="utf-8"))["jobs"]["conventions"]["steps"]
+    [step] = [s for s in steps if "openspec.py mode" in str(s.get("run"))]
+    assert ".dx-central/scripts/openspec.py" in step["run"] and "${{" not in step["run"]
+    [conv] = [s for s in steps if str(s.get("run", "")).endswith("scripts/conventions.sh")]
+    assert conv["env"]["BEHAVIOUR"] == "${{ steps.%s.outputs.mode }}" % step["id"]
+
+
+def test_this_repositorys_own_description_holds():
+    """Its first description parses, each scenario has a test, and each test
+    it names is there."""
+    mod = module()
+    specs = sorted((ROOT / "openspec/specs").glob("*/spec.md"))
+    assert specs, "openspec/specs: this repository describes nothing of how it behaves"
+    for path in specs:
+        text = path.read_text(encoding="utf-8")
+        assert "\n## Purpose\n" in text and "\n## Requirements\n" in text, path
+        requirements = mod.parse(text)
+        assert requirements, path
+        for scenario in [s for r in requirements for s in r["scenarios"]]:
+            assert scenario["tests"], scenario["name"]
+            for file, name in scenario["tests"]:
+                assert mod.block_of(file, (ROOT / file).read_text(encoding="utf-8"), name), (file, name)
+        assert all(r["scenarios"] for r in requirements), path

@@ -67,6 +67,8 @@ exclude:
 #                  never behind).
 #   instruction-coherence  its exception to org.yml `instruction-coherence`
 #                  (#1303): `warn` or `required`.
+#   behaviour-description  its exception to org.yml `behaviour-description`
+#                  (#2039): `warn` or `required`.
 #   agents         `false`: a repository agents do not work in (#1303), so
 #                  the coherence check (scripts/agent-instructions.py) does
 #                  not ask it for an AGENTS.md and a CLAUDE.md, nor reads

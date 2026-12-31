@@ -133,6 +133,13 @@ files:
       read-by: [scripts/agent-instructions.py]
       issue: "#1303"
       says: What the coherence check does with an instruction file that contradicts the organisation's block, or a missing AGENTS.md or CLAUDE.md.
+    - key: behaviour-description
+      org: any
+      repo: never
+      limit: "`warn` or `required`"
+      read-by: [scripts/openspec.py]
+      issue: "#2039"
+      says: What the conventions check does with a change of behaviour that leaves the requirement describing it in openspec/ as it was, and does not say why.
     - key: security-gate
       org: any
       repo: never
@@ -269,6 +276,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/agent-instructions.py]
       issue: "#1303"
       says: A repository's exception to org.yml `instruction-coherence`.
+    - key: repos.*.behaviour-description
+      default: org.yml `behaviour-description`
+      org: any
+      repo: never
+      limit: "`warn` or `required`"
+      read-by: [scripts/repos_conf.py, scripts/openspec.py]
+      issue: "#2039"
+      says: A repository's exception to org.yml `behaviour-description`.
     - key: repos.*.agents
       default: true
       org: any

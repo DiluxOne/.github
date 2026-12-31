@@ -203,6 +203,9 @@ person-only:
   - "scripts/issue-gate.sh"
   - "scripts/issue-schema.py"
   - "scripts/conventions.sh"
+  # What says whether a change left the description of a behaviour as it was
+  # (#2039), run by conventions.sh.
+  - "scripts/openspec.py"
   - "scripts/caller-contract.py"
   - "scripts/fixed-review.py"
   - "scripts/review-*"
