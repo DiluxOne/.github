@@ -7,5 +7,6 @@
 # This repository's own lines (its `code-owners` in repos.yml).
 /scripts/facts.py @soydiloreto
 /scripts/facts-boundary.py @soydiloreto
+/scripts/step_table.py @soydiloreto
 /policy/waits.yml @soydiloreto
 /tests/table/ @soydiloreto

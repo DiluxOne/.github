@@ -1,5 +1,5 @@
-"""The controls #2027 adds (the facts, their boundary, the longest times, the
-table's data) are a person's, as the others are: `person-only` in
+"""The controls #2027 and #2028 add (the facts, their boundary, the longest
+times, the table of the next step and its data) are a person's, as the others are: `person-only` in
 policy/autonomy.yml and lines of their own in this repository's CODEOWNERS.
 The sync writes that file from repos.yml in every repository, so these lines
 are declared in this repository's entry there (`code-owners`): the sync keeps
@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 OWNERS = ".github/CODEOWNERS"
-CONTROLS = ("scripts/facts.py", "scripts/facts-boundary.py", "policy/waits.yml", "tests/table/retired.yml")
+CONTROLS = ("scripts/facts.py", "scripts/facts-boundary.py", "scripts/step_table.py", "policy/waits.yml", "tests/table/retired.yml", "tests/table/bugs.yml")
 SHARED, OWN = "* @boss\n", ["/a.py @boss", "/b/ @boss"]
 CONF = {"files": {OWNERS: SHARED}, "repos": {".github": {"kinds": [], "code-owners": OWN}, "other": {"kinds": []}}}
 
@@ -65,6 +65,17 @@ def test_the_controls_are_a_persons_and_owned(conf):
         # A rule of its own, with the owner the rest of the repository has.
         mine = [(pattern, owners) for pattern, owners in rules if pattern != "*" and deciders.matches(pattern, path)]
         assert mine and all(owners == deciders.catch_all(rules) for _, owners in mine), path
+
+
+@pytest.mark.parametrize("path", CONTROLS)
+def test_c14_a_change_to_one_of_them_is_judged_as_a_change_to_a_control(path):
+    """#2028 C14: with nothing else changed or widened, the merge asks the
+    second review for that file as a control; a file that is none asks
+    nothing, and the engine's rule never lets it merge on the first review."""
+    autonomy = load("autonomy_c14", "scripts/autonomy.py")
+    here = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {}, autonomy.CENTRAL)
+    assert autonomy.engine_asks(here, ["docs/workflows.md", path], []) == [f"{autonomy.ENGINE_CONTROLS}{path}"], f"{path} merges as any other file"
+    assert autonomy.engine_asks(here, ["docs/workflows.md"], []) == []
 
 
 def test_every_other_repositorys_file_stays_as_it_is(conf):
