@@ -231,6 +231,67 @@ def test_a_check_read_cut_short_decides_nothing():
     assert split._validate(PagedReader([OK] * 30, cut=True), "")(ROW, "C1") is None
 
 
+class NamedReader(PagedReader):
+    """A PagedReader whose checklist's `Test:` line is LINE, with ON_MAIN the
+    files on main (GitHub answers 404 for any other) and UNREADABLE a path
+    whose read fails with another error."""
+
+    def __init__(self, line, on_main=(), unreadable=None):
+        super().__init__([OK])
+        self.line, self.on_main, self.unreadable = line, set(on_main), unreadable
+
+    def api(self, path, repo=None, *a):
+        if path.endswith("/pulls/7"):
+            return {"body": f"- [x] **C1** Given …\n  Test:{self.line}\n- [ ] **C2** Given …\n", "head": {"sha": "h"}}
+        if "/contents/" in path:
+            name = path.split("/contents/", 1)[1].split("?", 1)[0]
+            if name == self.unreadable:
+                raise RuntimeError(f"gh api {path}: HTTP 502 Bad Gateway")
+            if name not in self.on_main:
+                raise RuntimeError(f"gh api {path}: HTTP 404 Not Found")
+        return super().api(path, repo, *a)
+
+
+def on_main(line, *a, **k):
+    return split._validate(NamedReader(line, *a, **k), "")(ROW, "C1")
+
+
+def test_every_test_file_a_criterion_names_must_be_on_main():
+    # #2018: two files on one `Test:` line, with a note after them.
+    line = " tests/a.py, tests/b.py (the first, the second)"
+    assert on_main(line, ("tests/a.py", "tests/b.py")) is True
+    assert on_main(line, ("tests/a.py",)) is False
+    assert on_main(line, ("tests/b.py",)) is False
+
+
+def test_a_note_with_a_comma_is_not_taken_for_a_test_file():
+    assert on_main(" tests/a.py (one, two.py)", ("tests/a.py",)) is True
+    assert on_main(" tests/a.py the first case, and the second", ("tests/a.py",)) is True
+
+
+def test_a_second_test_file_that_cannot_be_read_decides_nothing():
+    assert on_main(" tests/a.py, tests/b.py", ("tests/a.py",), unreadable="tests/b.py") is None
+
+
+def test_a_criterion_that_names_no_test_is_not_met():
+    # The line after it is never read as its test.
+    assert on_main("", ("-", "tests/a.py")) is False
+
+
+def test_the_paths_a_test_line_names():
+    for line, paths in (("tests/a.py", ["tests/a.py"]),
+                        ("tests/a.py,tests/b.spec.ts", ["tests/a.py", "tests/b.spec.ts"]),
+                        ("tests/a.py (one), tests/b.py (two, three)", ["tests/a.py", "tests/b.py"]),
+                        ("tests/a.py (one (two, x.py), y.py), tests/b.py", ["tests/a.py", "tests/b.py"]),
+                        ("tests/a.py (never closed, x.py", ["tests/a.py"]),
+                        ("tests/a.py, tests/b.py, tests/a.py", ["tests/a.py", "tests/b.py"]),
+                        ("app/(shop)/a.test.ts", ["app/(shop)/a.test.ts"]),
+                        ("tests/a.py, e.g. the 2.0 case", ["tests/a.py"]),
+                        ("tests/run", ["tests/run"]),
+                        ("  \r", [])):
+        assert split.named_tests(line) == paths, line
+
+
 def test_no_check_at_the_merge_commit_reads_the_pull_request_s_head():
     assert split._validate(PagedReader([], [OK]), "")(ROW, "C1") is True
     assert split._validate(PagedReader([], [{"status": "completed", "conclusion": "failure"}]), "")(ROW, "C1") is False
