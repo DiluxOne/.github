@@ -63,6 +63,21 @@ One version of each tool, the same on a workstation, in the autopilot and in CI 
 
 A test of what the engine reads from GitHub runs on [`tests/workflows/fake_github.py`](../tests/workflows/fake_github.py) (#2027): a small world of repositories that answers the GraphQL of [`scripts/facts.py`](../scripts/facts.py) with GitHub's own types, refuses a field it does not know, adds up the points each query costs and makes any read fail on demand. A change that needs something new from GitHub to decide adds a fact there: a new read anywhere else, or a board key that remembers something was tried, fails [`scripts/facts-boundary.py`](../scripts/facts-boundary.py) with the file and the line. When code that reads goes away, its count in that script goes down in the same change.
 
+## The description of how a repository behaves
+
+`openspec/specs/<capability>/spec.md` says how a repository behaves today, and each scenario names the tests that prove it (`- **TEST** ` and the file and the test's name, each between backticks; the form is in the rule, [behaviour-description](../rules/behaviour-description.md)). The conventions check holds it to the code (#2039, [`scripts/openspec.py`](../scripts/openspec.py) `check`), from git alone, with no model:
+
+| The change | The check |
+| --- | --- |
+| Touches only files no behaviour comes from (tests, documentation, images, licences, lock files, translations, issue forms, and a product's own workflows; [`policy/behaviour.yml`](../policy/behaviour.yml)) | Asks nothing, and says so. |
+| Changes the test of a described requirement, and not the requirement | An error that names it, though another requirement changed. The block of the test counts, not its file: a new test beside it does not. |
+| Changes behaviour, and no requirement at all | An error that names the requirements whose text or test names a changed file, or says how to add the first one. |
+| Changes behaviour and a requirement, with no described test left behind | Passes. Whether the words are true is the review's. |
+| Says `Behaviour: none, <reason>` under What changes | Passes and repeats the reason. When a described test changed, the line answers for the requirements it quotes: `Behaviour: none, "<requirement>" <reason>`; one that quotes none leaves a warning that names them. |
+| Changes a file an agent follows (AGENTS.md, a rule, a skill, a review profile; the kind's own in its pack's `instructions:`) | Behaviour, as code is, whatever the title says. |
+
+A line `Behaviour: corrected "<requirement>", <what the code does>` or `Behaviour: removed "<requirement or scenario>", <why>` says what became of a requirement; nothing asks for them yet. An error is a warning while org.yml `behaviour-description` (or the repository's in `repos.yml`) is `warn`, and fails the check where it is `required`, kept under `description` in the errors the autopilot's fix round reads. A check that could not run counts as an error. Dependabot's pull requests are not asked.
+
 ## The security gate
 
 One deterministic check of security runs in every repository, whatever its kind (#956, [`scripts/security-gate.py`](../scripts/security-gate.py)): leaked secrets (gitleaks, its report redacted), insecure code with the OWASP Top 10 and language rules (Semgrep, with the `security` rulesets of semgrep-rules at one commit, never the live registry), dependencies with known vulnerabilities (osv-scanner, on the lockfiles the change touches) and GitHub workflows (zizmor). What it runs is data in [`policy/security-gate.yml`](../policy/security-gate.yml): each tool pinned to a version and to the SHA-256 of what is downloaded for each platform (a download whose hash differs is refused), Semgrep's Python dependencies too, each to a version and the SHA-256 of its wheels in [`policy/security-gate-semgrep.txt`](../policy/security-gate-semgrep.txt) (one `pip install --require-hashes --only-binary :all: --no-deps`: nothing unpinned, no sdist built), the rules' commit and SHA-256, how each tool's severities map to `critical`, `high`, `medium` and `low`, the levels that can fail it (`critical`, `high`) and the report's caps (30 findings, 8 KB). A kind adds rules or excludes paths in its pack's `security:` key; its own checks (a plugin's Psalm taint analysis, its security sniffs, Plugin Check, the opt-in CodeQL) stay as they are.

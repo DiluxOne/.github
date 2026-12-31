@@ -89,7 +89,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    acceptance.
 1. **Checks.** The conventions (branch name, title, every commit, the
    description's required sections, no "Generated with" footer, relative doc
-   links, a `docs` title that changes only documentation (the
+   links, a change of behaviour with the requirement of `openspec/` that
+   describes it, or a line `Behaviour: none, <reason>` under What changes
+   (#2039, [`scripts/openspec.py`](../scripts/openspec.py), the rule
+   [behaviour-description](../rules/behaviour-description.md); a warning
+   while org.yml `behaviour-description` is `warn`), a `docs` title that
+   changes only documentation (the
    organisation's `docs-paths` and the kind's), no new public surface (a
    WordPress plugin's settings, options, REST routes, AJAX endpoints, admin
    pages, post types, taxonomies, hooks, shortcodes, blocks: the kind's

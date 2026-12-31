@@ -227,6 +227,10 @@ security:
   rules: []
   exclude: []
 
+# Which of the kind's files an agent follows, beside the organisation's
+# (policy/behaviour.yml `instructions`, #2039): none of its own.
+instructions: []
+
 # What a repository of this kind requires of its own jobs, beside the
 # organisation's pipeline: a repository ruleset named "own checks"
 # (docs/migrating.md). A repository needs one when a workflow of its calls

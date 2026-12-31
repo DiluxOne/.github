@@ -23,6 +23,9 @@ high-risk:
   - "docs/model.md"
   - "rules/**"
   - "kinds/**"
+  # What this repository says of how it behaves (#2039): the next change's
+  # Spec starts from it.
+  - "openspec/**"
   # Every screen of every project associated with a system follows it
   # (repos.yml, design-system), its pages included: they are its rules.
   - "design-systems/**"

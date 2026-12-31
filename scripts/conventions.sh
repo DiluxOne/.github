@@ -27,7 +27,10 @@
 # else checks nothing, #479) and ATTRIBUTION (`required` refuses a
 # `Co-authored-by` that names a model, in a commit or the description, with
 # the `Assisted-by:` line to use instead; `warn` or empty only warns: org.yml
-# `attribution`, scripts/credits.py, #491).
+# `attribution`, scripts/credits.py, #491) and BEHAVIOUR (`required` refuses a
+# change of behaviour that leaves the description of it in openspec/ as it
+# was; `warn` or empty only warns: org.yml `behaviour-description` and
+# repos.yml, scripts/openspec.py, #2039; a dependabot/ branch is not asked).
 #
 # `conventions.sh --head-facts REPO PR SHA DIR` writes, for the gate that
 # decides a take-over (#130), what GitHub says about a pull request: the
@@ -129,13 +132,14 @@ check() {
   dependabot=false
   [ "$AUTHOR_TYPE" = Bot ] && [[ "$BRANCH" == dependabot/* ]] && dependabot=true
   # ERRORS_FILE (#699 C3): each error also goes there, one line, what it is
-  # about (title, commit, branch, other), a tab, then the error, for the
-  # autopilot's fix round (conventions.yml keeps it as an artifact).
+  # about (title, commit, branch, description, other), a tab, then the error,
+  # for the autopilot's fix round (conventions.yml keeps it as an artifact).
+  # $2 names what it is about when the error itself does not say.
   error() {
     echo "::error::$1"; fail=1
     [ -n "${ERRORS_FILE:-}" ] || return 0
-    local about=other
-    case $1 in
+    local about=${2:-other}
+    [ -n "${2:-}" ] || case $1 in
       "The pull request title"*|"The pull request is labelled"*|"The title"*|"This pull request is titled"*) about=title ;;
       "Commit "*) about=commit ;;
       "Branch "*) about=branch ;;
@@ -257,6 +261,24 @@ check() {
   # organisation requires it.
   if [ "${PRE_PR:-}" = required ] && ! python3 "$here/pre-pr.py" has . >/dev/null 2>&1; then
     error "This repository's Makefile has no \`pre-pr\` target: \`make pre-pr\` is the one check before a pull request (DiluxOne/.github#479, kinds/README.md \`pre-pr\`), every check the pull request and the merge queue run. Add it in a pull request of its own; a repository that has none by design is listed in DiluxOne/.github repos.yml \`pre-pr\`."
+  fi
+  # #2039: a change of behaviour comes with its description, openspec/, or
+  # the pull request says why it has none. A check that could not run is said
+  # as a finding is, never taken for a pass.
+  if [ "$dependabot" = false ]; then
+    body_file=$(mktemp)
+    printf '%s\n' "$BODY" > "$body_file"
+    behaviour_code=0
+    behaviour=$(KIND=$KIND python3 -I "$here/openspec.py" check --base "$BASE" --head "$HEAD_REF" --title "$TITLE" --body-file "$body_file" 2>&1) || behaviour_code=$?
+    rm -f "$body_file"
+    if [ "$behaviour_code" -gt 1 ]; then
+      behaviour=$(printf 'error\tWhether the description of the behaviour changed with it could not be read: %s' "${behaviour//$'\n'/ }")
+    fi
+    while IFS=$'\t' read -r level msg; do
+      if [ "$level" = error ] && [ "${BEHAVIOUR:-}" = required ]; then error "$msg" description
+      elif [ "$level" = error ] || [ "$level" = warning ]; then echo "::warning::$msg"
+      elif [ -n "$level" ]; then echo "$level"; fi
+    done <<<"$behaviour"
   fi
   if [ "$fail" -ne 0 ]; then
     echo "See CONTRIBUTING.md: \"Branch names\", \"Commit messages and PR titles\", \"Writing the pull request\" and \"Saying that AI was involved\"."
