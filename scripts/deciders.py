@@ -43,7 +43,8 @@ repos.yml, and DECIDERS_FIXTURE (a JSON file: roles, codeowners, files,
 acceptor) for GitHub, in the self-test. Exit 2 when what decides could not
 be read: the caller refuses, never takes it for yes; a person's permission
 GitHub did not answer (#1977: a 5xx, a 401, no answer at all, a 200 whose
-body is not JSON or has no `role_name`) is read up to 3 times,
+body is not JSON or has no `role_name`, but for `permission` `none` with an
+empty `role_name`, #2021: no role, an answer) is read up to 3 times,
 DX_SERVER_BACKOFF seconds (5) after the first and twice that after the
 second, and then is that too, never "no access". Exit 3 when a read
 got GitHub's API rate limit (#1200: a 403 or 429 whose headers say no call
@@ -380,11 +381,13 @@ def _backoff():
 def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
     """LOGIN's role on REPO, read with the response's headers (`gh api -i`).
     A rate limit raises RateLimited; a denial, a 404 or a 422 is GitHub's
-    answer, no role (`none`). Anything else (a 5xx, a 401, no status line, a
-    200 that is no JSON object with a `role_name`) is no answer about anyone
-    (#1977): it is read again, ROLE_READS times in all, then raises
-    RuntimeError, never `none`. RUN and SLEEP stand in for subprocess.run
-    and time.sleep in the self-test."""
+    answer, no role (`none`), and so is a 200 whose `permission` is `none`
+    and whose `role_name` is the empty string (#2021). Anything else (a 5xx,
+    a 401, no status line, any other 200 that is no JSON object with a
+    `role_name`) is no answer about anyone (#1977): it is read again,
+    ROLE_READS times in all, then raises RuntimeError, never `none`. A
+    `permission` alone never gives a role. RUN and SLEEP stand in for
+    subprocess.run and time.sleep in the self-test."""
     env = dict(os.environ, DX_SERVER_TRIES=str(WRAPPER_TRIES))
     for tried in range(1, ROLE_READS + 1):
         out = run(["gh", "api", "-i", f"repos/{repo}/collaborators/{login}/permission"], capture_output=True, text=True, env=env)
@@ -404,6 +407,8 @@ def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
             role = data.get("role_name") if isinstance(data, dict) else None
             if role and isinstance(role, str):
                 return role
+            if role == "" and data.get("permission") == "none":
+                return "none"
             said = "its answer has no `role_name`" if isinstance(data, dict) else "its answer is no JSON object"
         failure = (f"HTTP {status}" if status else "no HTTP status") + (f": {said}" if said else "")
         if tried == ROLE_READS:
@@ -578,6 +583,14 @@ def self_test():
     for body in ("{}", '{"permission": "admin"}', '{"role_name": ""}', '{"role_name": 1}'):
         check(f"#1977: nor a 200 with no role in it: {body}", role_of(*[answered(body)] * 3), (("RuntimeError", f"{said}: HTTP 200: its answer has no `role_name`"), 3, [5, 10]))
     check("#1977: the role `none` is GitHub's answer, read once", role_of(answered('{"role_name": "none"}'), admin), ("none", 1, []))
+    roleless = answered('{"permission": "none", "role_name": ""}')
+    check("#2021: `permission` `none` with an empty `role_name` is GitHub's answer, no role, read once", role_of(roleless, admin), ("none", 1, []))
+    check("#2021: also after a read that got none", role_of(bad, roleless, admin), ("none", 2, [5]))
+    for body in ('{"permission": "none"}', '{"permission": "none", "role_name": null}', '{"permission": null, "role_name": ""}',
+                 *(f'{{"permission": "{p}", "role_name": ""}}' for p in ("read", "write", "admin"))):
+        check(f"#2021: any other 200 with no role in it is still no answer: {body}", role_of(*[answered(body)] * 3),
+              (("RuntimeError", f"{said}: HTTP 200: its answer has no `role_name`"), 3, [5, 10]))
+    check("#2021: a `role_name` with text is the role, whatever `permission` says", role_of(answered('{"permission": "none", "role_name": "triage"}')), ("triage", 1, []))
     check("#1977: a 401 is the token's, not the person's: no answer", role_of(*[failed_with("401 Unauthorized")] * 3), (("RuntimeError", f"{said}: HTTP 401: gh: HTTP 401"), 3, [5, 10]))
     check("#1977: a 403, a 404 and a 422 are answers: no role, read once",
           [role_of(failed_with(line), admin) for line in ("403 Forbidden", "404 Not Found", "422 Unprocessable Entity")], [("none", 1, [])] * 3)

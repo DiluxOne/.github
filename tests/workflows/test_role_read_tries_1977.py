@@ -130,6 +130,24 @@ def test_c4_github_s_answer_that_they_may_not_is_read_once(tmp_path):
         assert (ran.returncode, reads) == (1, 2), (had, ran.stdout, ran.stderr)
 
 
+def test_2021_permission_none_with_an_empty_role_name_is_no_access(tmp_path):
+    roleless = ok('{"permission": "none", "role_name": ""}')
+    for before in ([], [BAD]):
+        ran, reads = may(tmp_path, *before, roleless, role("admin"))
+        assert (ran.returncode, reads) == (1, len(before) + 1), (ran.stdout, ran.stderr)
+        assert "@ana has no access here" in ran.stdout
+        assert ran.stderr.count("::warning::") == len(before), ran.stderr
+
+
+def test_2021_any_other_200_without_a_role_is_still_no_answer(tmp_path):
+    for body in ('{"permission": "none"}', '{"permission": "none", "role_name": null}', '{"permission": "read", "role_name": ""}',
+                 '{"permission": "write", "role_name": ""}', '{"permission": "admin", "role_name": ""}'):
+        ran, reads = may(tmp_path, ok(body))
+        assert (ran.returncode, reads) == (2, 3), (body, ran.stdout, ran.stderr)
+        assert "@ana's role could not be read on 3 tries: HTTP 200" in ran.stdout
+        assert "no access" not in ran.stdout + ran.stderr
+
+
 def test_c5_the_rate_limit_ends_the_read_at_once(tmp_path):
     limits = (failed("403 Forbidden", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"),
               failed("429 Too Many Requests", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"))
