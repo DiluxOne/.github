@@ -386,7 +386,7 @@ def from_base(commits, text=PSALM, pushes=None):
 
 
 @pytest.mark.parametrize("requirement, to, want", [
-    ("^7.53.0", "7.54.0", MINOR), ("^7.53", "7.53.1", PATCH), ("~7.53.0", "7.53.4", PATCH), ("7.53.0", "7.54.0", MINOR), ("^7", "7.0.1", PATCH),
+    ("^7", "7.0.1", PATCH),
     ("^6.20", "7.4.0", MAJOR), ("^9.9", "10.0.0", MAJOR), ("1.2.3.4", "1.2.3.5", PATCH),
     # Below 1.0 Composer's `^` stops at the first number that is not 0: past it is a major.
     ("^0.4.0", "0.5.0", MAJOR), ("~0.4", "0.5.0", MAJOR), ("0.4.0", "0.5.0", MAJOR), ("^0.4", "1.0.0", MAJOR), ("^0.4.0", "0.4.1", PATCH),
@@ -453,10 +453,8 @@ def test_1943_with_no_reader_or_one_that_fails_the_type_is_unknown():
     assert from_base(good, RuntimeError("HTTP 502")) == (("", "a dependency it updates has no known type"), ["composer.json"])
 
 
-def test_1943_the_step_reads_the_manifest_at_the_base_and_merges_a_minor(tmp_path):
+def test_1943_the_step_reads_the_manifest_at_the_base(tmp_path):
     files = ["composer.json", "composer.lock"]
-    ran = decision(tmp_path / "minor", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files, composer=PSALM)
-    assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
     ran = decision(tmp_path / "major", commits=[bare(("vimeo/psalm", "8.0.0"))], files=files, composer=PSALM)
     assert merged(ran) == [] and "major version" in person_for(ran)[0]
     ran = decision(tmp_path / "zero", commits=[bare(("a/zero", "0.5.0"))], files=files, composer=requires({"a/zero": "^0.4.0"}))
@@ -466,6 +464,24 @@ def test_1943_the_step_reads_the_manifest_at_the_base_and_merges_a_minor(tmp_pat
     assert merged(ran) == [] and "no known type" in person_for(ran)[0]
     ran = decision(tmp_path / "base", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files, composer=PSALM, BASE="")
     assert merged(ran) == [] and "no known type" in person_for(ran)[0]
+
+
+# --- #1942: which type that is ---------------------------------------------
+COMPOSER = ["composer.json", "composer.lock"]
+
+
+@pytest.mark.parametrize("requirement, to, want", [
+    ("^7.53.0", "7.54.0", MINOR), ("^7.53", "7.54.0", MINOR), ("~7.53", "7.54.0", MINOR), ("~7.53.0", "7.54.0", MINOR), ("7.53.0", "7.54.0", MINOR),
+    ("^7.53.0", "7.54.3", MINOR), ("^7.53", "7.53.1", PATCH), ("~7.53.0", "7.53.4", PATCH), ("7.53.0", "7.53.1", PATCH)])
+def test_1942_c1_another_minor_or_patch_part_is_a_minor_or_a_patch(requirement, to, want):
+    for section in ("require", "require-dev"):
+        assert ap.composer_update_type("vimeo/psalm", to, json.dumps({section: {"vimeo/psalm": requirement}})) == want
+
+
+def test_1942_c1_the_step_merges_a_minor_with_no_person_asked(tmp_path):
+    ran = decision(tmp_path, commits=[bare(("vimeo/psalm", "7.54.0"))], files=COMPOSER, composer=PSALM)
+    assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
+    assert MINOR in ran.stdout
 
 
 def test_c4_no_permission_is_widened():
