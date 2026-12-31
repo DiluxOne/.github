@@ -3,7 +3,8 @@ When it closes as completed, what it blocked starts.
 
 depends.py reads a closed blocker's closing pull requests; with none, its
 sub-issues, each judged as a blocker: the parent is done when it is closed
-as completed and every part is done."""
+as completed and every part is done, a part closed as not planned aside:
+it counts for nothing."""
 import json
 import os
 import subprocess
@@ -51,6 +52,30 @@ def test_a_parent_done_through_its_parts_starts_what_it_blocked(tmp_path):
 def test_a_part_still_open_holds_it(tmp_path):
     got = blockers(tmp_path, [part(8), part(9, "open", None)])
     assert [(e["ref"], e["why"]) for e in got] == [("o/r#7", "open")]
+    assert next_step(got)["action"] == "wait"
+
+
+def test_a_dropped_part_counts_for_nothing(tmp_path):
+    got = blockers(tmp_path, [part(8), part(9, reason="not_planned")])
+    assert got == []
+    assert next_step(got)["action"] == "spec"
+
+
+def test_a_parent_whose_parts_were_all_dropped_starts_what_it_blocked(tmp_path):
+    got = blockers(tmp_path, [part(8, reason="not_planned"), part(9, reason="not_planned")])
+    assert got == []
+    assert next_step(got)["action"] == "spec"
+
+
+def test_a_part_still_open_beside_a_dropped_one_holds_it(tmp_path):
+    got = blockers(tmp_path, [part(8, reason="not_planned"), part(9, "open", None)])
+    assert [(e["ref"], e["why"]) for e in got] == [("o/r#7", "open")]
+    assert next_step(got)["action"] == "wait"
+
+
+def test_a_part_closed_as_a_duplicate_still_asks(tmp_path):
+    got = blockers(tmp_path, [part(8), part(9, reason="duplicate")])
+    assert [(e["ref"], e["why"], e["ask"]) for e in got] == [("o/r#7", "not planned", "o/r#7")]
     assert next_step(got)["action"] == "wait"
 
 
