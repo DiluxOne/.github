@@ -24,6 +24,11 @@
 # error, scripts/claude-token.py), `reset` (on wait) and `replace` (the
 # secrets Claude refused as expired, revoked or invalid). `invalid` fails
 # the step, naming them (C8).
+#
+# The CLI goes with the action's end. A job whose own script starts it (#2062,
+# autopilot.yml's `refute`) asks for `keep-cli: "true"`: it stays, its path in
+# the output `cli`, and is fetched for the API key alone too.
+# scripts/agent-keys.py holds what such a job may have.
 name: The Claude token
 description: Chooses the first loaded Claude token that answers, and gives the model's step only that one.
 inputs:
@@ -79,7 +84,14 @@ inputs:
     description: Secrets refused for their limit earlier in this job, "NAME[@RESET] ...", passed over without a call
     required: false
     default: ""
+  keep-cli:
+    description: "\"true\" leaves the CLI this action fetched, its path in the output `cli`, for a step that starts it itself (#2062)"
+    required: false
+    default: "false"
 outputs:
+  cli:
+    description: With keep-cli, the path of the CLI; empty when it could not be had
+    value: ${{ steps.choose.outputs.cli }}
   token:
     description: The chosen token's value (masked)
     value: ${{ steps.choose.outputs.token }}
@@ -115,7 +127,7 @@ runs:
     # called by its full path, never a `claude` the checkout or an earlier
     # step put on PATH.
     - id: cli
-      if: format('{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}', inputs.token-1, inputs.token-2, inputs.token-3, inputs.token-4, inputs.token-5, inputs.token-6, inputs.token-7, inputs.token-8, inputs.token-9, inputs.token-10) != ''
+      if: (inputs.keep-cli == 'true' && inputs.api-key != '') || format('{0}{1}{2}{3}{4}{5}{6}{7}{8}{9}', inputs.token-1, inputs.token-2, inputs.token-3, inputs.token-4, inputs.token-5, inputs.token-6, inputs.token-7, inputs.token-8, inputs.token-9, inputs.token-10) != ''
       shell: bash
       run: |
         set -uo pipefail
@@ -157,6 +169,7 @@ runs:
         API_KEY: ${{ inputs.api-key }}
         MODEL: ${{ inputs.model }}
         SKIP: ${{ inputs.skip }}
+        KEEP_CLI: ${{ inputs.keep-cli }}
         ACTION_PATH: ${{ github.action_path }}
       run: |
         # The runner's bash stops at a failing command (-e): every call that
@@ -209,7 +222,12 @@ runs:
         python3 "$script" choose --dir "$work/probes" --loaded "${loaded[*]:-}" --skip "${SKIP:-}" \
           $([ -n "${API_KEY:-}" ] && echo --api-key) --output "$result" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" || rc=$?
         rm -rf "$work/probes" "$work/home" "$work/cwd"
-        case "$cli" in */claude-cli.*/claude) rm -rf "${cli%/claude}" ;; esac
+        # #2062: a job that starts the CLI itself is given it as it is.
+        if [ "${KEEP_CLI:-}" = true ]; then
+          if [ -x "$cli" ]; then echo "cli=$cli" >> "$GITHUB_OUTPUT"; fi
+        else
+          case "$cli" in */claude-cli.*/claude) rm -rf "${cli%/claude}" ;; esac
+        fi
         if ! grep -q '^verdict=' "$result" 2> /dev/null; then
           # The script could not choose: the job goes on as before, with the
           # first loaded token (or the API key alone), never stopped by this.

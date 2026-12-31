@@ -36,7 +36,11 @@ name: Autopilot
 #                   agent hands the Spec over (#1007): one refused for its
 #                   threats section alone is asked for it once in the same
 #                   run; a second refusal, or an agent that ends after the
-#                   first, stops with the trigger's entry and match. A large Feature (#1357, policy/autonomy.yml `split:`) is split there into parts, each a sub-issue with its own pull request, by the `split` and `parts` jobs, and opens no draft of its own; so is any PRD of a repository whose AGENTS.md has a `## Repo family` section, among the repositories of its family (#1369: the draft job reads the family, the `parts` job opens each part in its own repository with a token scoped to them). Then it opens the draft pull request,
+#                   first, stops with the trigger's entry and match. Then the
+#                   `refute` job has agents that did not write the Spec try to
+#                   prove what it says of today's code false (#2062,
+#                   scripts/spec-refute.py): it changes nothing of the Spec
+#                   and the board says what they found. A large Feature (#1357, policy/autonomy.yml `split:`) is split there into parts, each a sub-issue with its own pull request, by the `split` and `parts` jobs, and opens no draft of its own; so is any PRD of a repository whose AGENTS.md has a `## Repo family` section, among the repositories of its family (#1369: the draft job reads the family, the `parts` job opens each part in its own repository with a token scoped to them). Then it opens the draft pull request,
 #                   labelled `autopilot`: the Spec as a checklist, one box per
 #                   criterion. Then the agent works the criteria in order,
 #                   one commit each, each box ticked only once a commit names
@@ -269,7 +273,7 @@ name: Autopilot
 #
 # The agent holds no key (#287). A shell in a job that holds a secret can
 # read it out of the runner's memory, whatever the token's scope, so the
-# agent runs in jobs of its own (`spec`, `work`) that hold only the Claude
+# agent runs in jobs of its own (`spec`, `work`; `refute`'s only read) that hold only the Claude
 # subscription and the job's own token, which can only read this
 # repository. It commits locally and leaves what it would do on GitHub (a
 # decision, a ticked box, the credits, ready, a question, a stop, a reply to
@@ -611,6 +615,10 @@ jobs:
       # The test repository's fixed change (#563, kinds/engine-test/pack.yml
       # `autopilot: fixed-change`): `true`, and no model is called.
       fixed: ${{ steps.task.outputs.fixed }}
+      # #2062: whether agents check what the Spec says of the code (the job
+      # `refute`), and what is left of that check's cap for this issue.
+      refute: ${{ steps.refute.outputs.refute || 'false' }}
+      refute-usd: ${{ steps.refute.outputs.refute-usd || '0' }}
       # The engine every later job clones (#1274).
       engine: ${{ steps.engine.outputs.ref }}
     steps:
@@ -1951,6 +1959,23 @@ jobs:
           ANSWERS="$RUNNER_TEMP/answers.md" python3 .dx-central/scripts/autopilot.py criteria-edit
           ANSWERS="$RUNNER_TEMP/answer-documents.md" python3 .dx-central/scripts/autopilot.py prompt work > "$DX_IO/prompt.md"
 
+      # #2062: only a start that writes its Spec with a model has one to
+      # check. The cap is the policy's less what the issue's earlier starts
+      # spent (`refute_usd` on its board). It decides nothing of the run: an
+      # engine without the script, or one that fails, checks nothing.
+      - name: Whether the Spec's facts are checked (#2062)
+        id: refute
+        if: steps.may.outputs.go == 'true' && steps.what.outputs.mode == 'start' && steps.what.outputs.spec != 'present' && steps.task.outputs.fixed != 'true'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ steps.what.outputs.issue }}
+          REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
+        run: |
+          set -euo pipefail
+          [ -f .dx-central/scripts/spec-refute.py ] || { echo "This engine does not check what a Spec says of the code."; exit 0; }
+          python3 .dx-central/scripts/spec-refute.py plan
+
       - name: Hand it to the agent
         if: steps.may.outputs.go == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -2000,6 +2025,9 @@ jobs:
       # #1400: the model's limit with more tokens loaded: the end writes a
       # wait that has already passed.
       token-short: ${{ steps.spec-switch.outputs.short }}
+      # #2062: the commit the Spec is written on, said before its agent
+      # starts, for the `refute` job.
+      commit: ${{ steps.tree.outputs.commit }}
     steps:
       # The working tree, with the job's token, which only reads; nothing
       # keeps it. A reproduced bug's test was written from an outsider's
@@ -2007,6 +2035,7 @@ jobs:
       # working tree, before any file is written, so the repository's own
       # tests cannot pick it up; the agent runs it only in the sandbox.
       - name: The working tree
+        id: tree
         env:
           TOKEN: ${{ github.token }}
           BRANCH: ''
@@ -2024,6 +2053,7 @@ jobs:
           if [ -n "$BRANCH" ]; then git checkout -q -B "$BRANCH" "origin/$BRANCH"; else git checkout -q -B "$DEFAULT" "origin/$DEFAULT"; fi
           git config user.name "$DX_BOT_LOGIN"
           git config user.email "$DX_BOT_ID+$DX_BOT_LOGIN@users.noreply.github.com"
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: The organisation's scripts and policy
         id: central
@@ -2170,10 +2200,132 @@ jobs:
           f="${DX_RATE_NOTE:-}"
           if [ -n "$f" ] && [ -s "$f" ]; then echo "reset=$(tr -dc 0-9 < "$f" | cut -c1-12)" >> "$GITHUB_OUTPUT"; fi
 
+  # --- start: what the Spec says of the code, checked by others (#2062) -----
+  # Agents that did not write the Spec try to prove what it says of today's
+  # code false (scripts/spec-refute.py), at the commit it was written on: one
+  # finds the claims its facts leave out, then others take three items each
+  # at most, one agent after another, within the issue's cap
+  # (policy/autonomy.yml `budgets-usd.spec-refutation`). They only read, start
+  # from the script with the CLI the token's chooser fetched (`keep-cli`), and
+  # hold one token of the model's (scripts/agent-keys.py). It reports alone:
+  # the author's entry goes to this job's outbox before any agent starts, and
+  # nothing after it touches that file, so an agent, a token or a script that
+  # fails leaves the Spec as written and its items as not checked. An outbox
+  # with a stop, or with no Spec, is left to `draft` as it is (`took`).
+  refute:
+    name: Autopilot · the Spec's facts
+    needs: [where, prep, spec]
+    if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.refute == 'true' && needs.spec.result == 'success' }}
+    runs-on: ${{ (vars.DX_RUNNER_HEAVY != '' && needs.where.outputs.github-hosted == 'false') && fromJSON(vars.DX_RUNNER_HEAVY) || 'ubuntu-latest' }}
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    outputs:
+      took: ${{ steps.take.outputs.took }}
+    steps:
+      - name: The organisation's scripts and policy
+        env:
+          REF: ${{ needs.prep.outputs.engine || inputs.central-ref || job.workflow_sha }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          git init -q .dx-central && dx_retry git -C .dx-central fetch -q --depth 1 https://github.com/DiluxOne/.github "$REF" && git -C .dx-central checkout -q FETCH_HEAD
+          test ! -f .dx-central/scripts/config-overlay.sh || bash .dx-central/scripts/config-overlay.sh
+          test -d .dx-central/scripts || { echo "::error::The central scripts could not be fetched from DiluxOne/.github (github.com could not be reached after 5 tries); nothing of this job ran."; exit 1; }
+
+      # No step here calls GitHub's API; as in every job, a script finds the
+      # gh that waits (#925).
+      - name: The waiting gh (#925)
+        env:
+          TIMEOUT: 25
+        run: test ! -f .dx-central/scripts/gh-wait.sh || bash .dx-central/scripts/gh-wait.sh --install "$TIMEOUT"
+
+      # The PRD, as prep left it for the Spec's agent.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: autopilot-in-spec
+          path: .dx-io
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          name: autopilot-out-spec
+          path: .dx-out-spec
+
+      - name: The author's Spec
+        id: take
+        run: python3 .dx-central/scripts/spec-refute.py take .dx-out-spec/outbox.jsonl .dx-out || echo "took=false" >> "$GITHUB_OUTPUT"
+
+      # That commit alone, with the job's token, which only reads and which
+      # nothing keeps. A reproduced bug's test stays out of the tree, as in
+      # `spec`.
+      - name: The tree of the Spec's commit
+        id: tree
+        if: steps.take.outputs.took == 'true'
+        continue-on-error: true
+        env:
+          TOKEN: ${{ github.token }}
+          COMMIT: ${{ needs.spec.outputs.commit }}
+          REPRO_TEST: ${{ needs.prep.outputs.repro-test }}
+        run: |
+          set -euo pipefail
+          # GitHub's network may drop for a moment (#1329): 5 tries, 10 to 80 s apart.
+          dx_retry() { local t; for t in 1 2 3 4 5; do "$@" && return 0; [ "$t" = 5 ] || { echo "::warning::A fetch from github.com failed (try $t of 5): trying again in $((5 << t)) s."; sleep $((5 << t)); }; done; return 1; }
+          rm -rf tree && git init -q tree
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          dx_retry git -C tree -c "http.extraheader=$auth" fetch -q --depth 1 "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" "$COMMIT"
+          if [ -n "$REPRO_TEST" ]; then git -C tree sparse-checkout set --no-cone '/*' "!/$REPRO_TEST"; fi
+          git -C tree checkout -q --detach "$COMMIT"
+
+      - name: The Claude token (#1400)
+        id: token
+        if: steps.tree.outcome == 'success' && needs.prep.outputs.refute-usd != '0'
+        continue-on-error: true
+        uses: ./.dx-central/.github/actions/claude-token
+        with:
+          token-1: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          token-2: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_2 }}
+          token-3: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_3 }}
+          token-4: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_4 }}
+          token-5: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_5 }}
+          token-6: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_6 }}
+          token-7: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_7 }}
+          token-8: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_8 }}
+          token-9: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_9 }}
+          token-10: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_10 }}
+          api-key: ${{ secrets.ANTHROPIC_API_KEY }}
+          model: claude-sonnet-5-5
+          keep-cli: "true"
+
+      - name: Agents check what it says of the code
+        id: check
+        if: steps.tree.outcome == 'success' && steps.token.outcome != 'failure' && steps.token.outputs.verdict != 'wait'
+        continue-on-error: true
+        timeout-minutes: 20
+        env:
+          DX_CLAUDE: ${{ steps.token.outputs.cli }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.token.outputs.token }}
+          ANTHROPIC_API_KEY: ${{ steps.token.outputs.api-key }}
+          DX_REFUTE_LOG: ${{ github.workspace }}/.dx-out/refute.log
+          REFUTE_USD: ${{ needs.prep.outputs.refute-usd }}
+        run: python3 .dx-central/scripts/spec-refute.py run --tree tree --io .dx-io --out .dx-out
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.take.outputs.took == 'true'
+        with:
+          name: autopilot-out-refute
+          path: .dx-out
+          include-hidden-files: true
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
   # --- start: the Spec on the issue, and the draft, with the key ------------
   draft:
     name: Autopilot · the draft
-    needs: [prep, spec]
+    needs: [prep, spec, refute]
     if: ${{ !cancelled() && needs.prep.outputs.go == 'true' && needs.prep.outputs.mode == 'start' }}
     runs-on: ubuntu-latest # fresh: it holds the key beside an agent's work (#287)
     timeout-minutes: 15
@@ -2365,7 +2517,18 @@ jobs:
           eof="EOF_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
           { echo "view<<$eof"; cat "$RUNNER_TEMP/family-compat.json"; echo; echo "$eof"; } >> "$GITHUB_OUTPUT"
 
+      # #2062: the Spec as `refute` handed it on, when it checked one; else
+      # its author's own outbox. A `refute` job that was lost leaves neither:
+      # nothing is applied, and the draft step says so.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.refute.result == 'success' && needs.refute.outputs.took == 'true'
+        continue-on-error: true
+        with:
+          name: autopilot-out-refute
+          path: .dx-out
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.refute.result == 'skipped' || (needs.refute.result == 'success' && needs.refute.outputs.took != 'true')
         continue-on-error: true
         with:
           name: autopilot-out-spec
@@ -2382,6 +2545,15 @@ jobs:
           git config user.name "$DX_BOT_LOGIN"
           git config user.email "$DX_BOT_ID+$DX_BOT_LOGIN@users.noreply.github.com"
           python3 .dx-central/scripts/autopilot.py apply .dx-out/outbox.jsonl spec,stop || true
+
+      # #2062: what the agents confirmed, what they did not, and what they
+      # spent (`spec_facts`, `refute_usd`).
+      - name: The check of its facts, on the board (#2062)
+        if: needs.refute.result == 'success' && needs.refute.outputs.took == 'true'
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NUMBER: ${{ needs.prep.outputs.issue }}
+        run: python3 .dx-central/scripts/spec-refute.py board .dx-out || echo "::warning::#$NUMBER's board could not say what the check of the Spec's facts found."
 
       - name: The Spec (G3), sealed, and the draft pull request
         id: draft
@@ -2401,8 +2573,15 @@ jobs:
           REPO_AUTONOMY: ${{ runner.temp }}/repo-autonomy.yml
           # #1369: none, yes ($RUNNER_TEMP/family.json) or failed.
           FAMILY_READ: ${{ steps.family.outputs.read }}
+          REFUTE_LOST: ${{ needs.refute.result != 'success' && needs.refute.result != 'skipped' }}
         run: |
           set -euo pipefail
+          # #2062: the Spec was in the hands of a job that was lost: nothing
+          # of it was applied, and the sweep runs that job again when it was
+          # the infrastructure's failure (#1062 C4).
+          if [ "${REFUTE_LOST:-}" = true ]; then
+            echo "why=The job that checks what the Spec says of the code (the Spec's facts) ended before it handed the Spec on, so the Spec was not applied and the draft pull request is not opened." >> "$GITHUB_OUTPUT"; exit 0
+          fi
           gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/body.md"
           stopped=$(gh issue view "$NUMBER" --repo "$GITHUB_REPOSITORY" --json comments --jq '[.comments[] | select((.body | startswith("<!-- dx-autopilot-stop -->")) and (.author.login | test("^(app/)?" + env.DX_BOT_APP + "(\\[bot\\])?$")) and .createdAt >= env.STARTED)] | length')
           if [ "$stopped" != 0 ]; then echo "The agent stopped after the Spec; it said why on the issue."; exit 0; fi
@@ -3875,7 +4054,7 @@ jobs:
   # --- every mode: the agent's work on GitHub, and the verdict --------------
   apply:
     name: Autopilot (${{ inputs.mode }}) · apply and end
-    needs: [prep, spec, draft, work, verify]
+    needs: [prep, spec, refute, draft, work, verify]
     if: ${{ always() && needs.prep.outputs.go == 'true' }}
     runs-on: ubuntu-latest # fresh: it holds the key beside an agent's work (#287)
     timeout-minutes: 30
@@ -3949,6 +4128,14 @@ jobs:
         with:
           name: autopilot-out-spec
           path: .dx-out-spec
+
+      # #2062: the transcript of the agents that checked the Spec's facts.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.refute.outputs.took == 'true'
+        continue-on-error: true
+        with:
+          name: autopilot-out-refute
+          path: .dx-out-refute
 
       # #673: what `verify` found, read as data: its verdict, and the last
       # lines of the output, scrubbed, for the agent's next run.
@@ -4333,6 +4520,9 @@ jobs:
           # (#1439 C3).
           SPEC_RESULT: ${{ needs.spec.result }}
           SPEC_AGENT: ${{ needs.spec.outputs.outcome }}
+          # #2062: the job that checks the Spec's facts fails only when it is
+          # lost: what its agents do never fails it.
+          REFUTE_RESULT: ${{ needs.refute.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           VERIFY_VERDICT: ${{ needs.verify.outputs.verdict }}
           # A Spec already on the issue is not written again (#535): no
@@ -4342,7 +4532,7 @@ jobs:
           # accepted could not be read and nothing was pushed.
           WHY: ${{ needs.draft.outputs.why || steps.applied.outputs.why }}
           # A job that failed is reported as itself (#561), not as silence.
-          FAILED: ${{ needs.spec.result == 'failure' && 'spec' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '') && 'work' || '' }}
+          FAILED: ${{ needs.spec.result == 'failure' && 'spec' || needs.refute.result == 'failure' && 'refute' || needs.draft.result == 'failure' && 'draft' || (needs.work.result == 'failure' && needs.work.outputs.outcome != '') && 'work' || '' }}
           HELD: ${{ needs.draft.outputs.held || steps.applied.outputs.held }}
           # #1357: the issue is split into parts: no draft, and no stop.
           SPLIT: ${{ needs.draft.outputs.split }}
@@ -4359,6 +4549,9 @@ jobs:
           # model refused for its usage limit waits for the reset, free,
           # and a fix round's count goes back to ROUND - 1.
           SPEC_LOG: .dx-out-spec/transcript/1-spec.json
+          # #2062: and what the check of its facts cost, in the issue's
+          # `cost_usd` with the others.
+          REFUTE_LOG: .dx-out-refute/refute.log
           # #1400: a limit with more tokens loaded: the next run takes the next.
           TOKEN_SHORT: ${{ needs.work.outputs.token-short || needs.spec.outputs.token-short }}
           ROUND: ${{ needs.prep.outputs.round }}
@@ -4432,10 +4625,10 @@ jobs:
           STARTED: ${{ needs.prep.outputs.started }}
         run: |
           found=false
-          for f in .dx-out-spec/transcript/*.json .dx-out/transcript/*.json; do
+          for f in .dx-out-spec/transcript/*.json .dx-out-refute/refute.log .dx-out/transcript/*.json; do
             [ -f "$f" ] || continue
             found=true
-            case "$f" in *spec*) t="The autopilot's run: the Spec" ;; *) t="The autopilot's run: the work" ;; esac
+            case "$f" in *refute.log) t="The autopilot's run: the check of the Spec's facts" ;; *spec*) t="The autopilot's run: the Spec" ;; *) t="The autopilot's run: the work" ;; esac
             python3 .dx-central/scripts/autopilot.py account "$f" "$t" >> "$GITHUB_STEP_SUMMARY"
           done
           [ "$found" = true ] || printf '## The autopilot'"'"'s run\n\nThe agent did not run.\n' >> "$GITHUB_STEP_SUMMARY"
@@ -4443,7 +4636,7 @@ jobs:
           # agent's tokens, from the same transcripts.
           if [ -f .dx-central/scripts/model-cache.py ]; then
             args=()
-            for f in .dx-out-spec/transcript/*.json .dx-out/transcript/*.json; do
+            for f in .dx-out-spec/transcript/*.json .dx-out-refute/refute.log .dx-out/transcript/*.json; do
               [ -f "$f" ] && args+=(--log "$(basename "$f" .json)=$f")
             done
             python3 .dx-central/scripts/model-cache.py summary --title "The autopilot's cost" --started "$STARTED" "${args[@]}" >> "$GITHUB_STEP_SUMMARY" || true

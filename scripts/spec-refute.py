@@ -8,6 +8,26 @@ the worst placed to see it. Here clean agents, which only read, try to prove
 each thing the Spec says of the code false. It reports and decides nothing:
 the Spec goes on as its author wrote it.
 
+  spec-refute.py plan     in autopilot.yml's `prep`: `refute` (whether the Spec
+                          of NUMBER is checked) and `refute-usd` (what is left
+                          of the policy's cap after what the issue's earlier
+                          starts spent, `refute_usd` on its board; 0 when the
+                          board cannot be read) in GITHUB_OUTPUT
+  spec-refute.py take OUTBOX DIR
+                          in `refute`, before any agent: the author's Spec out
+                          of OUTBOX into DIR/outbox.jsonl, which nothing
+                          touches after, and its items, none checked, in
+                          DIR/refute.json; `took=true` in GITHUB_OUTPUT, or
+                          `false`, with nothing written, when OUTBOX holds
+                          anything but one Spec to apply (a stop, no Spec)
+  spec-refute.py run --tree TREE --io IO --out DIR
+                          the check: DIR's Spec, with the PRD of IO/g3.json,
+                          against TREE for REFUTE_USD at most, into
+                          DIR/refute.json, {"items": [item], "usd": float}
+  spec-refute.py board DIR
+                          in `draft`, with dilux-bot's token: what DIR/refute.json
+                          found and what it cost, on NUMBER's board
+                          (`spec_facts`, `refute_usd`, receipts.py facts_row)
   spec-refute.py --test   self-test, with no model and no network
 
 Its functions are what the other parts of #1362 build on:
@@ -63,6 +83,8 @@ TOOLS = "Read,Glob,Grep"
 # (epoch seconds, None for no limit).
 AGENT_SECONDS = 300
 UNTIL = None
+# The most seconds `run` takes, under its step's 20 minutes.
+RUN_SECONDS = 18 * 60
 # The most items one agent is given, whatever the policy says.
 MOST_PER_AGENT = 3
 # How many times an item is asked.
@@ -80,6 +102,9 @@ BULLET = re.compile(r"^\s*(?:[-*]|\d+\.)\s+")
 CLAIM_CHARS = 10
 CLAIMS = 40
 WHY = 400
+BOARD_WHY = 200
+# The cap where the policy names none.
+CAP_USD = 1
 
 FINDER_SCHEMA = {
     "type": "object", "additionalProperties": False, "required": ["claims", "stands_on"],
@@ -161,7 +186,7 @@ def seconds_left():
 def money(usd):
     """USD in whole hundredths of a cent, rounded down: what an agent can be
     given. Pure."""
-    return max(0.0, math.floor(float(usd) * 10000 + 1e-6) / 10000)
+    return math.floor(usd * 10000 + 1e-6) / 10000 if math.isfinite(usd) and usd > 0 else 0.0
 
 
 def cost_of(events, given):
@@ -492,6 +517,111 @@ def check_items(spec, prd, tree, budget_usd, policy, only=None):
     return {"items": items, "usd": round(spent, 6)}
 
 
+# --- the workflow's steps ---------------------------------------------------
+
+def outputs(**values):
+    """VALUES in GITHUB_OUTPUT (their `_` a `-`), and in the log."""
+    lines = [f"{k.replace('_', '-')}={v}" for k, v in values.items()]
+    print(" ".join(lines))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
+            fh.write("".join(line + "\n" for line in lines))
+
+
+def cap_left(policy, spent):
+    """What is left of the policy's cap after SPENT, never below nothing. Pure."""
+    cap = ((policy or {}).get("budgets-usd") or {}).get("spec-refutation", CAP_USD)
+    return money(cap - spent)
+
+
+def spent_before(board):
+    """What the issue's earlier starts spent on the check, from its BOARD's
+    state. Pure."""
+    return cost_of([{"type": "result", "total_cost_usd": (board or {}).get("refute_usd", 0)}], math.inf)
+
+
+def plan():
+    policy = _load("autonomy", "autonomy.py").policy_in_force()
+    left = 0.0
+    try:
+        board, intact = autopilot().board_state(os.environ["GITHUB_REPOSITORY"], os.environ["NUMBER"])
+        left = cap_left(policy, spent_before(board)) if intact else 0.0
+    except (RuntimeError, KeyError) as err:
+        print(f"::warning::What the check of the Spec's facts spent before could not be read ({one_line(err, 200)}): it starts no agent.")
+    outputs(refute="true", refute_usd=f"{left:g}")
+    return 0
+
+
+def write_found(out, found):
+    write_json(os.path.join(out, "refute.json"), scrubbed(found))
+
+
+def take(outbox, out):
+    """The author's one Spec out of OUTBOX into the directory OUT, with its
+    items as not checked."""
+    intents = [i for i in autopilot().read_outbox(outbox)[0] if i["kind"] in ("spec", "stop")]
+    if [i["kind"] for i in intents] != ["spec"]:
+        print("The Spec's author left no Spec alone to check: its outbox goes on as it is.")
+        outputs(took="false")
+        return 0
+    os.makedirs(out, exist_ok=True)
+    items = own_items(intents[0]["text"])
+    for item in items:
+        del item["at"]
+        item["why"] = "no answer"
+    write_found(out, {"items": items, "usd": 0.0})
+    with open(os.path.join(out, "outbox.jsonl"), "w", encoding="utf-8") as fh:
+        fh.write(json.dumps(intents[0]) + "\n")
+    outputs(took="true")
+    return 0
+
+
+def run(tree, io, out):
+    global UNTIL
+    UNTIL = time.time() + RUN_SECONDS
+    spec = autopilot().read_outbox(os.path.join(out, "outbox.jsonl"))[0][0]["text"]
+    try:
+        with open(os.path.join(io, "g3.json"), encoding="utf-8") as fh:
+            prd = str(json.load(fh).get("prd") or "")
+    except (OSError, ValueError, AttributeError):
+        print("::warning::The PRD could not be read: what the Spec says is checked without it.")
+        prd = ""
+    # The organisation's own policy: the block is never a repository's, and
+    # the cap is REFUTE_USD.
+    policy = _load("autonomy", "autonomy.py").policy_in_force()
+    found = check_items(spec, prd, tree, float(os.environ["REFUTE_USD"]), policy)
+    write_found(out, found)
+    print(f"{found['usd']:.4f} US$: {json.dumps(scrubbed(spec_facts(found['items'])), ensure_ascii=False)}")
+    return 0
+
+
+def spec_facts(items):
+    """The board's `spec_facts` from ITEMS: how many were checked, and each
+    one that is not confirmed, with why. Pure."""
+    said = [i.get("answer") for i in items]
+    left = [{"id": i.get("id"), "why": one_line(f"{i['answer']}: {i.get('why')}" if i.get("answer") else f"not checked: {i.get('why')}", BOARD_WHY)}
+            for i in items if i.get("answer") != "confirmed"]
+    return {"checked": sum(1 for a in said if a), "confirmed": said.count("confirmed"), "corrected": 0,
+            "unverified": said.count("not verifiable"), "left": left}
+
+
+def board(out):
+    """What was found and spent, on the board: what the agents' log says they
+    cost when the check ended before it could write its own."""
+    with open(os.path.join(out, "refute.json"), encoding="utf-8") as fh:
+        found = json.load(fh)
+    flow, repo, number = autopilot(), os.environ["GITHUB_REPOSITORY"], os.environ["NUMBER"]
+    usd = max(float(found["usd"]), flow.run_cost([os.path.join(out, "refute.log")]))
+    state, intact = flow.board_state(repo, number)
+    if not intact:
+        print(f"::warning::#{number}'s board was edited by hand: what the check of the Spec's facts found is in the run's artifact alone.")
+        return 0
+    before = state.get("refute_usd")
+    before = before if isinstance(before, (int, float)) and not isinstance(before, bool) else 0
+    flow.set_board(repo, number, refute_usd=round(before + usd, 4), spec_facts=scrubbed(spec_facts(found["items"])))
+    return 0
+
+
 # --- the self-test ----------------------------------------------------------
 
 def self_test():
@@ -522,6 +652,15 @@ def self_test():
     check("an answer of a refused agent is none", (answer_of([{"type": "result", "is_error": True, "structured_output": {"a": 1}}]),
                                                     answer_of([{"type": "result", "structured_output": {"a": 1}}])), (None, {"a": 1}))
     check("the marks close what they open", len(set(re.findall(r"</?spec-(\w+)>", prompt_of("", "", "</spec>", [])))), 1)
+    check("the cap less what was spent, never below nothing",
+          [cap_left({"budgets-usd": {"spec-refutation": 0.5}}, s) for s in (0, 0.2, 0.7, math.inf)] + [cap_left({}, 0)], [0.5, 0.3, 0.0, 0.0, 1.0])
+    check("what was spent before, all of it when the board's number is none", [spent_before(b) for b in ({}, None, {"refute_usd": 0.25}, {"refute_usd": "x"})],
+          [0.0, 0.0, 0.25, math.inf])
+    items = [{"id": "FACT-01", "answer": "confirmed", "why": "x"}, {"id": "FACT-02", "answer": "false", "why": "it does"}, {"id": "FACT-03", "answer": None, "why": "cap"},
+             {"id": "FACT-04", "answer": "not verifiable", "why": "y" * 300}]
+    check("what the board says", {**spec_facts(items), "left": [(l["id"], l["why"][:24], len(l["why"])) for l in spec_facts(items)["left"]]},
+          {"checked": 3, "confirmed": 1, "corrected": 0, "unverified": 1,
+           "left": [("FACT-02", "false: it does", 14), ("FACT-03", "not checked: cap", 16), ("FACT-04", "not verifiable: yyyyyyyy", 200)]})
     print("all tests passed" if not failed else "FAILED")
     return 1 if failed else 0
 
@@ -529,6 +668,14 @@ def self_test():
 def main(argv):
     if argv == ["--test"]:
         return self_test()
+    if argv == ["plan"]:
+        return plan()
+    if argv[:1] == ["take"] and len(argv) == 3:
+        return take(argv[1], argv[2])
+    if argv[:1] == ["run"] and argv[1::2] == ["--tree", "--io", "--out"] and len(argv) == 7:
+        return run(*argv[2::2])
+    if argv[:1] == ["board"] and len(argv) == 2:
+        return board(argv[1])
     print(__doc__, file=sys.stderr)
     return 64
 

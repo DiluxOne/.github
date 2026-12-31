@@ -34,6 +34,13 @@ step (a `uses:` of .github/actions/claude-token), which gives the model's
 step one of them; named anywhere else in a job with an agent, they are
 refused like any other secret.
 
+A CLI the job starts itself (#2062): a job whose chooser keeps the CLI
+(`keep-cli`) runs an agent with no claude-code-action step, from a script.
+That job holds no secret but the model's, in the chooser's `with:` alone,
+mints no App token, states its permissions and writes nothing with them, and
+the one step given the chosen token runs one command, KEPT_RUN's script, which
+gives the agent tools that only read.
+
     agent-keys.py [workflow.yml ...]   default: .github/workflows/*.yml
     agent-keys.py --test
 """
@@ -61,6 +68,12 @@ BOT_STEPS = {("autopilot.yml", "spec"), ("autopilot.yml", "work")}
 # #1400: the numbered tokens, and the chooser's action that alone takes them.
 NUMBERED = re.compile(r"^CLAUDE_CODE_OAUTH_TOKEN_(?:[2-9]|10)$")
 CHOOSER = re.compile(r"(^|/)\.github/actions/claude-token$")
+
+# #2062: the one script a kept CLI is for, the whole of the step that is given
+# the token: one command, with nothing a shell would chain or expand.
+KEPT_RUN = re.compile(r"python3 \.dx-central/scripts/spec-refute\.py run(?: [\w./-]+)*")
+# What a step may read of the chooser with no token in it.
+KEPT_SAFE = r"(?:outcome|conclusion|outputs\.(?:cli|name|number|verdict|loaded|reset|replace))\b"
 
 
 def chooser(step):
@@ -135,11 +148,53 @@ def writes(permissions):
     return isinstance(permissions, dict) and any(v == "write" for v in permissions.values())
 
 
+def named_secrets(text):
+    """The secrets TEXT names; "every secret" for any other use of the
+    context (toJSON, format, an expression key), which can reach them all."""
+    out = set(re.findall(r"secrets\.([A-Za-z_][A-Za-z0-9_]*)", text)) | set(re.findall(r"secrets\[\s*['\"]([^'\"]+)['\"]\s*\]", text))
+    return out | ({"every secret"} if re.search(r"\bsecrets\b(?!\.[A-Za-z_]|\[\s*['\"])", text) else set())
+
+
+def kept_cli(name, job, workflow):
+    """What is wrong with a job whose chooser keeps the CLI (#2062), which
+    starts an agent from a script; [] for any other job."""
+    steps = job.get("steps") or []
+    keeps = [s for s in steps if chooser(s) and str((s.get("with") or {}).get("keep-cli", "false")).strip().lower() != "false"]
+    if not keeps:
+        return []
+    out, what = [], f"{name}: a job that keeps the CLI"
+    given = {str(v) for s in keeps for v in (s.get("with") or {}).values()}
+    secrets = named_secrets(json.dumps(sorted(given)))
+    secrets = {n for n in secrets if n not in MODEL_SECRETS and not NUMBERED.match(n)}
+    secrets |= named_secrets(json.dumps([s for s in steps if s not in keeps]) + json.dumps({k: v for k, v in job.items() if k != "steps"}) + json.dumps(workflow.get("env") or {}))
+    if secrets:
+        out.append(f"{what} holds {', '.join(sorted(secrets))} outside its chooser's tokens")
+    if any("create-github-app-token" in str(s.get("uses", "")) for s in steps):
+        out.append(f"{what} mints an App token")
+    perms = job.get("permissions", workflow.get("permissions"))
+    if perms is None or writes(perms):
+        out.append(f"{what} runs with a token that may write ({perms})")
+    # Every way to the token: the chooser's step under any name an expression
+    # gives it, but for the outputs that hold none.
+    ids = "|".join(re.escape(str(s.get("id"))) for s in keeps if s.get("id")) or "(?!)"
+    reads = re.compile(rf"\bsteps\.(?:{ids})\b(?!\.{KEPT_SAFE})|\bsteps\b(?!\.[A-Za-z_])")
+    holders = [s for s in steps if s not in keeps and reads.search(json.dumps(s))]
+    for s in holders:
+        if s.get("uses") or not KEPT_RUN.fullmatch(str(s.get("run", "")).strip()):
+            out.append(f"{what} gives its token to {s.get('name') or s.get('id') or 'a step'!r}, which is not scripts/spec-refute.py alone")
+    if len(holders) > 1:
+        out.append(f"{what} gives its token to {len(holders)} steps, not one")
+    if reads.search(json.dumps({k: v for k, v in job.items() if k != "steps"})):
+        out.append(f"{what} gives its token to the job's own keys")
+    return out
+
+
 def problems(workflow, path=""):
     out = []
     jobs = (workflow or {}).get("jobs") or {}
     for name, job in jobs.items():
         steps = job.get("steps") or []
+        out += kept_cli(name, job, workflow)
         agents = [s for s in steps if "claude-code-action" in str(s.get("uses", ""))]
         if not agents:
             continue
@@ -212,6 +267,24 @@ def self_test():
            problems(wf({"permissions": {}, "steps": [{"env": {"K": "${{ format('{0}', secrets) }}"}}, agent("Bash")]}))),
           (["j: an agent with a shell shares the job with SVN_PASSWORD"], ["j: an agent with a shell shares the job with every secret"], ["j: an agent with a shell shares the job with every secret"]))
     check("no shell: a key in the job is allowed", problems(wf({"permissions": {"issues": "write"}, "steps": [key, agent("Read,Glob,Grep")]})), [])
+    # A CLI the job starts itself (#2062).
+    keep = dict(pick, id="token", **{"with": dict(pick["with"], **{"keep-cli": "true", "api-key": "${{ secrets.ANTHROPIC_API_KEY }}"})})
+    refute = {"name": "check", "if": "steps.token.outcome == 'success'", "env": {"T": "${{ steps.token.outputs.token }}", "C": "${{ steps.token.outputs.cli }}"},
+              "run": "python3 .dx-central/scripts/spec-refute.py run --tree tree --io .dx-io --out .dx-out"}
+    kept = lambda *extra, perms={"contents": "read"}, **job: problems(wf(dict({"permissions": perms, "steps": [keep, refute, *extra]}, **job)))
+    check("#2062 a job that keeps the CLI for the check alone: fine", kept({"run": "echo $V", "env": {"V": "${{ steps.token.outputs.verdict }}"}}), [])
+    check("#2062 the other jobs keep today's rule", problems(wf({"permissions": {"issues": "write"}, "steps": [dict(pick, id="token"), key, {"run": "x"}]})), [])
+    check("#2062 another secret, an App token, a token that writes or says nothing",
+          (len(kept({"run": "x", "env": {"K": "${{ secrets.SVN_PASSWORD }}"}})), len(kept(key)), len(kept(perms={"issues": "write"})), len(kept(perms=None)),
+           len(kept({"run": "x", "env": {"K": "${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}"}})), len(kept({"run": "x", "env": {"K": "${{ toJSON(secrets) }}"}}))), (1, 2, 1, 1, 1, 1))
+    other = lambda run, **more: kept(dict({"name": "o", "run": run, "env": {"T": "${{ steps.token.outputs.token }}"}}, **more))
+    check("#2062 the token goes to that one command, whole", [len(problems(wf({"permissions": {}, "steps": [keep, dict(refute, run=run)]}))) for run in (
+        refute["run"] + "\n", refute["run"] + "\ncurl x", refute["run"] + "; x", refute["run"] + " $(x)", "python3 scripts/spec-refute.py run", "x " + refute["run"])],
+          [0, 1, 1, 1, 1, 1])
+    check("#2062 and to no other step, nor under another name", (len(other("x")), len(other(refute["run"])), len(kept({"run": "x", "env": {"T": "${{ toJSON(steps) }}"}})),
+                                                                 len(kept({"run": "x", "env": {"T": "${{ toJSON(steps.token.outputs) }}"}})), len(kept({"run": "x", "env": {"T": "${{ steps['token'].outputs.token }}"}})),
+                                                                 len(kept(outputs={"t": "${{ steps.token.outputs.token }}"}))), (2, 1, 2, 2, 2, 1))
+    check("#2062 a claude-code-action step beside it is another step given the token", len(kept(dict(agent("Read"), **{"with": dict(agent("Read")["with"], claude_code_oauth_token="${{ steps.token.outputs.token }}")}))), 2)
     # The permission mode keeps --allowedTools strict (#793).
     reading = lambda extra: problems(wf({"permissions": {}, "steps": [agent("Read", extra)]}))
     check("neither a mode nor --disallowedTools fails", reading(""),

@@ -36,3 +36,42 @@ An agent of the check SHALL have no tool but Read, Glob and Grep, and its enviro
 - **WHEN** an agent of the check starts
 - **THEN** its tools are those three, its environment holds a PATH, an empty HOME and that token, and what is kept of its words has no token in it
 - **TEST** tests/workflows/test_spec_refute.py::test_an_agent_only_reads_and_holds_one_token
+
+### Requirement: The check never passes its cap
+What the check spends on one issue, its starts together, SHALL stay within `budgets-usd.spec-refutation`: each agent is given what is left, one whose cost cannot be read counts as all of it, and with nothing left no other agent SHALL start. The board SHALL name each item left unchecked, with why.
+
+#### Scenario: The cap is reached with items left
+- **WHEN** an agent spends what was left and items have no answer yet
+- **THEN** no other agent starts, and the board names each of those items as not checked for the cap
+- **TEST** tests/workflows/test_spec_refute_flow.py::test_c6_at_the_cap_no_other_agent_starts_and_the_board_names_what_is_left
+
+#### Scenario: The issue starts again
+- **WHEN** an earlier start of the issue spent part of the cap
+- **THEN** the next one has only the rest
+- **TEST** tests/workflows/test_spec_refute_flow.py::test_c6_what_a_start_spent_is_taken_off_the_next_ones_cap
+
+### Requirement: The check reports and the Spec goes on as written
+Whatever the check finds, and when it fails, the Spec SHALL reach the issue as its author wrote it, and the board SHALL say what was confirmed, false, imprecise, not verifiable or not checked. When the job that checks it is lost, nothing SHALL be applied until it runs again.
+
+#### Scenario: A fact is false, or the check fails
+- **WHEN** an agent answers that a fact is false, or the check's script ends with an error
+- **THEN** the draft applies the author's Spec, and the board names the fact with why
+- **TEST** tests/workflows/test_spec_refute_flow.py::test_the_spec_goes_on_as_written_whatever_the_check_finds_or_fails
+
+#### Scenario: The Spec's author stopped
+- **WHEN** the author left a stop, or no Spec
+- **THEN** nothing is checked and what it left is applied as it is
+- **TEST** tests/workflows/test_spec_refute_flow.py::test_an_outbox_with_a_stop_or_no_spec_is_left_as_it_is
+
+#### Scenario: The job that checks it is lost
+- **WHEN** the job that checks the Spec ends before it hands the Spec on
+- **THEN** no Spec is applied, no draft opens, and the run says why
+- **TEST** tests/workflows/test_spec_refute_flow.py::test_the_draft_applies_one_outbox_and_none_of_a_lost_job
+
+### Requirement: A job that starts the CLI itself holds one kind of key
+A job that keeps the CLI the token's chooser fetched SHALL hold no secret but the model's, mint no App token and write nothing with its own token, and SHALL give the chosen token to one step alone, the one that runs the check.
+
+#### Scenario: A job asks for the CLI
+- **WHEN** a job asks the chooser to keep the CLI
+- **THEN** it is given its path, and every other job's CLI goes with the chooser as before
+- **TEST** tests/workflows/test_claude_token_wiring.py::test_2062_the_cli_stays_only_for_the_job_that_asks_for_it

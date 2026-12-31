@@ -188,6 +188,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
 3. **Merge.** The autopilot works in a draft pull request (#109): the Spec
    as a checklist, a commit per criterion, each box ticked once its commit is
    pushed; the review and the merge decision start when it marks it ready.
+   Before the draft opens, agents that did not write the Spec try to prove
+   what it says of today's code false (#2062,
+   [`scripts/spec-refute.py`](../scripts/spec-refute.py)), for 1 dollar an
+   issue at most (`budgets-usd.spec-refutation`, a repository only lowers
+   it). They change nothing: the issue's board says how many were
+   confirmed, which are false, imprecise or not verifiable, and which were
+   not checked, each with why.
    A continue that starts no round says why on the item's board, and what
    the next step is (#1304), and the hourly sweep picks up a draft with no
    round, no commit and no board change for 48 hours: a counted round, or

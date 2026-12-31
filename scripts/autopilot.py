@@ -3273,7 +3273,7 @@ INFRA = re.compile(r"The runner has received a shutdown signal|lost communicatio
                    r"|No space left on device|Process completed with exit code 143\b|" + REGISTRY_SRC, re.I)
 # The jobs of autopilot.yml whose failure with no verdict is read (#1062
 # C4), by the end of their name as the run lists them.
-LOST_JOBS = {"spec": " · the Spec", "draft": " · the draft", "work": " · the work", "verify": " · make pre-pr in full"}
+LOST_JOBS = {"spec": " · the Spec", "refute": " · the Spec's facts", "draft": " · the draft", "work": " · the work", "verify": " · make pre-pr in full"}
 
 
 def infra_failure(log):
@@ -3418,10 +3418,11 @@ def network_plan(run_attempt, matched):
 def lost_jobs(env):
     """The jobs of the run that failed with no verdict (#1062 C4, runner_lost
     applied to each): the work job with no agent's outcome, the Spec's with
-    none, `make pre-pr`'s with no verdict. Pure."""
+    none, `make pre-pr`'s with no verdict, and the one that checks the
+    Spec's facts (#2062), which fails for nothing its agents do. Pure."""
     env = env or {}
     out = []
-    for name, result, said in (("spec", "SPEC_RESULT", "SPEC_AGENT"), ("work", "WORK_RESULT", "AGENT_OUTCOME"),
+    for name, result, said in (("spec", "SPEC_RESULT", "SPEC_AGENT"), ("refute", "REFUTE_RESULT", ""), ("work", "WORK_RESULT", "AGENT_OUTCOME"),
                                ("verify", "VERIFY_RESULT", "VERIFY_VERDICT")):
         if runner_lost(env.get(result, ""), env.get(said, "")):
             out.append(name)
@@ -9953,16 +9954,20 @@ def account(events, title="The autopilot's run"):
         more = f"\n- … and {len(items) - limit} more" if len(items) > limit else ""
         return f"### {title}\n\n" + "\n".join(shown) + more + "\n"
 
-    end = result.get("subtype", "unknown")
-    turns = result.get("num_turns", "?")
+    end = f"{result.get('subtype', 'unknown')} after {result.get('num_turns', '?')} turns."
     last = (result.get("result") or (notes[-1] if notes else "")).strip()
+    # #2062: the log of several agents ends with what they cost together
+    # (scripts/spec-refute.py keep), and no one of them speaks for the rest.
+    results = [e for e in events if e.get("type") == "result"]
+    if len(results) > 1 and "subtype" not in results[-1]:
+        end, last = f"{len(results) - 1} agents ended, US$ {float(results[-1].get('total_cost_usd') or 0):.2f} in all.", ""
     return "\n".join([
         f"## {title}",
         section("What it read", read),
         section("What it ran", ran),
         section("What it changed", changed),
         section("What it said along the way", notes, code=False, limit=15),
-        f"### How it ended\n\n{end} after {turns} turns.\n\n" + ("\n".join("> " + l for l in last[:1500].split("\n")) + "\n" if last else ""),
+        f"### How it ended\n\n{end}\n\n" + ("\n".join("> " + l for l in last[:1500].split("\n")) + "\n" if last else ""),
     ])
 
 
@@ -16730,6 +16735,8 @@ Clamp the value in Sum::add.
           (infra_plan(1, "l"), infra_plan("2", "l"), infra_plan(3, "l"), infra_plan(1, "")), ("rerun", "rerun", "stop", ""))
     check("#1062 C4 lost_jobs: each job with no verdict",
           lost_jobs({"WORK_RESULT": "failure", "VERIFY_RESULT": "failure", "VERIFY_VERDICT": "fail"}), ["work"])
+    check("#2062: the job that checks the Spec's facts, when it fails", (lost_jobs({"SPEC_RESULT": "success", "REFUTE_RESULT": "failure"}), lost_jobs({"REFUTE_RESULT": "skipped"})),
+          (["refute"], []))
     check("#1062 C4 infra_rerun_step: once the run completed",
           [infra_rerun_step({"infra_rerun": 1}, r)[0] for r in (None, {"status": "queued"}, {"status": "completed", "conclusion": "failure"},
                                                                  {"status": "completed", "conclusion": "success"})], ["", "", "rerun", "clear"])
@@ -24778,7 +24785,8 @@ def main(argv):
                 return ended
         # #1357: what this run's agents cost goes on the issue's board
         # (`cost_usd`), which split.py sums for a split parent and its parts.
-        add_run_cost(repo, number, [os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", "")])
+        # #2062: the agents that checked the Spec's facts too.
+        add_run_cost(repo, number, [os.environ.get("WORK_LOG", ""), os.environ.get("SPEC_LOG", ""), os.environ.get("REFUTE_LOG", "")])
         started = os.environ.get("STARTED", "")
         run_url = os.environ.get("RUN_URL", "")
         events_ = read_events(os.environ.get("WORK_LOG", ""))

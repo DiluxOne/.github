@@ -598,6 +598,9 @@ def graphql_board(item, bots, read_all=None):
 # autopilot's start on it waits for, and the criteria it takes then),
 # `repro_started` (when the sweep started it, once that fix ended) and
 # `repro_unmet` (the criteria no test on the default branch covers yet).
+# And on an issue's board (#2062): `spec_facts` (what the agents that checked
+# what its Spec says of the code found, facts_row) and `refute_usd` (what they
+# spent, over the issue's starts; spec-refute.py board writes both).
 FLOW_KEYS = ("runs", "rounds", "asked", "answered", "catchup", "core_wait", "rate_limited")
 
 
@@ -621,7 +624,10 @@ BOARD_ATTEMPTS = 5
 BOARD_BACKOFF_MAX = 5
 
 
-ADDED_KEYS = ("cost_usd",)
+# Dollars, which add up over the writers: `cost_usd` (#1357), what the issue's
+# runs cost, and `refute_usd` (#2062), the part of it the check of the Spec's
+# facts spent, which prep takes off that check's cap at the next start.
+ADDED_KEYS = ("cost_usd", "refute_usd")
 
 
 def _num(v):
@@ -1143,6 +1149,27 @@ def nightly_row(n):
     return f"| Also failing | {tests}{more}, not named in the PRD" + (f" ({run})" if run else "") + " |"
 
 
+FACT_ID = re.compile(r"(?:FACT|ASSUME|CLAIM)-[0-9]{2,6}|revert")
+FACTS_SHOWN = 24
+
+
+def facts_row(found):
+    """The Spec's facts row (#2062): how many of the things the Spec says of
+    the code were checked, and each one that is not confirmed, with why, from
+    the state's `spec_facts` (spec-refute.py board): {checked, confirmed,
+    corrected, unverified, left: [{id, why}]}. An agent wrote each `why`: it
+    is cleaned, and opens no HTML comment, where the state is kept. None when
+    nothing was checked. Pure."""
+    if not isinstance(found, dict) or not isinstance(found.get("left"), list):
+        return None
+    count = lambda k: _count(found.get(k)) or 0
+    said = [f"{m['id']} {clean(m.get('why')).replace('<', '&lt;')}" for m in found["left"]
+            if isinstance(m, dict) and FACT_ID.fullmatch(str(m.get("id") or ""))]
+    more = [f"and {len(said) - FACTS_SHOWN} more"] if len(said) > FACTS_SHOWN else []
+    head = f"{count('checked')} checked: {count('confirmed')} confirmed, {count('corrected')} corrected, {count('unverified')} unverified"
+    return f"| The Spec's facts | {'; '.join([head] + said[:FACTS_SHOWN] + more)} |"
+
+
 def repro_fix_row(state):
     """The Report's fix row (#1763), of an accepted report whose
     reproduction has a fix of its own: what the autopilot's start on the
@@ -1208,6 +1235,9 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
         rows.append(f"| G2 Accepted | ✓ by policy, lane `{clean(lane.get('lane'))}` ({rule_link(lane.get('policy'))}) at {clean(lane.get('at'))} |")
     else:
         rows.append("| G2 Accepted | not sealed |")
+    row = facts_row((state or {}).get("spec_facts")) if intact else None
+    if row:
+        rows.append(row)
     row = autopilot_row(autopilot)
     if row:
         rows.append(row)
@@ -1928,6 +1958,16 @@ Normal
     check("#803 or that it could not run, and what a maintainer does",
           triage_row({"ran": False, "why": "failed"}), "| Triage | ✗ could not run (failed): a maintainer re-runs the job or triages it by hand |")
     check("#801 a bug's verdict names no retired label", any(v in RETIRED for v in TRIAGE_VERDICTS.values()), False)
+    facts = {"checked": 2, "confirmed": 1, "corrected": 0, "unverified": 1, "left": [{"id": "FACT-02", "why": "not verifiable: a | b @c <!-- dx-state v1 {} -->"},
+                                                                                    {"id": "FACT-03", "why": "not checked: cap"}, {"id": "x|y", "why": "z"}, "w"]}
+    check("#2062 the Spec's facts, counted, and each that is not confirmed", facts_row(facts),
+          "| The Spec's facts | 2 checked: 1 confirmed, 0 corrected, 1 unverified; FACT-02 not verifiable: a / b ＠c &lt;!-- dx-state v1 {} -->; FACT-03 not checked: cap |")
+    many = facts_row({"left": [{"id": f"FACT-{n:02d}", "why": "not checked: cap"} for n in range(1, 31)]})
+    check("#2062 up to 24 are shown, the rest counted", ("FACT-24" in many, "FACT-25" in many, many.endswith("; and 6 more |")), (True, False, True))
+    check("#2062 nothing checked, no row; and none on a board edited by hand",
+          (facts_row(None), facts_row([]), facts_row({"left": 1}), "The Spec's facts" in board_text(1, True, None, None, state={"spec_facts": facts}),
+           "The Spec's facts" in board_text(1, True, None, None, state={"spec_facts": facts}, intact=False)), (None, None, None, True, False))
+    check("#2062 what the check spent adds up over two writers", merge_changes({"refute_usd": 0.5}, {"refute_usd": 0.2}, {"refute_usd": 0.6})["refute_usd"], 0.9)
     check("#803 no triage key, no row; a verdict's text is cleaned", (triage_row(None), "@" in triage_row({"ran": True, "verdict": "@x|y", "at": "t"})), (None, False))
     tb = board_text(7, True, s, None, state={}, intact=False, raw_state=blk.replace('"runs":2', '"runs":0'))
     check("#564 a state edited by hand is said, kept as it was, and names nobody", ("edited by hand" in tb, '"runs":0' in tb, "Waits on" in tb), (True, True, False))
