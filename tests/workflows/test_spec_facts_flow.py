@@ -150,8 +150,8 @@ def test_c4_the_whole_flow_from_a_false_fact_to_the_draft(helper):
     assert code == 1 and "app/screen.py" in said and helper.box() == [], said
     code, said = helper(FACTS + BESIDE + HOW)
     assert code == 0 and [i["kind"] for i in helper.box()] == ["spec"], said
-    body = ap.draft("7", "Bug", "The limit takes any number", PRD + "\n" + helper.box()[0]["text"])["body"]
-    assert DECIDED in body.split(ap.DECISIONS_HEAD)[1].split("\n## ")[0]
+    log = ap.decision_log(ap.draft("7", "Bug", "The limit takes any number", PRD + "\n" + helper.box()[0]["text"])["body"])
+    assert [DECIDED in line for _, line in log] == [True], log
 
 
 # --- C4: it changes what was asked ---------------------------------------------
