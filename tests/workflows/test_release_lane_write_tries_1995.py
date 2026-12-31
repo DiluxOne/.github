@@ -314,3 +314,48 @@ def test_c2_the_remote_is_read_and_never_the_checkouts_own_tags(tmp_path):
     git("commit", "-q", "--allow-empty", "-m", "other")
     git("push", "-q", "origin", f"HEAD:refs/heads/{BRANCH}")
     assert lane.pushed_release(BRANCH, base, root=work) == ""
+
+
+# C3
+
+@each_write
+def test_c3_a_write_that_fails_its_four_tries_ends_the_job_naming_it_and_the_last_error(tmp_path, monkeypatch, key):
+    last = "gh: the last answer (HTTP 503)"
+    out, world = play(tmp_path, monkeypatch, key, [(False, HTTP), (False, GIT), (False, GRAPHQL), (False, last)])
+    assert world.tries[key] == 4
+    assert world.tries_waits() == [5, 10, 20]
+    said = out.get("raised") or out.get("error") or ""
+    assert f"{WRITES[key][1]} failed 4 times; GitHub's last answer: {last}" in said, out
+    assert "no longer at" not in said
+    if key.startswith("release"):
+        # `vN` is at the commit the scenarios tried, and the watch still runs.
+        assert world.remote["v7"] == "m1" and out["moved_at"]
+        return
+    assert (world.remote["v7"], world.remote["v7-canary"]) == ("c0", "k0")
+    assert not out.get("moved_at") and not world.releases
+    assert ("raised" in out) == (key not in ("move", "canary"))
+    assert ("v7.10.1" in world.remote) == (key in ("move", "canary"))
+
+
+@pytest.mark.parametrize("key", ["move", "canary"])
+def test_c3_a_move_that_cannot_be_read_at_the_end_says_so(tmp_path, monkeypatch, key):
+    out, world = play(tmp_path, monkeypatch, key, [(False, HTTP)], unread=GIT)
+    assert world.tries[key] == 1  # never written again without knowing
+    tag = "v7" if key == "move" else "v7-canary"
+    assert f"where {tag} is could not be read" in out["error"], out
+    assert "did not move" not in out["error"] and not out.get("moved_at")
+    assert f"moving {tag} failed 4 times" in out["error"] and GIT in out["error"]
+
+
+@pytest.mark.parametrize("key", ["move", "canary"])
+def test_c3_only_a_refused_lease_says_the_tag_was_elsewhere(tmp_path, monkeypatch, key):
+    out, _ = play(tmp_path, monkeypatch, key, [(False, "! [rejected] v7 -> v7 (stale info)")])
+    assert "did not move: it was no longer at" in out["error"] and not out.get("moved_at")
+    out, _ = play(tmp_path, monkeypatch, key, [(False, "remote: error: GH013: Repository rule violations found")])
+    assert "did not move" in out["error"] and "GH013" in out["error"] and "no longer at" not in out["error"]
+
+
+def test_c3_a_move_whose_read_is_refused_is_not_said_to_have_stayed(tmp_path, monkeypatch):
+    out, world = play(tmp_path, monkeypatch, "move", [(True, HTTP)], unread="fatal: Authentication failed")
+    assert world.tries_waits() == [5] and world.remote["v7"] == "m1"
+    assert "where v7 is could not be read" in out["error"] and "did not move" not in out["error"]

@@ -566,6 +566,22 @@ def canary_note(major, canaries):
             f"so it reaches the canaries with everyone else.")
 
 
+# What git says of a push whose lease did not hold: the remote's ref moved
+# since it was read, before the push or as GitHub took it.
+LEASE_REFUSED = re.compile(r"stale info|cannot lock ref", re.I)
+
+
+def not_moved(version, tag, was, err):
+    """What a release says when the move of TAG, last read at WAS, failed
+    with ERR (#1995): its lease refused, the push refused or failed on every
+    try, or where TAG is could not be read after a failed try. Pure."""
+    if getattr(err, "unread", False):
+        return f"{version} is tagged, but where {tag} is could not be read after its move failed ({err})"
+    if LEASE_REFUSED.search(str(err)):
+        return f"{version} is tagged, but {tag} did not move: it was no longer at {was[:12] or 'nothing'} when pushed ({err})"
+    return f"{version} is tagged, but {tag} did not move ({err})"
+
+
 def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit="", sleep=time.sleep):
     """`vX.Y.Z` tagged at `target`, then `vN` moved there with a lease on
     where it was (#1178), and the Release published. With `canaries`
@@ -596,7 +612,7 @@ def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit="", sleep
             github_write(f"moving {tag}", lambda: move(tag, canary_commit, run, root, was), lambda: remote_tag(tag, run, root) == canary_commit, sleep)
         except RuntimeError as err:
             return {"version": version, "previous": previous, "canary_note": note,
-                    "error": f"{version} is tagged, but {tag} did not move: it was no longer at {was[:12] or 'nothing'} when pushed ({err})"}
+                    "error": not_moved(version, tag, was, err)}
         out = {"moved_at": now(), "version": version, "previous": previous, "major": major, "stage": "canary", "canaries": canaries,
                "canary_previous": was or lease, "canary_commit": canary_commit, "lease": lease, "canary_note": note}
         try:
@@ -608,10 +624,11 @@ def ship(p, repo, target, run=sh, root=".", canaries=(), canary_commit="", sleep
     try:
         github_write(f"moving {major}", lambda: move(major, target, run, root, lease), lambda: remote_tag(major, run, root) == target, sleep)
     except RuntimeError as err:
-        # #1178: `vN` moved since it was read (a rollback, another lane):
-        # the tag is out, `vN` stays, and nothing is watched.
+        # #1178: `vN` moved since it was read (a rollback, another lane), or
+        # GitHub did not take its move (#1995): the tag is out, `vN` stays,
+        # and nothing is watched.
         return {"version": version, "previous": previous, "canary_note": note,
-                "error": f"{version} is tagged, but {major} did not move: it was no longer at {lease[:12] or 'nothing'} when pushed ({err})"}
+                "error": not_moved(version, major, lease, err)}
     out = {"moved_at": now(), "version": version, "previous": previous, "major": major, "canary_note": note}
     # From here `vN` moved: whatever fails, the watch must still run.
     try:
@@ -727,15 +744,6 @@ WRITE_WAITS = (5, 10, 20)
 WRITE_TRIES = len(WRITE_WAITS) + 1
 
 
-class WriteFailed(RuntimeError):
-    """A write GitHub failed on each of its tries (#1995). `unread`: what it
-    leaves could not be read at the end either, so it may have been done."""
-
-    def __init__(self, message, unread=False):
-        super().__init__(message)
-        self.unread = unread
-
-
 def github_write(what, write, done, sleep=time.sleep):
     """WRITE() a step of the release to GitHub (WHAT, as its error names it)
     and return what it returns, tried again when it fails with GitHub's own
@@ -748,7 +756,9 @@ def github_write(what, write, done, sleep=time.sleep):
     exists" after a failed try is that try's work, not shown yet: from then
     on it is only looked for. Any other error, of the write or of the read,
     is raised at once. After the last try it is read once more; not there,
-    WriteFailed names the write and GitHub's last answer."""
+    a RuntimeError names the write and GitHub's last answer. An error whose
+    last word was a read that failed or did not say has `unread` set: the
+    write may have been done."""
     last, exists = None, False
     for attempt in range(1, WRITE_TRIES + 1):
         if attempt > 1:
@@ -759,6 +769,7 @@ def github_write(what, write, done, sleep=time.sleep):
                 found = done()
             except RuntimeError as err:
                 if not github_own_error(str(err)):
+                    err.unread = True
                     raise
                 last = err
                 continue
@@ -777,11 +788,14 @@ def github_write(what, write, done, sleep=time.sleep):
         found = done()
     except RuntimeError as err:
         if not github_own_error(str(err)):
+            err.unread = True
             raise
         found = None
     if found:
         return found
-    raise WriteFailed(f"{what} failed {WRITE_TRIES} times; GitHub's last answer: {last}", unread=found is None) from last
+    failed = RuntimeError(f"{what} failed {WRITE_TRIES} times; GitHub's last answer: {last}")
+    failed.unread = found is None
+    raise failed from last
 
 
 def open_release_pull(repo, pr, run=sh, sleep=time.sleep):
