@@ -94,6 +94,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 AI = "🤖 AI-generated · Claude Opus 5.6 (Anthropic)"
@@ -1901,26 +1902,58 @@ def other_suites(rd, repo, sha_):
             if r.get("event") and r["event"] not in CODE_EVENTS and r.get("check_suite_id")}
 
 
-def check_runs(rd, repo, sha_):
-    """Every check run at SHA_ in REPO but those of a workflow run started by
-    an event outside CODE_EVENTS, which check no code. One with no suite, of
-    another app, or whose workflow run is not listed counts. The checks are
-    read first, so that the run of each one read is already listed. [] when
-    there is no SHA_."""
+def required_checks(rd, repo, base):
+    """#2005: the checks BASE requires in REPO, as (context, App id or None)
+    pairs: the `required_status_checks` rules on it, through every page of
+    100, and classic protection's contexts, as the branch's own read gives
+    them. An empty set when nothing is required; a read that fails raises:
+    never a decision without knowing them."""
+    at, out, page = urllib.parse.quote(base, safe=""), set(), 1
+    while True:
+        rules = rd.api(f"repos/{repo}/rules/branches/{at}?per_page=100&page={page}", repo)
+        rules = rules if isinstance(rules, list) else []
+        for rule in rules:
+            if isinstance(rule, dict) and rule.get("type") == "required_status_checks":
+                for c in (rule.get("parameters") or {}).get("required_status_checks") or []:
+                    out.add((c.get("context"), c.get("integration_id")))
+        if len(rules) < 100:
+            break
+        page += 1
+    branch = rd.api(f"repos/{repo}/branches/{at}", repo)
+    protection = (branch.get("protection") or {}) if isinstance(branch, dict) else {}
+    out.update((c, None) for c in (protection.get("required_status_checks") or {}).get("contexts") or [])
+    return {(context, app) for context, app in out if context}
+
+
+def check_runs(rd, repo, sha_, required=()):
+    """Every check run at SHA_ in REPO that counts: not those of a workflow
+    run started by an event outside CODE_EVENTS, which check no code (one
+    with no suite, of another app, or whose workflow run is not listed is
+    kept), and of the rest only those REQUIRED (required_checks) names, by
+    the App it names when it names one; all of them when it is empty. The
+    checks are read first, so that the run of each one read is already
+    listed. [] when there is no SHA_."""
     if not sha_:
         return []
     runs = _listed(rd, repo, sha_, f"repos/{repo}/commits/{sha_}/check-runs?", "check_runs", "check runs")
     if not runs:
         return []
     left_out = other_suites(rd, repo, sha_)
-    return [r for r in runs if (r.get("check_suite") or {}).get("id") not in left_out]
+    runs = [r for r in runs if (r.get("check_suite") or {}).get("id") not in left_out]
+    if not required:
+        return runs
+    return [r for r in runs if (r.get("name"), None) in required
+            or (r.get("name"), (r.get("app") or {}).get("id")) in required]
 
 
 def _validate(rd, flow_test):
     """VALIDATE(row, criterion) on main: the part's merged pull request
     names the criterion's test (its checklist's `Test:`), the test exists
-    on main, and the checks at the merge commit concluded success. None
-    when GitHub cannot be asked."""
+    on main, and the checks main requires (every check when it requires
+    none) concluded success at the merge commit. None when GitHub cannot be
+    asked."""
+    required = {}  # each repository's required checks, read once a pass
+
     def validate(row, cid):
         try:
             repo, n = row["repo"], int(row["number"])
@@ -1943,13 +1976,16 @@ def _validate(rd, flow_test):
                 if "404" in str(exc):
                     return False
                 raise
-            # Every check run of the code, page by page (a failing one past
-            # the first 100 is seen); none at the merge commit (checks that
-            # ran on the pull request or the merge queue alone, or only runs
-            # of other events), those at its head, by the same rule.
-            runs = check_runs(rd, repo, prs[-1].get("sha") or "")
+            # Every check run of the code the repository requires, page by
+            # page (a failing one past the first 100 is seen); none at the
+            # merge commit (checks that ran on the pull request or the merge
+            # queue alone, or only optional ones or runs of other events),
+            # those at its head, by the same rule.
+            if repo not in required:
+                required[repo] = required_checks(rd, repo, default)
+            runs = check_runs(rd, repo, prs[-1].get("sha") or "", required[repo])
             if not runs and (pr.get("head") or {}).get("sha"):
-                runs = check_runs(rd, repo, pr["head"]["sha"])
+                runs = check_runs(rd, repo, pr["head"]["sha"], required[repo])
             if not runs:
                 return UNCHECKED
             if any(r.get("status") != "completed" for r in runs):

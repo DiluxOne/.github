@@ -415,6 +415,113 @@ def test_the_workflow_runs_are_not_read_when_the_commit_has_no_check():
     assert not any("/actions/runs" in p for p in rd.asked)
 
 
+class RulesReader(RoundsReader):
+    """RoundsReader with what `main` (or DEFAULT) requires: RULES of its
+    rulesets, 100 a page, and classic protection's CONTEXTS. A path that has
+    UNREADABLE_AT in it cannot be read."""
+
+    def __init__(self, runs, rules=(), contexts=(), head_runs=(), unreadable_at=None, default="main"):
+        super().__init__(runs, [(1, "push"), (2, "push"), (4, "pull_request")], head_runs)
+        self.rules, self.contexts, self.unreadable_at, self.default = list(rules), list(contexts), unreadable_at, default
+
+    def api(self, path, repo=None, *a):
+        if self.unreadable_at and self.unreadable_at in path:
+            self.asked.append(path)
+            raise RuntimeError("HTTP 502")
+        if "/rules/branches/" in path:
+            self.asked.append(path)
+            page = int(parse_qs(urlsplit(path).query)["page"][0])
+            return self.rules[(page - 1) * 100:page * 100]
+        if "/branches/" in path:
+            self.asked.append(path)
+            return {"name": self.default, "protection": {"required_status_checks": {"contexts": self.contexts}}}
+        got = super().api(path, repo, *a)
+        return {"default_branch": self.default} if got == {"default_branch": "main"} else got
+
+
+def rule(context, app=None):
+    """A ruleset's rule that requires CONTEXT, of APP when given."""
+    check = {"context": context} if app is None else {"context": context, "integration_id": app}
+    return {"type": "required_status_checks", "parameters": {"required_status_checks": [check]}}
+
+
+def named(name, conclusion="success", suite=1, app=15368):
+    return dict(ran(suite, conclusion), name=name, app={"id": app})
+
+
+def holds(*a, **k):
+    return split._validate(RulesReader(*a, **k), "")(ROW, "C1")
+
+
+ENDS = (("success", True), ("failure", False), ("cancelled", False), (None, None))
+
+
+def test_a_required_check_still_counts_beside_a_green_optional_one():
+    # #2005: only what is not required is left out, at both commits.
+    for conclusion, want in ENDS:
+        runs = [named("verify", conclusion), named("mutations", suite=2)]
+        assert holds(runs, [rule("verify")]) is want, conclusion
+        assert holds([], [rule("verify")], head_runs=runs) is want, conclusion
+
+
+def test_an_optional_check_decides_nothing_whatever_it_ended_as():
+    for conclusion, _ in ENDS:
+        runs = [named("verify"), named("mutations", conclusion, suite=2)]
+        assert holds(runs, [rule("verify")]) is True, conclusion
+        assert holds([], [rule("verify")], head_runs=runs) is True, conclusion
+
+
+def test_a_required_check_counts_only_from_the_app_its_rule_names():
+    other = named("verify", "failure", suite=2, app=99)
+    assert holds([named("verify"), other], [rule("verify", 15368)]) is True
+    assert holds([named("verify", "failure"), named("verify", suite=2, app=99)], [rule("verify", 15368)]) is False
+    assert holds([named("verify", app=99)], [rule("verify", 15368)]) == split.UNCHECKED
+    # A rule that names no App takes the check from any.
+    assert holds([named("verify"), other], [rule("verify")]) is False
+
+
+def test_with_nothing_required_every_check_counts():
+    for conclusion, want in ENDS:
+        runs = [named("verify"), named("mutations", conclusion, suite=2)]
+        assert holds(runs) is want, conclusion
+        assert holds(runs, [{"type": "deletion"}]) is want, conclusion
+
+
+def test_no_required_check_at_the_merge_commit_reads_the_head_s():
+    for conclusion, _ in ENDS:
+        only = [named("mutations", conclusion)]
+        assert holds(only, [rule("verify")], head_runs=[named("verify", suite=4)]) is True, conclusion
+        assert holds(only, [rule("verify")], head_runs=[named("verify", "failure", suite=4)]) is False, conclusion
+        assert holds(only, [rule("verify")], head_runs=only) == split.UNCHECKED, conclusion
+
+
+def test_classic_protection_s_checks_are_required_too():
+    for conclusion, want in ENDS:
+        assert holds([named("verify", conclusion), named("mutations", "cancelled", suite=2)], contexts=["verify"]) is want, conclusion
+    # Beside a ruleset's, both are.
+    both = {"rules": [rule("verify")], "contexts": ["lint"]}
+    assert holds([named("verify"), named("lint", "failure", suite=2)], **both) is False
+    assert holds([named("verify", "failure"), named("lint", suite=2)], **both) is False
+
+
+def test_the_rules_are_read_past_the_first_page_and_once_per_repository():
+    rd = RulesReader([named("verify", "failure"), named("lint", suite=2)], [rule("lint")] * 100 + [rule("verify")], default="rel/1")
+    validate = split._validate(rd, "")
+    assert validate(ROW, "C1") is False and validate(ROW, "C1") is False
+    assert [p for p in rd.asked if "/branches/" in p] == [
+        "repos/o/r/rules/branches/rel%2F1?per_page=100&page=1", "repos/o/r/rules/branches/rel%2F1?per_page=100&page=2",
+        "repos/o/r/branches/rel%2F1"]
+
+
+def test_required_checks_that_cannot_be_read_decide_nothing_and_are_asked_again():
+    for path in ("/rules/branches/", "o/r/branches/"):
+        rd = RulesReader([named("verify"), named("mutations", "cancelled", suite=2)], [rule("verify")], unreadable_at=path)
+        validate = split._validate(rd, "")
+        assert validate(ROW, "C1") is None, path
+        rd.unreadable_at = None
+        assert validate(ROW, "C1") is True, path
+
+
 def test_an_extra_part_opened_half_way_is_finished_never_opened_twice():
     # Review of #1607: the board write after the create fails; the next
     # pass finds the recorded part, opens no second one, and the cap holds.
