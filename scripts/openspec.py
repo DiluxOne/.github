@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
 """What a repository says of how it behaves, and whether a change left it
-false (#1372, #2039).
+false (#1372, #2039, #2040).
 
 A repository describes its behaviour as OpenSpec does, one
 `openspec/specs/<capability>/spec.md` per capability: a requirement is a
 heading `### Requirement: <name>`, a scenario of it a heading
 `#### Scenario: <name>`, and a scenario names each test that proves it on a
-line of its own, the file and the test's name each between backticks:
+line of its own, the file from the repository's root, `::` and the test's
+name as that file has it, to the end of the line:
 
-  - **TEST** `tests/test_app.py` `test_greets_by_name`
+  - **TEST** tests/test_app.py::test_greets_by_name
 
   openspec.py check --base REF --head REF --title TITLE --body-file PATH
         in the repository's checkout: what the change from the merge base of
@@ -28,7 +29,13 @@ line of its own, the file and the test's name each between backticks:
         that alters none; when a requirement's own test changed it answers
         only for the ones it quotes, and a line that quotes none leaves a
         warning. The repository is GITHUB_REPOSITORY, else its remote's
-        name, else its folder's
+        name, else its folder's.
+        Each requirement added or changed is asked for more, whatever files
+        changed: a scenario, a TEST line in every scenario, whose file is at
+        the head and has the test's name, and one of its tests touched by
+        the change, unless a line `Behaviour: corrected "<requirement>",
+        <what the code does>` names it. At most 20 findings are printed, the
+        rest counted
   openspec.py mode REPOSITORY
         what an error does in REPOSITORY: `required` fails the conventions
         check, `warn` only warns. Its repos.yml `behaviour-description`,
@@ -42,6 +49,7 @@ conventions check and the local review give the same answer; the rule is
 rules/behaviour-description.md. `parse` and `behaviour_lines` are the
 readers every other script goes through.
 """
+import functools
 import os
 import re
 import subprocess
@@ -60,11 +68,12 @@ SPEC = re.compile(r"openspec/specs/[^/]+/spec\.md")
 # past them cannot be read, which is never a pass; a test file past MAX_TEST
 # counts as changed whole.
 MAX_SPEC, MAX_SPECS, MAX_TEST = 1 << 20, 1000, 2 << 20
-# The most names one finding lists; the rest are counted.
-NAMED = 5
+# The most names one finding lists, and the most findings; the rest are counted.
+NAMED, FINDINGS = 5, 20
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
-TEST = re.compile(r"- \*\*TEST\*\* +`([^`]+)` +`([^`]+)`$")
+TEST = re.compile(r"- \*\*TEST\*\* +([^`\s][^`]*?)(?<!\s)::(\S.*)$")
+FORM = "- **TEST** <file>::<name>"
 LINE = re.compile(r"(?:- )?Behaviour: (?:(none),|(corrected|removed) \"(.+?)\",)[ \t]*(\S.*)$")
 QUOTED = re.compile(r'"(.+?)"')
 # What separates two paths in a requirement's text.
@@ -367,10 +376,12 @@ def file_at(sha, path):
         return ""
 
 
-def tests_changed(requirements, changed, read_base, read_head):
+def tests_changed(requirements, changed, read_base, read_head, plain=False):
     """Those of REQUIREMENTS one of whose tests changed: the block of the
     test, among the CHANGED files; READ_BASE and READ_HEAD give a file's
-    text at each side ("" when missing, None when it is not read)."""
+    text at each side ("" when missing, None when it is not read). With
+    PLAIN, a name with no block at either side (a shell case, text) changed
+    with its file."""
     texts, blocks, out = {}, {}, []
     for r in requirements:
         for test in dict.fromkeys(t for s in r["scenarios"] for t in s["tests"]):
@@ -380,7 +391,8 @@ def tests_changed(requirements, changed, read_base, read_head):
             if path not in texts:
                 texts[path] = (read_base(path), read_head(path))
             if test not in blocks:
-                blocks[test] = None in texts[path] or block_of(path, texts[path][0], name) != block_of(path, texts[path][1], name)
+                was, now = (None, None) if None in texts[path] else (block_of(path, text, name) for text in texts[path])
+                blocks[test] = None in texts[path] or was != now or (plain and was is None)
             if blocks[test]:
                 out.append(r)
                 break
@@ -455,6 +467,72 @@ def as_docs(title, followed):
     return f" The title says docs, but {listed([clean(p) for p in followed])} is what an agent follows: a change to it is one of behaviour, not docs."
 
 
+def compared(before, after):
+    """(the requirements of BEFORE that AFTER has as they were, those it
+    has no longer so, those of AFTER added or changed): by name and words.
+    One only moved or rewrapped is as it was. Pure."""
+    def key(r):
+        return r["name"], whole(r)
+    kept = {key(r) for r in after} & {key(r) for r in before}
+    return [r for r in before if key(r) in kept], [r for r in before if key(r) not in kept], [r for r in after if key(r) not in kept]
+
+
+def absent(test, read_head):
+    """Why the TEST (file, name) is not there at the head, "" when it is."""
+    path, name = test
+    if any(part in ("", ".", "..") for part in path.split("/")):
+        return "that file is no path from the repository's root"
+    text = read_head(path)
+    if text is None:
+        return f"that file is too large to read (more than {MAX_TEST} bytes)"
+    if name in text:
+        return ""
+    return "that file has no such text at the head" if text else "that file is not at the head, or is empty"
+
+
+def corrected(name, lines):
+    """Whether one of LINES (behaviour_lines) says the requirement NAME was
+    corrected; a name with quotes of its own too."""
+    start = f'"{" ".join(name.split())}",'
+    said = [f'"{line["name"]}", {line["why"]}' for line in lines if line["kind"] == "corrected"]
+    return any(text.startswith(start) and text[len(start):].strip() for text in said)
+
+
+def held(written, changed, body, read_base, read_head):
+    """The errors, in order, of the requirements WRITTEN, those the change
+    adds or alters (#2040): each has a scenario, each scenario a TEST line,
+    each test is there at the head, and the change touched one of them or
+    the description BODY says the requirement was corrected. Pure but for
+    the two readers."""
+    out, lines = [], behaviour_lines(body)
+    rule = "(rules/behaviour-description.md)"
+    for r in written:
+        where, there = f"\"{clean(r['name'])}\" ({clean(r['path'])})", []
+        if not r["scenarios"]:
+            out.append(f"The requirement {where} has no scenario: add a `#### Scenario: <name>` with a line `{FORM}` for each test that proves it {rule}.")
+        for scenario in r["scenarios"]:
+            which = f"The scenario \"{clean(scenario['name'])}\" of the requirement {where}"
+            if not scenario["tests"]:
+                out.append(f"{which} names no test: add a line `{FORM}`, the file from the repository's root and the test's name as the file has it {rule}.")
+            for test in scenario["tests"]:
+                why = absent(test, read_head)
+                if why:
+                    out.append(f"{which} names a test that is not there, {clean('::'.join(test))}: {why}. Write the test, or name the one that proves it {rule}.")
+                else:
+                    there.append(test)
+        if there and not corrected(r["name"], lines) and not tests_changed([{"scenarios": [{"tests": there}]}], changed, read_base, read_head, plain=True):
+            out.append(f"The requirement {where} is added or changed and none of its tests is: change the test that proves it with it or, if only the "
+                       f"description was wrong, write `Behaviour: corrected \"<requirement>\", <what the code does>` {WHERE} {rule}.")
+    return out
+
+
+def few(found):
+    """FOUND, [(level, text)], held to FINDINGS lines, the rest counted."""
+    left = found[FINDINGS:]
+    level = "error" if any(level == "error" for level, _ in left) else "warning"
+    return found[:FINDINGS] + ([(level, f"And {len(left)} more like these.")] if left else [])
+
+
 def judge(changed, asked, before, after, body, read_base, read_head, docs=""):
     """The findings, [(level, text)], of a change to the paths CHANGED,
     those ASKED about behaviour, that finds the requirements BEFORE and
@@ -462,9 +540,8 @@ def judge(changed, asked, before, after, body, read_base, read_head, docs=""):
     text)]. DOCS (as_docs) ends every error. Pure but for the two readers."""
     if not asked:
         return [("", "Nothing is asked of openspec/: no behaviour comes from the files this change touches (policy/behaviour.yml).")]
-    kept = {(r["name"], whole(r)) for r in after} & {(r["name"], whole(r)) for r in before}
-    same = [r for r in before if (r["name"], whole(r)) in kept]
-    updated = [r for r in before + after if (r["name"], whole(r)) not in kept]
+    same, gone, written = compared(before, after)
+    updated = gone + written
     none = [line["why"] for line in behaviour_lines(body) if line["kind"] == "none"]
     known = {" ".join(r["name"].split()) for r in before + after}
     answered = {name for name in known if any(f'"{name}"' in why for why in none)}
@@ -500,8 +577,12 @@ def check(base, head, title, body):
     central = name == org.CENTRAL.split("/")[-1]
     changed = changed_files(start, head)
     asked = [p for p in changed if is_behaviour(p, lists, central)]
-    return judge(changed, asked, described(start), described(head), body, lambda p: file_at(start, p), lambda p: file_at(head, p),
-                 as_docs(title, [p for p in asked if policy.matches(p, lists["instructions"])]))
+    before, after = described(start), described(head)
+    read_base, read_head = (functools.lru_cache(maxsize=32)(functools.partial(file_at, sha)) for sha in (start, head))
+    errors = [("error", text) for text in held(compared(before, after)[2], set(changed), body, read_base, read_head)]
+    found = judge(changed, asked, before, after, body, read_base, read_head, as_docs(title, [p for p in asked if policy.matches(p, lists["instructions"])]))
+    # With an error, a line that says nothing is asked, or all is well, goes.
+    return few(errors + [f for f in found if f[0] or not errors])
 
 
 # --- the setting --------------------------------------------------------------
@@ -526,14 +607,14 @@ def self_test():
         if got != want:
             failed.append(name)
 
-    one = "### Requirement: A thing\nIt SHALL.\n\n#### Scenario: Now\n- **TEST** `t/a.py` `test_a`\n"
+    one = "### Requirement: A thing\nIt SHALL.\n\n#### Scenario: Now\n- **TEST** t/a.py::test_a\n"
     ok("parse: a closing run of #, and one that is part of the name", [r["name"] for r in parse("### Requirement: In C# ###\n### Requirement: In C#\n")], ["In C#", "In C#"])
     ok("parse: a fence closes only with its own mark", [r["name"] for r in parse("~~~\n```\n### Requirement: no\n~~~\n### Requirement: yes\n")], ["yes"])
     ok("parse: a longer fence is not closed by a shorter one", parse("````\n```\n### Requirement: no\n```\n````\n"), [])
     ok("parse: a scenario of no requirement, and one after another heading", (parse("#### Scenario: x\n"), parse(one + "## Other\n#### Scenario: y\n")[0]["scenarios"][0]["name"]), ([], "Now"))
-    ok("parse: a TEST line of the one form", [parse(one.replace("- **TEST** `t/a.py` `test_a`", line))[0]["scenarios"][0]["tests"] for line in
-                                              ("  - **TEST** `a` `b c`", "- TEST `a` `b`", "- **TEST** a b", "- **TEST** `a`", "```\n- **TEST** `a` `b`\n```")],
-       [[("a", "b c")], [], [], [], []])
+    ok("parse: a TEST line of the one form", [parse(one.replace("- **TEST** t/a.py::test_a", line))[0]["scenarios"][0]["tests"] for line in
+                                              ("  - **TEST** a::b `c`::d ", "- TEST a::b", "- **TEST** a b", "- **TEST** `a` `B::c`", "- **TEST** a::", "```\n- **TEST** a::b\n```")],
+       [[("a", "b `c`::d")], [], [], [], [], []])
     ok("parse: the texts put together are the text", "\n".join([parse(one)[0]["text"], parse(one)[0]["scenarios"][0]["text"]]), one)
 
     python = "class TestA:\n    @mark(\n        1,\n    )\n    def test_x(\n        self,\n    ):\n        assert '''\nzero\n''' == 1\n\n    def test_y(self):\n        pass\n\n\nclass TestB:\n    def test_x(self):\n        return 2\n"
@@ -557,6 +638,18 @@ def self_test():
     ok("judge: a requirement moved to another file is not a changed one",
        judge(["t/a.py", "a.py"], ["a.py"], [was], [was | {"path": "q"}], "", lambda p: "def test_a():\n    1\n", lambda p: "def test_a():\n    2\n")[0][0], "error")
     ok("judge: a test file too large to read counts as changed", judge(["t/a.py", "a.py"], ["a.py"], [was], [was], "", lambda p: "", lambda p: None)[0][0], "error")
+    asks = lambda r, body="", base="", head="": [("no scenario" in t, "names no test" in t, "not there" in t, "corrected" in t) for t in
+                                                 held([r], {"t/a.py"}, body, lambda p: base, lambda p: head)]
+    ok("held: a test that changed, one that did not, one that is new", [asks(was, base=b, head=h) for b, h in
+                                                                        (("def test_a():\n    1\n", "def test_a():\n    2\n"), ("def test_a():\n    1\n",) * 2, ("", "def test_a():\n    1\n"))],
+       [[], [(False, False, False, True)], []])
+    ok("held: a name with no block changed with its file", asks(was, base="say 'test_a'", head="say 'test_a'\nx"), [])
+    ok("held: a test not there is not also untouched, and one too large is not found", (asks(was), asks(was, head=None)), ([(False, False, True, False)],) * 2)
+    ok("corrected: only the one it names, with its quotes too", [corrected(n, behaviour_lines(f"## What changes\n\nBehaviour: corrected {said}\n")) for n, said in
+                                                                 (("A thing", '"A thing", x'), ("A thing", '"A", x'), ('A "b", c', '"A "b", c", x'), ('A "b", c', '"A "b", c",'))],
+       [True, False, True, False])
+    ok("few: the rest counted, an error among them kept one", [few([("warning", "w")] * FINDINGS + rest)[-1] for rest in ([], [("warning", "w")], [("error", "e")])],
+       [("warning", "w"), ("warning", "And 1 more like these."), ("error", "And 1 more like these.")])
     lists = lists_of(policy.load_yaml(os.path.join(CENTRAL, "policy", "behaviour.yml")))
     ok("is_behaviour: a path in no list is", [is_behaviour(p, lists, False) for p in ("src/a.py", "Makefile", "a/tests/x.py", "tests/x.py", "docs/a.md", ".github/workflows/a.yml")],
        [True, True, False, False, False, False])

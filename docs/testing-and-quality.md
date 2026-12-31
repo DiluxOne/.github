@@ -65,18 +65,21 @@ A test of what the engine reads from GitHub runs on [`tests/workflows/fake_githu
 
 ## The description of how a repository behaves
 
-`openspec/specs/<capability>/spec.md` says how a repository behaves today, and each scenario names the tests that prove it (`- **TEST** ` and the file and the test's name, each between backticks; the form is in the rule, [behaviour-description](../rules/behaviour-description.md)). The conventions check holds it to the code (#2039, [`scripts/openspec.py`](../scripts/openspec.py) `check`), from git alone, with no model:
+`openspec/specs/<capability>/spec.md` says how a repository behaves today, and each scenario names the tests that prove it (`- **TEST** <file>::<name>`; the form is in the rule, [behaviour-description](../rules/behaviour-description.md)). The conventions check holds it to the code (#2039, #2040, [`scripts/openspec.py`](../scripts/openspec.py) `check`), from git alone, with no model:
 
 | The change | The check |
 | --- | --- |
 | Touches only files no behaviour comes from (tests, documentation, images, licences, lock files, translations, issue forms, and a product's own workflows; [`policy/behaviour.yml`](../policy/behaviour.yml)) | Asks nothing, and says so. |
 | Changes the test of a described requirement, and not the requirement | An error that names it, though another requirement changed. The block of the test counts, not its file: a new test beside it does not. |
 | Changes behaviour, and no requirement at all | An error that names the requirements whose text or test names a changed file, or says how to add the first one. |
-| Changes behaviour and a requirement, with no described test left behind | Passes. Whether the words are true is the review's. |
+| Changes behaviour and a requirement, with no described test left behind | Passes, once the requirement holds as the next rows ask. Whether the words are true is the review's. |
+| Adds or changes a requirement that has no scenario, or a scenario with no `TEST` line | An error that names the scenario and gives the form of the line. |
+| Adds or changes a requirement with a test whose file is not at the head, or whose name is not in it as plain text | An error that names the scenario and the test. The file is a path from the root; one over 2 MB cannot be read, and is an error too. |
+| Adds or changes a requirement and none of its tests | An error, unless `Behaviour: corrected "<requirement>", <what the code does>` names it. The block of the test counts; where the name is plain text with no block (a shell case), its file. |
 | Says `Behaviour: none, <reason>` under What changes | Passes and repeats the reason. When a described test changed, the line answers for the requirements it quotes: `Behaviour: none, "<requirement>" <reason>`; one that quotes none leaves a warning that names them. |
 | Changes a file an agent follows (AGENTS.md, a rule, a skill, a review profile; the kind's own in its pack's `instructions:`) | Behaviour, as code is, whatever the title says. |
 
-A line `Behaviour: corrected "<requirement>", <what the code does>` or `Behaviour: removed "<requirement or scenario>", <why>` says what became of a requirement; nothing asks for them yet. An error is a warning while org.yml `behaviour-description` (or the repository's in `repos.yml`) is `warn`, and fails the check where it is `required`, kept under `description` in the errors the autopilot's fix round reads. A check that could not run counts as an error. Dependabot's pull requests are not asked.
+A line `Behaviour: corrected "<requirement>", <what the code does>` or `Behaviour: removed "<requirement or scenario>", <why>` says what became of a requirement: a `corrected` one answers for the test the change did not touch, and for nothing else; nothing asks for a `removed` one yet. What is asked of a requirement added or changed is asked whatever files changed, `openspec/` alone too. At most 20 findings are printed, the rest counted. An error is a warning while org.yml `behaviour-description` (or the repository's in `repos.yml`) is `warn`, and fails the check where it is `required`, kept under `description` in the errors the autopilot's fix round reads. A check that could not run counts as an error. Dependabot's pull requests are not asked.
 
 ## The security gate
 

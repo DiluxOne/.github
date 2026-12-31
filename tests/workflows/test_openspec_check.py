@@ -2,7 +2,8 @@
 scripts/openspec.py reads the requirements of `openspec/specs/`, and its
 `check`, which scripts/conventions.sh runs for the conventions check and the
 local review, asks a pull request that changes behaviour to change the
-requirement that describes it. Every case runs the command, or
+requirement that describes it, and each requirement it adds or changes to
+name tests that are there (#2040). Every case runs the command, or
 conventions.sh, on a scratch repository."""
 import importlib.util
 import os
@@ -36,7 +37,7 @@ The app SHALL greet with the name it is given.
 #### Scenario: A name is given
 - **WHEN** the app is given a name
 - **THEN** it greets with it
-- **TEST** `tests/test_app.py` `test_greets_by_name`
+- **TEST** tests/test_app.py::test_greets_by_name
 """
 LEAVES = """### Requirement: It says goodbye
 The app SHALL say goodbye.
@@ -44,7 +45,7 @@ The app SHALL say goodbye.
 #### Scenario: Someone leaves
 - **WHEN** someone leaves
 - **THEN** it says goodbye
-- **TEST** `tests/test_app.py` `test_says_goodbye`
+- **TEST** tests/test_app.py::test_says_goodbye
 """
 
 
@@ -123,6 +124,13 @@ def findings(out, level):
     return re.findall(rf"(?m)^{level}\t(.+)$", out)
 
 
+def only(out, level):
+    """The one finding of LEVEL."""
+    found = findings(out, level)
+    assert len(found) == 1, out
+    return found[0]
+
+
 def conventions(root, text, mode, title="feat: a thing", branch="feat/a-thing", **env):
     """(exit code, output, the errors kept for the fix round) of
     conventions.sh, as conventions.yml runs it."""
@@ -140,7 +148,7 @@ def conventions(root, text, mode, title="feat: a thing", branch="feat/a-thing", 
 def test_c2_a_described_behaviour_left_as_it_was_fails_and_is_named(tmp_path):
     code, out = check(repo(tmp_path, SHOUT), body())
     assert code == 1, out
-    [said] = findings(out, "error")
+    said = only(out, "error")
     assert '"It greets a person by name"' in said and SPEC in said, said
     # Only the one whose own test changed, not every one of the same file.
     assert "It says goodbye" not in said, said
@@ -174,9 +182,9 @@ def test_c2_with_its_description_changed_it_passes(tmp_path):
 
 def test_c2_another_requirement_changed_does_not_answer_for_it(tmp_path):
     changed = {**SHOUT, SPEC: described(GREETS, LEAVES.replace("SHALL say goodbye", "SHALL say goodbye once"))}
-    code, out = check(repo(tmp_path, changed), body())
+    code, out = check(repo(tmp_path, changed), body('Behaviour: corrected "It says goodbye", it says it once'))
     assert code == 1, out
-    [said] = findings(out, "error")
+    said = only(out, "error")
     assert '"It greets a person by name"' in said and "It says goodbye" not in said, said
 
 
@@ -200,7 +208,7 @@ def test_c2_without_a_changed_test_the_requirement_that_names_the_file_is_named(
     base = {**BASE, SPEC: described(GREETS.replace("The app SHALL", "The app (`app.py`) SHALL"), LEAVES)}
     code, out = check(repo(tmp_path, {"app.py": SHOUT["app.py"]}, base), body())
     assert code == 1, out
-    [said] = findings(out, "error")
+    said = only(out, "error")
     assert '"It greets a person by name"' in said and "It says goodbye" not in said, said
 
 
@@ -208,7 +216,7 @@ def test_c2_a_behaviour_nothing_describes_says_how_to_describe_it(tmp_path):
     root = repo(tmp_path, {"other.py": "x = 1\n"}, {"other.py": "x = 0\n"})
     code, out = check(root, body())
     assert code == 1, out
-    [said] = findings(out, "error")
+    said = only(out, "error")
     assert "other.py" in said and "### Requirement:" in said and "Behaviour: none, <reason>" in said, said
 
 
@@ -319,7 +327,7 @@ def test_c3_a_none_that_hides_a_changed_test_is_a_warning_that_names_the_require
     root = repo(tmp_path, SHOUT)
     code, out = check(root, body("Behaviour: none, only the wording of a test"))
     assert code == 0 and not findings(out, "error"), out
-    [said] = findings(out, "warning")
+    said = only(out, "warning")
     assert '"It greets a person by name"' in said and 'Behaviour: none, "<requirement>"' in said, said
     code, out, kept = conventions(root, body("Behaviour: none, only the wording of a test"), "required")
     assert code == 0 and "::warning::" in out and not kept, out
@@ -336,8 +344,107 @@ def test_c3_a_none_that_quotes_a_requirement_answers_for_that_one(tmp_path):
     again.mkdir()
     code, out = check(repo(again, both), body(answer))
     assert code == 1, out
-    [said] = findings(out, "error")
+    said = only(out, "error")
     assert '"It says goodbye"' in said and "It greets a person" not in said, said
+
+
+# --- C4: a scenario names tests that are there, and one the change touched -------
+
+def naming(test, requirement=GREETS):
+    """REQUIREMENT, its TEST line naming TEST instead."""
+    return re.sub(r"(?m)^- \*\*TEST\*\* .*$", lambda _: f"- **TEST** {test}", requirement)
+
+
+def test_c4_a_scenario_that_names_a_test_that_is_not_there_fails_naming_both(tmp_path):
+    for n, test in enumerate(("tests/test_app.py::test_greets_nobody", "tests/test_gone.py::test_greets_by_name")):
+        (tmp_path / str(n)).mkdir()
+        root = repo(tmp_path / str(n), {**SHOUT, SPEC: described(naming(test), LEAVES)})
+        code, out = check(root, body())
+        assert code == 1, (test, out)
+        said = only(out, "error")
+        assert '"A name is given"' in said and test in said, said
+        assert '"It greets a person by name"' in said and SPEC in said, said
+        code, out, kept = conventions(root, body(), "required")
+        assert code == 1 and re.fullmatch(r"description\t.*\n", kept) and test in kept, out
+
+
+def test_c4_it_is_asked_when_only_the_description_changed(tmp_path):
+    """And no line that says nothing is asked, or all is well, goes with it."""
+    root = repo(tmp_path, {SPEC: described(naming("tests/test_app.py::test_greets_nobody"), LEAVES)})
+    for text in (body(), body("Behaviour: none, words"), body('Behaviour: corrected "It greets a person by name", it greets nobody')):
+        code, out = check(root, text)
+        assert code == 1 and len(out.splitlines()) == len(findings(out, "error")), out
+        assert "tests/test_app.py::test_greets_nobody" in out, out
+
+
+def test_c4_a_test_is_a_path_from_the_root_and_a_text_of_that_file(tmp_path):
+    big = {"tests/big.py": "def test_big():\n    pass\n" + "#" * (3 << 20)}
+    tests = ("/tests/test_app.py::test_greets_by_name", "./tests/test_app.py::test_greets_by_name", "tests/../tests/test_app.py::test_greets_by_name",
+             "tests//test_app.py::test_greets_by_name", "tests::test_app.py", "tests/big.py::test_big")
+    for n, test in enumerate(tests):
+        (tmp_path / str(n)).mkdir()
+        code, out = check(repo(tmp_path / str(n), {**SHOUT, **big, SPEC: described(naming(test), LEAVES)}), body())
+        assert code == 1 and test in out, (test, out)
+        assert ("too large" in out) == (test == "tests/big.py::test_big"), out
+
+
+def test_c4_a_scenario_with_no_test_line_and_a_requirement_with_no_scenario(tmp_path):
+    form = "- **TEST** <file>::<name>"
+    old = GREETS.replace("tests/test_app.py::test_greets_by_name", "`tests/test_app.py` `test_greets_by_name`")
+    bare = re.sub(r"(?m)^- \*\*TEST\*\* .*\n", "", GREETS)
+    for n, (text, scenario) in enumerate(((old, True), (bare, True), (GREETS.split("\n#### ")[0] + "\n", False))):
+        assert text != GREETS
+        (tmp_path / str(n)).mkdir()
+        code, out = check(repo(tmp_path / str(n), {**SHOUT, SPEC: described(text, LEAVES)}), body())
+        assert code == 1, (text, out)
+        said = only(out, "error")
+        assert '"It greets a person by name"' in said and form in said and ('"A name is given"' in said) == scenario, said
+
+
+def test_c4_one_of_its_tests_is_touched_or_a_corrected_line_names_it(tmp_path):
+    changed = {"app.py": SHOUT["app.py"], "tests/test_app.py": TESTS + "\n\ndef test_waves():\n    assert app.wave()\n",
+               SPEC: described(GREETS.replace("SHALL greet", "SHALL greet, in capitals,"), LEAVES)}
+    root = repo(tmp_path, changed)
+    # A new test beside its own is not its own.
+    code, out = check(root, body())
+    assert code == 1, out
+    said = only(out, "error")
+    assert '"It greets a person by name"' in said and 'Behaviour: corrected "<requirement>", <what the code does>' in said, said
+    code, out = check(root, body('Behaviour: corrected "It greets a person by name", it always greeted in capitals'))
+    assert code == 0 and not findings(out, "error"), out
+    for line in ('Behaviour: corrected "It says goodbye", twice', "Behaviour: none, words", 'Behaviour: corrected "It greets a person by name"'):
+        assert findings(check(root, body(line))[1], "error"), line
+
+
+def test_c4_a_corrected_line_never_answers_for_a_test_that_is_not_there(tmp_path):
+    root = repo(tmp_path, {SPEC: described(naming("tests/test_gone.py::test_x"), LEAVES)})
+    code, out = check(root, body('Behaviour: corrected "It greets a person by name", it greets'))
+    assert code == 1 and "tests/test_gone.py::test_x" in out, out
+
+
+def test_c4_a_name_that_is_plain_text_counts_as_touched_with_its_file(tmp_path):
+    """A shell case or a JavaScript title with spaces: found as it stands."""
+    cases = 'ok "passes: it greets" 0\nok "fails: nobody" 1\n'
+    base = {**BASE, "scripts/a.sh": cases}
+    text = {SPEC: described(naming("scripts/a.sh::passes: it greets"), LEAVES)}
+    assert check(repo(tmp_path, {**text, "scripts/a.sh": cases + 'ok "x" 0\n', "app.py": SHOUT["app.py"]}, base), body())[0] == 0
+    again = tmp_path / "again"
+    again.mkdir()
+    code, out = check(repo(again, text, base), body())
+    assert code == 1 and "corrected" in out, out
+
+
+def test_c4_a_requirement_the_change_leaves_as_it_was_is_asked_nothing(tmp_path):
+    base = {**BASE, SPEC: described(naming("tests/test_gone.py::test_x"), LEAVES)}
+    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(naming("tests/test_gone.py::test_x").replace("SHALL greet with", "SHALL greet\nwith"), LEAVES)}, base), body("Behaviour: none, words"))
+    assert code == 0 and not findings(out, "error"), out
+
+
+def test_c4_what_it_prints_is_held_to_a_few(tmp_path):
+    many = [naming(f"tests/test_app.py::test_gone_{n}").replace("by name", f"by name, way {n}") for n in range(50)]
+    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(*many, LEAVES)}), body())
+    said = findings(out, "error")
+    assert code == 1 and len(said) == 21 and "30 more" in said[-1] and len(out.splitlines()) == 21, out
 
 
 # --- C9: what an agent follows is behaviour, never documentation ---------------
@@ -350,7 +457,7 @@ def test_c9_a_rule_an_agent_follows_is_behaviour_whatever_the_title_says(tmp_pat
         root = repo(tmp_path / str(n), {path: "Answer in one line.\n", "README.md": "Hi.\n"})
         code, out = check(root, body(), title="docs: the tone")
         assert code == 1, (path, out)
-        [said] = findings(out, "error")
+        said = only(out, "error")
         assert path in said and "README.md" not in said, said
         assert "not docs" in said and "what an agent follows" in said, said
 
@@ -409,6 +516,10 @@ def test_parse_gives_the_requirements_in_order_with_their_scenarios():
     assert "An example" in got[0]["text"] and "**WHEN**" not in got[0]["text"] and "**WHEN**" in scenario["text"]
     assert parse("") == [] and parse("# A page\n\n## Requirement: not one\n\n" + fenced) == []
     assert parse(text.replace("\n", "\r\n")) == got
+    # It splits at the first `::`, and the name runs to the end of the line.
+    [scenario] = parse(described(naming("web/a.test.js::greets: `a` person::twice")))[0]["scenarios"]
+    assert scenario["tests"] == [("web/a.test.js", "greets: `a` person::twice")]
+    assert parse(described(GREETS.replace("tests/test_app.py::test", "`tests/test_app.py` `test")))[0]["scenarios"][0]["tests"] == []
 
 
 def test_behaviour_lines_reads_the_three_kinds():
@@ -470,5 +581,6 @@ def test_this_repositorys_own_description_holds():
         for scenario in [s for r in requirements for s in r["scenarios"]]:
             assert scenario["tests"], scenario["name"]
             for file, name in scenario["tests"]:
+                assert name in (ROOT / file).read_text(encoding="utf-8"), (file, name)
                 assert mod.block_of(file, (ROOT / file).read_text(encoding="utf-8"), name), (file, name)
         assert all(r["scenarios"] for r in requirements), path

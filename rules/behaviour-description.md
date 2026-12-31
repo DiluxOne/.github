@@ -8,7 +8,7 @@ enforced_by: [review, {check: conventions}]
 
 A repository says how it behaves today in `openspec/specs/<capability>/spec.md`, as [OpenSpec](https://github.com/Fission-AI/OpenSpec) does. A change that alters what the product does changes, in the same pull request, the requirement that describes it: added for a new behaviour, reworded for one that changes, removed with one that goes. What the description says is what the code does at that commit, never what is planned.
 
-A requirement is a heading `### Requirement: <name>` with what the product SHALL do; each of its scenarios is a heading `#### Scenario: <name>`, and names every test that proves it on a line of its own, the file and the test's name each between backticks:
+A requirement is a heading `### Requirement: <name>` with what the product SHALL do; each of its scenarios is a heading `#### Scenario: <name>`, and names every test that proves it on a line of its own, `- **TEST** <file>::<name>`:
 
 ```markdown
 ### Requirement: It greets a person by name
@@ -17,13 +17,15 @@ The app SHALL greet with the name it is given.
 #### Scenario: A name is given
 - **WHEN** the app is given a name
 - **THEN** it greets with it
-- **TEST** `tests/test_app.py` `test_greets_by_name`
+- **TEST** tests/test_app.py::test_greets_by_name
 ```
 
-A change that alters no behaviour (a refactor, a rename nobody sees) says so in its description, on a line of its own under What changes: `Behaviour: none, <reason>`. When the test of a described behaviour changed and the behaviour did not, the line quotes the requirement it answers for: `Behaviour: none, "<requirement>" <reason>`. Two more lines say what became of a requirement: `Behaviour: corrected "<requirement>", <what the code does>` when the description was wrong and not the code, and `Behaviour: removed "<requirement or scenario>", <why>` when one goes.
+`<file>` is a path from the repository's root, there at the commit; `<name>` is the test's name as that file has it (its own, without its class), and runs to the end of the line. A requirement a change adds or rewrites has at least one scenario, every scenario at least one such line, and the change touches at least one of those tests: a new behaviour comes with the test that proves it, a changed one with its test changed.
+
+A change that alters no behaviour (a refactor, a rename nobody sees) says so in its description, on a line of its own under What changes: `Behaviour: none, <reason>`. When the test of a described behaviour changed and the behaviour did not, the line quotes the requirement it answers for: `Behaviour: none, "<requirement>" <reason>`. Two more lines say what became of a requirement: `Behaviour: corrected "<requirement>", <what the code does>` when the description was wrong and not the code (it answers for a requirement whose tests the change does not touch), and `Behaviour: removed "<requirement or scenario>", <why>` when one goes.
 
 What counts as a change of behaviour: every file but the ones [`policy/behaviour.yml`](../policy/behaviour.yml) lists as `none` (tests, documentation, images, licences, lock files, translations, issue forms). The instructions an agent follows (AGENTS.md, a rule, a skill, a review profile) are behaviour, never documentation, whatever their format: they are its `instructions`, with those of the repository's kind (`instructions:` in `kinds/<kind>/pack.yml`).
 
-How it is held: the conventions check, and the local review before it, run [`scripts/openspec.py`](../scripts/openspec.py) `check`, which reads git and nothing else. It names the requirement a change left as it was: the one whose own test changed, else the ones that name a changed file. Org.yml `behaviour-description` says what an error does: `warn` shows it, `required` fails the check. The review reads what no script can: whether the requirement says what the code does, and whether the reason of a `none` is true.
+How it is held: the conventions check, and the local review before it, run [`scripts/openspec.py`](../scripts/openspec.py) `check`, which reads git and nothing else. It names the requirement a change left as it was: the one whose own test changed, else the ones that name a changed file. Of each requirement the change adds or rewrites it refuses a scenario with no test, a test that is not there and one the change left alone. Org.yml `behaviour-description` says what an error does: `warn` shows it, `required` fails the check. The review reads what no script can: whether the requirement says what the code does, and whether the reason of a `none` is true.
 
 Why: with the requests in closed issues alone, nobody can tell what the product does today without reading them all, and the next change is specified from a guess. A description nothing holds to the code goes false with the first change that forgets it.
