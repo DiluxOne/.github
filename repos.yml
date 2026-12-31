@@ -56,6 +56,10 @@ exclude:
 #                  ruleset "own checks", in place of what its kind's pack
 #                  `own-checks` would pick. The daily drift check names
 #                  each one its default branch's rules do not require (#1809).
+#   code-owners    CODEOWNERS lines of its own (#2027), each `/path @owner`:
+#                  its .github/CODEOWNERS is the shared text (`files`
+#                  below) with them after it. The sync writes both, so one
+#                  written straight into the file is taken off again.
 #   max-jobs-per-run  its exception to org.yml `max-jobs-per-run` (#1809):
 #                  the most jobs one of its workflow runs may have at once.
 #   callers-hold-release  `true` when absent (#1175): its callers being
@@ -67,6 +71,8 @@ exclude:
 #                  never behind).
 #   instruction-coherence  its exception to org.yml `instruction-coherence`
 #                  (#1303): `warn` or `required`.
+#   behaviour-description  its exception to org.yml `behaviour-description`
+#                  (#2039): `warn` or `required`.
 #   agents         `false`: a repository agents do not work in (#1303), so
 #                  the coherence check (scripts/agent-instructions.py) does
 #                  not ask it for an AGENTS.md and a CLAUDE.md, nor reads
@@ -91,6 +97,13 @@ repos:
     instruction-coherence: required
     # #842: its pull requests merge only with their tests green.
     required-checks: ["Scripts (self-tests)", "test-first / Test first", "security-gate / Security gate"]
+    # #2027: its CODEOWNERS has these lines after the shared ones (`files`
+    # below): what the next step is decided from, and what checks it.
+    code-owners:
+      - "/scripts/facts.py @soydiloreto"
+      - "/scripts/facts-boundary.py @soydiloreto"
+      - "/policy/waits.yml @soydiloreto"
+      - "/tests/table/ @soydiloreto"
     dependabot:
         docker:
           # The runner image's base (runner/Dockerfile), pinned by digest. Only

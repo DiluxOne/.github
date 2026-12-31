@@ -27,6 +27,10 @@ security:
   rules: []
   exclude: []
 
+# Which of the kind's files an agent follows, beside the organisation's
+# (policy/behaviour.yml `instructions`, #2039): none of its own.
+instructions: []
+
 # The shipped callers (workflow-templates/) the test repository has, which
 # scripts/install.py and scripts/sync-repos.py callers write there (#748).
 # test-pull-request.yml is its pull-request pipeline, the jobs of

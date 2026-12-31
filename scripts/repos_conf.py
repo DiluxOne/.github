@@ -3,7 +3,9 @@
 Each repository of `repos:` holds everything the organisation says of it:
 `kinds`, `project` (its public Project's number), `design-system`, `repro`,
 `merge-queue`, `pre-pr`, `who-decides` (#588), `dependabot`, `callers` (the values of its
-callers' inputs, over `callers: defaults`), `required-checks` (#842), `agents` (#1303) and
+callers' inputs, over `callers: defaults`), `required-checks` (#842), `agents` (#1303),
+`behaviour-description` (#2039),
+`code-owners` (#2027: lines its CODEOWNERS has after the shared ones, `files_of`) and
 `canary` (#1445: `true` on one or two repositories that get a release first,
 `canaries(conf)`; `canary_problems` refuses more, or the test repository,
 the central one or one with no workflows). `entry(conf, name)` is that
@@ -16,8 +18,9 @@ refuses that shape here.
 
 # The attributes an entry holds, beside `kinds`; each was a top-level map
 # keyed by repository before #562 (`project` was `projects`).
-ATTRIBUTES = ("project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks", "agents", "instruction-coherence",
-              "canary")
+ATTRIBUTES = ("project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks", "agents", "instruction-coherence", "behaviour-description",
+              "canary", "code-owners")
+CODEOWNERS = ".github/CODEOWNERS"
 # The most canaries a release goes to first (#1445).
 MAX_CANARIES = 2
 LEGACY = {"project": "projects", "design-system": "design-system", "repro": "repro",
@@ -53,6 +56,20 @@ def names_with(conf, key):
         found = entry(conf, name)
         if key in found:
             out[name] = found[key]
+    return out
+
+
+def files_of(conf, name):
+    """{path: text} of the shared files repository NAME carries: repos.yml's
+    `files`, with the lines its entry's `code-owners` declares (#2027) at the
+    end of its CODEOWNERS, where GitHub lets the last rule that matches win.
+    The one answer for what the sync writes, what the drift check and the
+    lane compare with, and when a run is stale. Pure."""
+    files = conf.get("files") if isinstance(conf, dict) else None
+    out = dict(files) if isinstance(files, dict) else {}
+    own = value(conf, name, "code-owners")
+    if own and isinstance(out.get(CODEOWNERS), str):
+        out[CODEOWNERS] += "\n# This repository's own lines (its `code-owners` in repos.yml).\n" + "".join(f"{line}\n" for line in own)
     return out
 
 
@@ -117,6 +134,10 @@ def self_test(check):
               "repos": {"diluxone-mail-wordpress": {"kinds": [], "callers": {"dry-run": True}}}}
     check("caller_values: the defaults, the slug from the name, the entry winning",
           caller_values(values, "diluxone-mail-wordpress"), {"slug": "diluxone-mail", "version-constant": "DILUXONE_MAIL_VERSION", "dry-run": True})
+    shared = {"files": {CODEOWNERS: "* @o\n", "x": "y"}, "repos": {"a": {"kinds": [], "code-owners": ["/s.py @o"]}, "b": {"kinds": []}}}
+    check("#2027 files_of: the shared files, and a repository's own CODEOWNERS lines after them",
+          (files_of(shared, "a")[CODEOWNERS].splitlines()[::3], files_of(shared, "a")["x"], files_of(shared, "b") == shared["files"], files_of({}, "a")),
+          (["* @o", "/s.py @o"], "y", True, {}))
     two = {"repos": {"a": {"kinds": [], "canary": True}, "b": {"kinds": []}}}
     check("#1445 canaries: those with canary: true", (canaries(two), canary_problems(two, "t")), (["a"], []))
     three = {"repos": {n: {"kinds": [], "canary": True} for n in ("a", "b", "c")}, "no-workflows": ["c"]}

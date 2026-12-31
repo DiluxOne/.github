@@ -1,0 +1,160 @@
+"""What reading a whole repository costs (#1984 C10, #2027): 25 open pull
+requests and 50 open issues take 11 GraphQL points at most (C10 asks for 20
+or fewer), and no REST read, for a pull request or for anything; one item
+takes 1. The facts are the same either way.
+
+The cost is what tests/workflows/fake_github.py adds up, as GitHub documents
+it, of the queries scripts/facts.py really sends."""
+import functools
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts/facts.py"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+NOW = "2026-01-02T00:00:00Z"
+REPO = "acme/shop"
+BODY = "### Problem\n\nIt stops.\n\n### Spec: approach\n\nDo it.\n\n### Spec: files\n\na.py\n"
+# The contract's most: C11's arithmetic stands on it (test_facts_budget_hour.py).
+MOST = 11
+MANY_CHECKS, LATE_BOARD, CLOSED_BY_BOTH = 1001, 1, 2
+
+
+@functools.lru_cache(maxsize=1)
+def facts():
+    assert SCRIPT.exists(), "scripts/facts.py is not there: no reader gives an item's facts"
+    spec = importlib.util.spec_from_file_location("facts", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # The settings files, which no read changes, parsed once for all of them.
+    mod.deciders.load_yaml = functools.lru_cache(mod.deciders.load_yaml)
+    mod.receipts.schema_mod.read_yaml = functools.lru_cache(mod.receipts.schema_mod.read_yaml)
+    return mod
+
+
+def busy(pulls=25, issues=50):
+    """A repository as busy as C10 says: every item with a board and labels,
+    a pull request with more checks than one page, an issue whose board is
+    not among its first nor its last comments."""
+    import fake_github as gh
+    items, sealed = [], {}
+    talk = [gh.comment(f"word {n}", by="ana") for n in range(30)]
+    for n in range(1, issues + 1):
+        items.append(gh.issue(n, body=BODY, labels=["accepted"], assignees=["boss"], blocked_by=[{"number": 7}],
+                              comments=[*talk, gh.board_comment({"infra_rerun": 5}), *talk] if n == LATE_BOARD else [gh.board_comment({"asked": gh.WHEN})]))
+        sealed.update(gh.seals(n, BODY))
+    for n in range(1001, 1001 + pulls):
+        head = gh.sha(n)
+        items.append(gh.pull(n, labels=["autopilot"], closes=[n - 1000, CLOSED_BY_BOTH] if n == MANY_CHECKS else [n - 1000],
+                             comments=[gh.board_comment({"decision": "merge", "decision_head": head}, "PullRequest"), gh.review_comment(head)],
+                             checks=[{"name": f"check {i}", "status": "COMPLETED", "conclusion": "SUCCESS"} for i in range(129)]
+                             + [{"name": "the last", "status": "IN_PROGRESS"}] if n == MANY_CHECKS else [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+                             suites=[{"path": ".github/workflows/ci.yml"}]))
+    return gh.FakeGitHub({REPO: gh.repository(items, rules=[{"contexts": ["tests"]}, {"workflows": [".github/workflows/ci.yml"]}], seals=sealed)})
+
+
+def test_c10_a_busy_repository_takes_eleven_points_and_no_rest():
+    mod, world = facts(), busy()
+    found = mod.read_repository(REPO, world.gh, NOW)
+    assert len(found) == 75
+    assert world.points <= MOST <= 20, world.queries
+    assert world.rest == []
+    # Really read: nothing of it is unknown, the long lists among it.
+    unread = {(n, name): f["value"] for n, item in found.items() for name, f in item.items() if f["state"] == "unknown"}
+    assert unread == {}
+    assert (found[MANY_CHECKS]["checks_finished"]["state"], found[MANY_CHECKS]["checks_finished"]["value"]) == ("pending", ["the last"])
+    assert found[LATE_BOARD]["infra_failed"]["value"]["run"] == 5
+    assert (found[3]["asked"]["state"], found[3]["accepted_by_decider"]["state"], found[3]["prd_sealed"]["state"]) == ("yes", "yes", "yes")
+    assert [found[1002][n]["state"] for n in ("checks_green", "required_started", "review", "decision")] == ["yes"] * 4
+
+
+@pytest.mark.parametrize("number", [LATE_BOARD, CLOSED_BY_BOTH, 40, MANY_CHECKS, 1002])
+def test_c10_one_item_takes_one_point_and_says_the_same(number):
+    mod, world = facts(), busy()
+    whole = mod.read_repository(REPO, world.gh, NOW)[number]
+    world.points = 0
+    assert mod.read_item(REPO, number, world.gh, NOW) == whole
+    assert world.points == 1 and world.rest == []
+
+
+def test_c10_more_items_cost_more_pages_not_a_read_each():
+    mod, world = facts(), busy(pulls=60, issues=120)
+    assert len(mod.read_repository(REPO, world.gh, NOW)) == 180
+    # Three pages of each kind, the seals, what was left short.
+    assert len(world.queries) == 8 and world.rest == []
+
+
+def through(world, stop):
+    """WORLD's gh, which gives no answer where STOP(variables, how many were
+    asked) says so."""
+    asked = []
+
+    def gh(args, input=None):
+        asked.append(json.loads(input)["variables"])
+        if stop(asked[-1], len(asked)):
+            raise RuntimeError("gh: HTTP 504")
+        return world.gh(args, input=input)
+    return gh, asked
+
+
+def test_c10_a_page_github_does_not_answer_is_asked_for_in_smaller_ones():
+    mod, world = facts(), busy()
+    whole = mod.read_repository(REPO, world.gh, NOW)
+    gh, asked = through(world, lambda variables, n: variables.get("first") == 50)
+    assert mod.read_repository(REPO, gh, NOW) == whole
+    assert [v["first"] for v in asked if "first" in v] == [25, 50, 25, 25]
+
+
+def test_c10_what_a_first_page_left_short_and_was_not_read_is_unknown():
+    mod, world = facts(), busy()
+    whole = mod.read_repository(REPO, world.gh, NOW)
+    gh, _ = through(world, lambda variables, n: n == 4)
+    found = mod.read_repository(REPO, gh, NOW)
+    changed = {(n, name): f["state"] for n, item in found.items() for name, f in item.items() if f != whole[n][name]}
+    assert set(changed.values()) == {"unknown"} and {n for n, _ in changed} == {LATE_BOARD, MANY_CHECKS}
+    assert {name for n, name in changed if n == MANY_CHECKS} == {"checks_finished", "checks_green", "required_started"}
+    # A rate limit ends the read: nothing is asked after it.
+    def limited(args, input=None):
+        limited.asked += 1
+        if limited.asked == 3:
+            raise RuntimeError("gh: API rate limit exceeded for installation (HTTP 403)")
+        return world.gh(args, input=input)
+    limited.asked = 0
+    found = mod.read_repository(REPO, limited, NOW)
+    assert limited.asked == 3 and found[LATE_BOARD]["infra_failed"]["state"] == found[3]["prd_sealed"]["state"] == "unknown"
+    # And with no seals read, no issue is said to be unsealed.
+    gh, _ = through(world, lambda variables, n: n == 3)
+    found = mod.read_repository(REPO, gh, NOW)
+    assert {found[n]["prd_sealed"]["state"] for n in found if n < 1000} == {"unknown"}
+
+
+def test_c10_the_fake_counts_as_github_documents_it():
+    """The example of GitHub's own documentation: 100 repositories, 50 issues
+    of each, 60 labels of each: 5,101 requests, 51 points (52 here: rounded
+    up)."""
+    facts()
+    import fake_github as gh
+    fields = [(None, "issues", "issues", {"first": 100, "states": "OPEN"}, [(None, "nodes", "nodes", {}, [
+        (None, "subIssues", "subIssues", {"first": 50}, [(None, "nodes", "nodes", {}, [
+            (None, "labels", "labels", {"first": 60}, [(None, "totalCount", "totalCount", {}, None)])])])])])]
+    assert gh.cost(fields, "Repository", {})[0] == 5101
+
+
+def test_c10_the_fake_refuses_what_github_would():
+    facts()
+    import fake_github as gh
+    world = gh.FakeGitHub({REPO: gh.repository([gh.issue(1)])})
+
+    def ask(inside):
+        query = 'query { repository(owner: "acme", name: "shop") { %s } }' % inside
+        return json.loads(world.gh(["api", "graphql", "--input", "-"], input=json.dumps({"query": query})))
+    assert ask("issue(number: 1) { number }")["data"]["repository"]["issue"] == {"number": 1}
+    for wrong in ("issue(number: 1) { headRefOid }", "issue(number: 1) { labels { nodes { name } } }", "issue(number: 1) { labels(first: 101) { nodes { name } } }",
+                  "issue(number: 1) { labels(first: 1) }", "issue(number: 1) { labels(first: 1, states: OPEN) { nodes { name } } }",
+                  "issueOrPullRequest(number: 1) { ... on Issue { state } ... on PullRequest { state } }"):
+        with pytest.raises(AssertionError):
+            ask(wrong)

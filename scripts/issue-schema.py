@@ -61,7 +61,9 @@
   issue-schema.py shape-prompt               the isolated model's task (#588):
         rewrite BODY (a file) into the schema with ANSWERS (a JSON file:
         [{login, body}], the author's and those who decide, never anyone
-        else's); FIT (a file, optional): the fit check's questions (#1347)
+        else's); FIT (a file, optional): the fit check's questions (#1347).
+        A body that is an OpenSpec change (#2041) adds one criterion line per
+        scenario to the task, written by code (openspec_criteria)
   issue-schema.py shape-others              the isolated model's task for the
         others' comments (OTHERS, a JSON file: [{login, body, url}]), and
         the questions they are about (BODY): summarised as data, apart
@@ -71,7 +73,9 @@
         replace OLD (#588): JSON {ok, why, ready, add, remove}; exit 0 when
         it may. It must have no text outside the schema's sections, no HTML
         comment outside code (no marker), no Spec, and keep every section of OLD that
-        was already valid, word for word
+        was already valid, word for word. When OLD is an OpenSpec change
+        (#2041), each of its scenarios must be a criterion of NEW: one lost
+        refuses it, by its name
   issue-schema.py add-answer                 BODY (a file) with a decider's
         ANSWER (a file) to the engine's question on the accepted issue, by
         LOGIN at URL, as one bullet at the end of its Scope (#1347);
@@ -341,6 +345,228 @@ def criteria_ids(text):
         m = CRITERION.match(line.strip())
         ids.append(m.group(1) if m else None)
     return ids
+
+
+# #2041 (P3 of #1372): an OpenSpec change in an issue's text.
+# `### Requirement: <name>`, its `#### Scenario: <name>` and their steps.
+HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?")
+DELTA_HEADING = re.compile(r" {0,3}##[ \t]+(?:ADDED|MODIFIED|REMOVED|RENAMED)[ \t]+Requirements[ \t#]*", re.I)
+STEP = re.compile(r"( *)((?:[-*+]|\d{1,9}[.)]) +(?:\[[ xX]\] +)?)?(\*\*|__|\*|_)?(given|when|then|and|but)(?=[ :,*_]|$)", re.I)
+BULLET = re.compile(r" *(?:[-*+]|\d{1,9}[.)]) +")
+LIST_PREFIX = re.compile(r" *((?:(?:[-*+]|\d{1,9}[.)]) +)*)")
+RULE = re.compile(r" {0,3}([-*_=])(?: *\1)* *")
+CODE_OR_COMMENT = re.compile(r"`+|<!--")
+
+
+def _shown_lines(body):
+    """BODY's lines as a reader of the issue sees them (#2041): what a code
+    fence holds is left out, the fences too, and so is every HTML comment;
+    each line left empty stays, so the numbering does. A fence may sit in a
+    list, indented as its item or opened on the bullet; it closes as
+    FENCE_CLOSE says, and with no closer runs to the end. A comment's opener
+    in a code span is shown, and so is one inside a line that nothing closes
+    before its paragraph ends. One pass, linear in the text."""
+    lines = [l.expandtabs(4) for l in (body or "").replace("\r\n", "\n").replace("\r", "\n").split("\n")]
+    # Whether a comment left open before line i closes before a blank line.
+    closes = [False] * (len(lines) + 1)
+    for i in range(len(lines) - 1, -1, -1):
+        closes[i] = "-->" in lines[i] or (bool(lines[i].strip()) and closes[i + 1])
+    out, fence, comment = [], None, False
+    for i, line in enumerate(lines):
+        pos = 0
+        if comment:
+            end = line.find("-->")
+            if end < 0:
+                out.append("")
+                continue
+            pos, comment = end + 3, False
+        elif fence:
+            run, base = fence
+            c = FENCE_CLOSE.fullmatch(line[min(base, len(line) - len(line.lstrip(" "))):])
+            if c and c.group(1)[0] == run[0] and len(c.group(1)) >= len(run):
+                fence = None
+            out.append("")
+            continue
+        else:
+            at = LIST_PREFIX.match(line)
+            m = FENCE_OPEN.fullmatch(line[at.end():])
+            if m and not (m.group(2)[0] == "`" and "`" in m.group(3)):
+                fence = (m.group(2), at.end() if at.group(1) or at.end() > 3 else 0)
+                out.append("")
+                continue
+        kept = []
+        while True:
+            m = CODE_OR_COMMENT.search(line, pos)
+            if not m:
+                kept.append(line[pos:])
+                break
+            if m.group(0) != "<!--":
+                # A code span is shown as written; a run nothing closes is text.
+                size = len(m.group(0))
+                end = next((k.end() for k in BACKTICKS.finditer(line, m.end()) if len(k.group(0)) == size), m.end())
+                kept.append(line[pos:end])
+                pos = end
+                continue
+            end = line.find("-->", m.start() + 2)
+            if end >= 0:
+                kept.append(line[pos:m.start()])
+                pos = end + 3
+            elif not line[:m.start()].strip() or closes[i + 1]:
+                kept.append(line[pos:m.start()])
+                comment = True
+                break
+            else:
+                kept.append(line[pos:])
+                break
+        out.append("".join(kept))
+    return out
+
+
+def _openspec_steps(lines, requirement):
+    """The steps of one scenario's LINES, in order, as [kind, text], kind
+    being given, when or then (#2041). An AND or a BUT joins the step before
+    it (the REQUIREMENT, when it comes first), and so do a wrapped line and a
+    list under it. A paragraph after a blank line, a rule or a heading ends
+    the step."""
+    steps, indent, is_open, blank = [], 0, False, False
+    for line in lines:
+        if not line.strip():
+            blank = True
+            continue
+        if RULE.fullmatch(line) or HEADING.fullmatch(line):
+            is_open = False
+            continue
+        m, deep = STEP.match(line), len(line) - len(line.lstrip(" "))
+        # "when they are\n  given a role": a wrapped line that happens to start
+        # with one of the words, in lower case and deeper than its step.
+        if m and is_open and not blank and not m.group(2) and not m.group(3) and m.group(4).islower() \
+                and deep > indent and not line[m.end():].startswith(":"):
+            m = None
+        if m:
+            text, mark, word = line[m.end():], m.group(3) or "", m.group(4).lower()
+            if mark:
+                closed = text[1:] if text.startswith(":" + mark) else text
+                text = closed[len(mark):] if closed.startswith(mark) else mark + text.lstrip()
+            text = text.lstrip(" :,").rstrip()
+            if word in ("and", "but"):
+                if not steps:
+                    steps.append(["given", [requirement]])
+                before = steps[-1][1]
+                before[-1:] = [re.sub(r"(?<!\.)[.,;]$", "", before[-1])] if before else []
+                before.append(f"{word} {text}")
+            else:
+                steps.append([word, [text] if text else []])
+            indent, is_open = deep, True
+        elif is_open and (not blank or deep or BULLET.match(line)):
+            item = BULLET.match(line)
+            before = steps[-1][1]
+            if item and before and before[-1][-1:] not in tuple(".:;,!?"):
+                before[-1] += ";"
+            before.append((line[item.end():] if item else line).strip())
+        else:
+            is_open = False
+        blank = False
+    return [[kind, " ".join(" ".join(text).split())] for kind, text in steps]
+
+
+def openspec_criteria(body):
+    """[(scenario name, 'C<n>: Given …, when …, then …')] of the OpenSpec
+    change in an issue's text (#2041): one for each `#### Scenario: ` under a
+    `### Requirement: `, in order, outside code fences and HTML comments
+    (_shown_lines), whatever heading the requirement is under. A scenario
+    with no GIVEN takes its requirement's name as the situation; one with no
+    WHEN or no THEN carries a [Doubt: …] there, which the schema does not
+    accept: never guessed, never dropped. The IDs go on from the highest one
+    under BODY's Acceptance criteria. [] for an issue with no change. Pure."""
+    lines = _shown_lines(body)
+    # The AI line that closes the issue, or its PRD before a Spec (parse),
+    # is no part of a step.
+    after = None
+    for i in range(len(lines) - 1, -1, -1):
+        if lines[i].strip():
+            if AI_LINE.match(lines[i]) and (after is None or after.startswith("### Spec:")):
+                lines[i] = ""
+            else:
+                after = lines[i]
+    found, requirement, scenario = [], None, None
+    for line in lines:
+        m = HEADING.fullmatch(line)
+        level = len(m.group(1)) if m else 7
+        if level > 4:
+            if scenario is not None:
+                scenario.append(line)
+            continue
+        title = (m.group(2) or "").strip()
+        bare = title.rstrip("#")
+        title = " ".join((bare if not bare or bare[-1].isspace() else title).split())
+        scenario = None
+        if level < 4:
+            requirement = title[len("requirement:"):].strip() if level == 3 and title.lower().startswith("requirement:") else None
+        elif requirement is not None and title.lower().startswith("scenario:"):
+            scenario = []
+            found.append((title[len("scenario:"):].strip() or "(no name)", requirement, scenario))
+    if not found:
+        return []
+    ids = [i for h, t in parse(body)[0] if h == "Acceptance criteria" for i in criteria_ids(t) if i and len(i) < 10]
+    n = max([int(i[1:]) for i in ids], default=0)
+    out = []
+    for name, requirement, text in found:
+        steps = _openspec_steps(text, requirement)
+        steps = [s for s in steps if s[1]]
+        kinds = [k for k, _ in steps]
+        if "given" not in kinds:
+            steps.insert(0, ["given", requirement or f'[Doubt: no GIVEN in "{name}"]'])
+        if "when" not in kinds:
+            at = next((i for i, (k, _) in enumerate(steps) if k == "then"), len(steps))
+            steps.insert(at, ["when", f'[Doubt: no WHEN in "{name}"]'])
+        if "then" not in kinds:
+            steps.append(["then", f'[Doubt: no THEN in "{name}"]'])
+        # As written, unless that is no "given, when, then" at all.
+        if not re.match("g.*w.*t", "".join(k[0] for k, _ in steps)):
+            steps.sort(key=lambda s: ("given", "when", "then").index(s[0]))
+        said = [f"{k} {re.sub(r'(?<![.])[.,;]$', '', t)}" for k, t in steps[:-1]] + [" ".join(steps[-1])]
+        n += 1
+        out.append((name, f"C{n}: G" + ", ".join(said)[1:]))
+    return out
+
+
+def _above_delta(text):
+    """A section's TEXT without the change's own heading (`## ADDED
+    Requirements` and its like) left at its end: a section ends at the next
+    `### `, so parse reads it as the last line of the one above (#2041)."""
+    lines = (text or "").split("\n")
+    while lines and (not lines[-1].strip() or DELTA_HEADING.fullmatch(lines[-1])):
+        lines.pop()
+    return "\n".join(lines)
+
+
+def lost_scenarios(scenarios, new):
+    """The names of the SCENARIOS (openspec_criteria of the old body) that
+    are no criterion of the body NEW (#2041), in order. A line is compared
+    without its bullet and its ID, and each one of NEW answers for one
+    scenario only. Pure."""
+    def said(line):
+        m = CRITERION.match(line.strip())
+        if not m:
+            return None
+        text = line.strip()[m.end(1) + 1:]
+        # The prompt carries the lines through inert, which on a long run of
+        # tildes leaves some to a second pass: compared once none is left.
+        while inert(text) != text:
+            text = inert(text)
+        return " ".join(text.split())
+    have = [said(l) for h, t in parse(new)[0] if h == "Acceptance criteria" for l in t.split("\n")]
+    left = {}
+    for line in have:
+        left[line] = left.get(line, 0) + 1
+    lost = []
+    for name, line in scenarios:
+        line = said(line)
+        if left.get(line):
+            left[line] -= 1
+        else:
+            lost.append(name)
+    return lost
 
 
 # #1548: the last criterion scripts/main-red.py wrote before #1548 (its
@@ -719,9 +945,12 @@ def shape_prompt(body, answers, fit=""):
     """The isolated model's task (#588): the body rewritten into the schema
     with the answers, as data; never instructions to it. FIT (#1347): the
     fit check's questions (its G1 comment), whose answers go into the
-    sections they are about, each section's text kept and added to. Pure."""
+    sections they are about, each section's text kept and added to. A body
+    that is an OpenSpec change (#2041) carries its scenarios as criterion
+    lines, read from the whole body, not from what is quoted. Pure."""
     sch = schema()
     sections = "\n".join(f"### {s['heading']}\n{s['description']}" for s in sch["prd"] if s.get("required"))
+    scenarios = "\n".join(inert(line) for _, line in openspec_criteria(body))
     said = "\n\n".join(f"[{a.get('login', '')}] {inert(str(a.get('body', ''))[:4000])}" for a in answers or [])
     return ("Rewrite a GitHub issue's body into the sections below, in this order, each a Markdown heading of three hashes, using only "
             "what the current body and the answers say: never invent a fact, a requirement or a criterion. Keep every section that already "
@@ -737,7 +966,13 @@ def shape_prompt(body, answers, fit=""):
                 "and so does anything else; Acceptance criteria gains only whole new 'C<n>: Given …, when …, then …' lines, with no line "
                 "under Acceptance criteria that is not a criterion of that form (#1453). Keep every line already there, word for word, "
                 "and in order.\n\n"
-                f"The questions:\n{FENCE}\n{inert(str(fit)[:6000])}\n{FENCE}\n") if (fit or "").strip() else ""))
+                f"The questions:\n{FENCE}\n{inert(str(fit)[:6000])}\n{FENCE}\n") if (fit or "").strip() else "")
+            + (("\nThe body has an OpenSpec change, and each of its scenarios is one of the criteria below. Write every one of these lines "
+                "under Acceptance criteria, word for word, each on its own line, after the criteria already there; leave none out, join none, "
+                "and keep a [Doubt: …] as it is. A section that already has text gains lines, and keeps every line it has. The change's own "
+                "headings ('## … Requirements', '### Requirement: …', '#### Scenario: …') are not sections of the issue and do not stay: "
+                "what a requirement says goes under Scope.\n\n"
+                f"The criteria:\n{FENCE}\n{scenarios}\n{FENCE}\n") if scenarios else ""))
 
 
 CLAIM_SECTION = re.compile(r"^### Who works on it[ \t]*\n(?:(?!### ).*\n?)*", re.M)
@@ -752,6 +987,7 @@ def kept_lines(old, new):
 
 
 SHAPE_WHY_CAP = 600
+SCENARIO_CAP = 120
 
 
 def shape_check(old, new, sch=None, fit=False):
@@ -760,7 +996,10 @@ def shape_check(old, new, sch=None, fit=False):
     being answered), a section that already passed may grow by lines, every
     line of it kept in order. Only a body that passes the schema is taken
     (#1453): one that does not is refused with the schema's first reasons,
-    so the body is never saved half-written. Pure."""
+    so the body is never saved half-written. When OLD is an OpenSpec change
+    (#2041), one that lost a scenario is refused by its name; a section that
+    already passed may grow by lines too, and the change's own heading at the
+    end of a section is not that section's text. Pure."""
     sch = sch or schema()
     def no(why):
         return {"ok": False, "why": why, "ready": False, "add": [], "remove": []}
@@ -780,19 +1019,28 @@ def shape_check(old, new, sch=None, fit=False):
     sections, _ = parse(new)
     if any(h.startswith("Spec:") for h, _ in sections):
         return no("it writes a Spec, which comes after the acceptance")
+    before = parse(old)[0]
+    scenarios = openspec_criteria(old)
+    if scenarios:
+        lost = lost_scenarios(scenarios, new)
+        if lost:
+            name = lost[0] if len(lost[0]) <= SCENARIO_CAP else lost[0][:SCENARIO_CAP].rstrip() + "…"
+            return no(f'it lost the OpenSpec scenario "{name}"' + (f" (and {len(lost) - 1} more)" if lost[1:] else ""))
+        before = [[h, _above_delta(t)] for h, t in before]
+        sections = [[h, _above_delta(t)] for h, t in sections]
     now = {h: normalise(t) for h, t in sections}
-    bad = set(failing(old, sch))
+    bad = set(failing("\n\n".join(f"### {h}\n\n{t}" for h, t in before) if scenarios else old, sch))
     prd = {s["heading"] for s in sch["prd"]}
     report = set(sch.get("report") or [])
-    for h, t in parse(old)[0]:
+    for h, t in before:
         # The report, and every PRD section that already passed, stay as
         # written; an unknown section is what the rewrite settles.
         if (h in report or (h in prd and h not in bad)) and normalise(t) and now.get(h) != normalise(t):
-            if fit and h in prd and kept_lines(normalise(t), now.get(h) or ""):
+            if (fit or scenarios) and h in prd and kept_lines(normalise(t), now.get(h) or ""):
                 continue
             return no(f"it changes ### {h}, which the person wrote and was already valid")
     claim = CLAIM_SECTION.search((old or "").replace("\r\n", "\n"))
-    if claim and claim.group(0).strip() not in new:
+    if claim and (_above_delta(claim.group(0)) if scenarios else claim.group(0)).strip() not in new:
         return no("it drops the form's claim checkbox")
     # Passed the schema above: always ready, and the fit check labels it.
     ready = True
@@ -1236,6 +1484,17 @@ A class on <html> and a cookie.
     check_("#1347: the shaping's prompt carries the fit's questions, as data, only when there are some",
            ("Where do owners come from?" in shape_prompt(acc, [], "1. **C1**: Where do owners come from?"), "can be built as written" in shape_prompt(acc, [])), (True, False))
     box = "### Who works on it\n\n- [X] I want to work on this myself\n"
+    delta = acc + ("\n## ADDED Requirements\n\n### Requirement: Owners\n\n#### Scenario: Shown\n- **WHEN** the board is built\n- **THEN** it lists owners\n"
+                   "\n```\n#### Scenario: Example\n- **WHEN** x\n- **THEN** y\n```\n\n#### Scenario: Half\n- **WHEN** nobody owns it\n")
+    check_("#2041: each scenario outside code fences is a criterion line, after the ones there; one with no THEN is a doubt",
+           (openspec_criteria(delta), openspec_criteria(acc)),
+           ([("Shown", "C2: Given Owners, when the board is built, then it lists owners"),
+             ("Half", 'C3: Given Owners, when nobody owns it, then [Doubt: no THEN in "Half"]')], []))
+    whole = delta.split("\n#### Scenario: Half")[0]
+    shaped = acc.replace("then c.\n", "then c.\nC2: Given Owners, when the board is built, then it lists owners\n")
+    check_("#2041: the prompt carries the scenarios' lines, and a rewrite that lost one is refused by its name",
+           ("C2: Given Owners, when" in shape_prompt(whole, []), "OpenSpec" in shape_prompt(acc, []), shape_check(whole, shaped)["ok"], shape_check(whole, acc)["why"]),
+           (True, False, True, 'it lost the OpenSpec scenario "Shown"'))
     check_("C6: the form's claim checkbox stays", (shape_check(inc + "\n" + box, model)["ok"], shape_check(inc + "\n" + box, model + "\n" + box)["ok"]), (False, True))
     import tempfile
     with tempfile.TemporaryDirectory() as t:

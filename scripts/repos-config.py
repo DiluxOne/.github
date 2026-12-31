@@ -5,7 +5,7 @@
 says of it (#562, scripts/repos_conf.py): its kinds of project, each a pack
 in kinds/, over the paths it covers, with the roles of those paths, and its
 `project`, `design-system`, `repro`, `merge-queue`, `pre-pr`, `who-decides`,
-`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents`, `instruction-coherence`, `canary` and `max-jobs-per-run`. This checks it, and the rest of repos.yml against it:
+`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents`, `instruction-coherence`, `behaviour-description`, `canary`, `code-owners` and `max-jobs-per-run`. This checks it, and the rest of repos.yml against it:
 
   - every kind has a pack in kinds/, every role is one of ROLES;
   - one repository's kinds never cover the same paths (a monorepo splits
@@ -20,11 +20,14 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
     callers' inputs to their values, `required-checks` (#842) a list of
     check names, none twice, `callers-hold-release` (#1175) true or
     false, `agents` (#1303) false (a repository agents do not work in),
-    `instruction-coherence` (#1303) warn or required, `canary` (#1445)
+    `instruction-coherence` (#1303) and `behaviour-description` (#2039)
+    warn or required, `canary` (#1445)
     true or false, on one or two repositories at most, never the test
     repository, the central one or one `no-workflows` names
     (repos_conf.canary_problems), `max-jobs-per-run` (#1809) a positive
-    whole number, its exception to org.yml's;
+    whole number, its exception to org.yml's, `code-owners` (#2027) a list
+    of CODEOWNERS lines, none twice, with a shared CODEOWNERS in `files`
+    for them to follow;
   - the top-level maps keyed by repository that came before it (projects,
     design-system, repro, merge-queue, pre-pr, dependabot) are refused;
   - every repository `no-workflows` names is listed in `repos:`;
@@ -34,6 +37,7 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
   repos-config.py --test         self-test
 """
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -49,7 +53,10 @@ LEGACY = {"projects": "project", "design-system": "design-system", "dependabot":
 # Who decides (#588, scripts/deciders.py): a repository's exception.
 WHO_DECIDES = ("codeowners", "acceptor", "writers")
 ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks",
-              "callers-hold-release", "agents", "instruction-coherence", "canary", "max-jobs-per-run"}
+              "callers-hold-release", "agents", "instruction-coherence", "behaviour-description", "canary", "max-jobs-per-run", "code-owners"}
+# A line of a repository's own CODEOWNERS (#2027): a path from its root, never
+# the catch-all, which is the organisation's, and who owns it.
+OWNERS_LINE = re.compile(r"/\S+(?: @[A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9._-]+)?)+")
 
 
 def load(path):
@@ -90,6 +97,8 @@ def problems(conf, kinds, systems):
         for key in sorted(set(entry) - ATTRIBUTES):
             out.append(f"repos.{name}.{key}: not an attribute of a repository ({', '.join(sorted(ATTRIBUTES))})")
         out += attribute_problems(name, entry, systems)
+        if entry.get("code-owners") and not isinstance((conf.get("files") or {}).get(repos_conf.CODEOWNERS), str):
+            out.append(f"repos.{name}.code-owners: `files` has no {repos_conf.CODEOWNERS} to add them to, so the sync would drop them")
         seen = []
         for i, k in enumerate(entry["kinds"]):
             where = f"repos.{name}.kinds[{i}]"
@@ -141,13 +150,18 @@ def attribute_problems(name, entry, systems):
     if "required-checks" in entry and (not isinstance(checks, list) or not checks or not all(isinstance(c, str) and c for c in checks)
                                        or len(set(checks)) != len(checks)):
         out.append(f"{where}.required-checks: a list of check names, none twice")
+    lines = entry.get("code-owners")
+    if "code-owners" in entry and (not isinstance(lines, list) or not lines or not all(isinstance(l, str) and OWNERS_LINE.fullmatch(l) for l in lines)
+                                   or len(set(lines)) != len(lines)):
+        out.append(f"{where}.code-owners: a list of CODEOWNERS lines, each `/path @owner`, none twice")
     limit = entry.get("max-jobs-per-run")
     if "max-jobs-per-run" in entry and (not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0):
         out.append(f"{where}.max-jobs-per-run: a positive whole number")
     if "callers-hold-release" in entry and not isinstance(entry["callers-hold-release"], bool):
         out.append(f"{where}.callers-hold-release: {entry['callers-hold-release']!r} is not true or false")
-    if "instruction-coherence" in entry and entry["instruction-coherence"] not in ("warn", "required"):
-        out.append(f"{where}.instruction-coherence: {entry['instruction-coherence']!r} is not warn or required")
+    for key in ("instruction-coherence", "behaviour-description"):
+        if key in entry and entry[key] not in ("warn", "required"):
+            out.append(f"{where}.{key}: {entry[key]!r} is not warn or required")
     if "agents" in entry and entry["agents"] is not False:
         out.append(f"{where}.agents: {entry['agents']!r} is not false (a repository agents do not work in)")
     repro = entry.get("repro", False)
@@ -215,6 +229,13 @@ def self_test():
     check("#842 required checks are a list of check names, none twice",
           [problems(with_b(**{"required-checks": v}), kinds, systems) for v in (["a", "b / c"], "a", [], ["a", "a"], [""])],
           [[]] + [["repos.b.required-checks: a list of check names, none twice"]] * 4)
+    check("#2027 a repository's own CODEOWNERS lines: a path from the root and its owners, none twice",
+          [problems(dict(with_b(**{"code-owners": v}), files={repos_conf.CODEOWNERS: "* @o\n"}), kinds, systems)
+           for v in (["/a.py @o", "/b/ @o @o/team"], ["* @o"], ["/a.py"], ["/a @o", "/a @o"])],
+          [[]] + [["repos.b.code-owners: a list of CODEOWNERS lines, each `/path @owner`, none twice"]] * 3)
+    check("#2027 CODEOWNERS lines with no shared file to follow are said, never dropped in silence",
+          problems(with_b(**{"code-owners": ["/a.py @o"]}), kinds, systems),
+          ["repos.b.code-owners: `files` has no .github/CODEOWNERS to add them to, so the sync would drop them"])
     check("#1809 the most jobs at once is a positive whole number",
           [problems(with_b(**{"max-jobs-per-run": v}), kinds, systems) for v in (150, 0, "150", True)],
           [[]] + [["repos.b.max-jobs-per-run: a positive whole number"]] * 3)
@@ -229,6 +250,9 @@ def self_test():
     check("#1175 a repository's callers-hold-release is true or false, and nothing else",
           [problems(with_b(**{"callers-hold-release": v}), kinds, systems) for v in (True, False, "maybe")],
           [[], [], ["repos.b.callers-hold-release: 'maybe' is not true or false"]])
+    check("#2039 a repository's behaviour-description is warn or required, and nothing else",
+          [problems(with_b(**{"behaviour-description": v}), kinds, systems) for v in ("warn", "required", "off")],
+          [[], [], ["repos.b.behaviour-description: 'off' is not warn or required"]])
     way = {"layer": "logic", "test": "tests/repro/test_issue_{n}.py", "run": "pytest {test}", "junit": "build/repro.xml"}
     check("#377 a repository's way to reproduce a bug", problems(with_b(repro={"ways": {"pytest": way}}), kinds, systems), [])
     check("#377 a way that is wrong says why", problems(with_b(repro={"ways": {"pytest": dict(way, layer="screen")}}), kinds, systems),

@@ -35,7 +35,11 @@ name: Autopilot in step with main
 # queue when no check of its own failed, the queue's fix round
 # (`autopilot:continue`, with `queue_fix` on its board) when one did, and
 # out it stays when a person took it out; once per drop
-# (`queue_answered`; again when no round took it, #1729).
+# (`queue_answered`; again when no round took it, #1729). So does one whose
+# red checks only ask for a re-run that GitHub refuses, as their run is still
+# going (#1935): nothing started, so the drop does not wait for that run,
+# a red check of the repository's own that passes on the default branch
+# included (#1934): the queue's round goes first.
 # So does a draft whose board still holds a
 # `workflows` entry from before #1305 (#1323: no `patch_b64`, the marked
 # comment's `id`), read from its board (receipts.py state get): a counted
@@ -684,6 +688,34 @@ jobs:
           # job's last step (scripts/read-share.py), which fails the job
           # when more than half went unread; the loop goes on past one.
           touch "$RUNNER_TEMP/read-seen.txt" "$RUNNER_TEMP/read-unread.txt"
+          # #1706: whether the merge queue dropped this ready one at its
+          # head and nothing answered it, what `dequeued` would have
+          # started; not when something else has it (the queue, a person, a
+          # continue asked for, a failed gate). A failed own check is the
+          # caller's to weigh (#1934). Unread, the next sweep reads it
+          # again.
+          drop_read() {
+            local rc=0 said
+            [ -n "$issue" ] && [ "$checks_failed" = false ] \
+              && grep -q '"queue-dropped"' .dx-central/scripts/autopilot.py \
+              && jq -e '.isDraft == false and .isInMergeQueue == false and (any(.labels[]; .name == "needs-human") | not)' >/dev/null <<<"$pr" \
+              && ! jq -e 'index("autopilot:continue")' >/dev/null <<<"$issue_labels" || return 1
+            said=$(GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py queue-dropped) || rc=$?
+            case $rc in
+              0) echo "$repo#$n: dropped: $said" ;;
+              1) return 1 ;;
+              *) echo "::warning::$repo#$n: $said"; return 1 ;;
+            esac
+          }
+          # That drop answered, once its issue is accepted and no autopilot
+          # run of it is busy (the caller's reads).
+          drop_answer() {
+            local rc=0 said
+            gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
+            said=$(GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py queue-answer) || rc=$?
+            echo "$repo#$n: $said"
+            [ "$rc" -ne 2 ] || { echo "::warning::$repo#$n: the merge queue's drop could not be answered; the next sweep tries again."; failed="$failed $repo#$n"; }
+          }
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
             echo "$repo#$n" >> "$RUNNER_TEMP/read-seen.txt"
@@ -790,11 +822,13 @@ jobs:
                 || head_steps='[{"step": "unreadable", "check": "", "why": "head-checks failed"}]'
               jq -e 'type == "array"' >/dev/null 2>&1 <<<"$head_steps" || head_steps='[{"step": "unreadable", "check": "", "why": "head-checks gave no list"}]'
             fi
-            out=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" --argjson failed "$checks_failed" --argjson moved "$main_moved" \
+            # Kept first, then given: a pipe would end the pass with no line
+            # in the log if the reader ended before it read it all.
+            facts=$(jq -n --argjson pr "$pr" --argjson labels "$issue_labels" --argjson failed "$checks_failed" --argjson moved "$main_moved" \
               --argjson own "$own_failed" --arg head_at "$head_at" --arg board_at "$board_at" --arg issue_board_at "$issue_board_at" \
               --argjson pr_board "$pr_board" --argjson head_steps "$head_steps" \
-              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, own_failed: $own, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at, pr_board: $pr_board, head_steps: $head_steps}' \
-              | python3 .dx-central/scripts/autopilot.py sweep)
+              '{pr: $pr, issue_labels: $labels, checks_failed: $failed, main_moved: $moved, own_failed: $own, head_at: $head_at, board_at: $board_at, issue_board_at: $issue_board_at, pr_board: $pr_board, head_steps: $head_steps}')
+            out=$(python3 .dx-central/scripts/autopilot.py sweep <<<"$facts")
             what=${out%%$'\t'*}
             echo "$repo#$n: ${what:-nothing}: ${out#*$'\t'}"
             # #1392 C3: a check that passed the second time is named on its
@@ -812,20 +846,9 @@ jobs:
               LIMIT_BOARD=1 GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                 <<<"$(jq -c "$board_only" <<<"$head_steps")" || true
             fi
-            # #1706: with no other step, a ready one the merge queue dropped
-            # at its head and nothing answered: what `dequeued` would have
-            # started. Unread, the next sweep reads it again.
-            if [ -z "$what" ] && [ -n "$issue" ] && [ "$checks_failed" = false ] && [ "$own_failed" = false ] \
-                && grep -q '"queue-dropped"' .dx-central/scripts/autopilot.py \
-                && jq -e '.isDraft == false and .isInMergeQueue == false and (any(.labels[]; .name == "needs-human") | not)' >/dev/null <<<"$pr" \
-                && ! jq -e 'index("autopilot:continue")' >/dev/null <<<"$issue_labels"; then
-              rc=0; said=$(GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py queue-dropped) || rc=$?
-              case $rc in
-                0) what=dropped; echo "$repo#$n: dropped: $said" ;;
-                1) ;;
-                *) echo "::warning::$repo#$n: $said" ;;
-              esac
-            fi
+            # #1706: with no other step, a drop of the merge queue is its
+            # step; not with a failed own check, which has its own round.
+            if [ -z "$what" ] && [ "$own_failed" = false ] && drop_read; then what=dropped; fi
             # #1547: a re-run or a continue only for an issue the one
             # predicate (#1438, autopilot.py accepted) says is accepted: a
             # person's `accepted`, a policy lane, a delegated sub-issue's
@@ -863,9 +886,15 @@ jobs:
                   busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                   if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
                 fi
-                GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="$issue" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
-                  <<<"$(jq -c '[.[] | select(.step == "rerun")]' <<<"$head_steps")" \
-                  || { echo "::warning::$repo#$n: a check could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; } ;;
+                reran=$(GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="$issue" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
+                  <<<"$(jq -c '[.[] | select(.step == "rerun")]' <<<"$head_steps")") \
+                  || { echo "::warning::$repo#$n: a check could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; reran=""; }
+                # #1935: every run it asked for is already running, so
+                # nothing started: a drop of the merge queue does not wait
+                # for that run to end. #1934: nor when the red check is the
+                # repository's own (own_failed), whose round is asked for
+                # only by a `continue`, never here.
+                if [ "$reran" = running ] && drop_read; then drop_answer; fi ;;
               update)
                 # #934: never under the issue's autopilot run (queued or in
                 # progress): its apply step would find the branch moved and
@@ -884,10 +913,7 @@ jobs:
                 # #1706: never under the issue's autopilot run (#934).
                 busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                 if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
-                gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
-                rc=0; said=$(GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py queue-answer) || rc=$?
-                echo "$repo#$n: $said"
-                [ "$rc" -ne 2 ] || { echo "::warning::$repo#$n: the merge queue's drop could not be answered; the next sweep tries again."; failed="$failed $repo#$n"; } ;;
+                drop_answer ;;
               note)
                 # #1304 C6: an idle draft whose next step is no round: why,
                 # on its board, once per reason (which resets its idle time).
