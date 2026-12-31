@@ -104,3 +104,16 @@ def test_c2_the_waiting_gh_ends_inside_the_callers_timeout(tmp_path):
     # Where `gh` is gh-wait.sh, it tries each 5xx DX_SERVER_TRIES times.
     _, reads, _ = deciders(tmp_path, ["may", "accepted", "ana"], {"ana": [BAD]}, DX_SERVER_TRIES="4")
     assert [c["tries"] for c in reads] == ["3"] * 3
+
+
+def test_c3_a_200_that_holds_no_role_is_no_answer(tmp_path):
+    for body, said in (("<html>", "no JSON object"), ("", "no JSON object"), ("[]", "no JSON object"),
+                       ('{"permission": "admin"}', "no `role_name`"), ('{"role_name": ""}', "no `role_name`"),
+                       ('{"role_name": null}', "no `role_name`"), ('{"role_name": ["admin"]}', "no `role_name`")):
+        ran, reads = may(tmp_path, ok(body))
+        assert (ran.returncode, reads) == (2, 3), (body, ran.stdout, ran.stderr)
+        assert "@ana's role could not be read on 3 tries: HTTP 200" in ran.stdout and said in ran.stdout
+        assert "no access" not in ran.stdout + ran.stderr
+        # The next try's answer decides, as after a 502.
+        ran, reads = may(tmp_path, ok(body), role("write"))
+        assert (ran.returncode, reads) == (0, 2), (body, ran.stdout, ran.stderr)

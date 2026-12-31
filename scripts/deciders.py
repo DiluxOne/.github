@@ -42,9 +42,10 @@ it). DX_ORG_YML and DX_REPOS_YML stand in for org.yml and
 repos.yml, and DECIDERS_FIXTURE (a JSON file: roles, codeowners, files,
 acceptor) for GitHub, in the self-test. Exit 2 when what decides could not
 be read: the caller refuses, never takes it for yes; a person's permission
-GitHub did not answer (#1977: a 5xx, a 401, no answer at all) is read up to
-3 times, DX_SERVER_BACKOFF seconds (5) after the first and twice that after
-the second, and then is that too, never "no access". Exit 3 when a read
+GitHub did not answer (#1977: a 5xx, a 401, no answer at all, a 200 whose
+body is not JSON or has no `role_name`) is read up to 3 times,
+DX_SERVER_BACKOFF seconds (5) after the first and twice that after the
+second, and then is that too, never "no access". Exit 3 when a read
 got GitHub's API rate limit (#1200: a 403 or 429 whose headers say no call
 is left, or to retry after a while; a 403 without them is a denial), with
 `rate_limited=<reset, epoch seconds>` as its last line: no answer about
@@ -380,10 +381,10 @@ def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
     """LOGIN's role on REPO, read with the response's headers (`gh api -i`).
     A rate limit raises RateLimited; a denial, a 404 or a 422 is GitHub's
     answer, no role (`none`). Anything else (a 5xx, a 401, no status line, a
-    200 that is no JSON object) is no answer about anyone (#1977): it is
-    read again, ROLE_READS times in all, then raises RuntimeError, never
-    `none`. RUN and SLEEP stand in for subprocess.run and time.sleep in the
-    self-test."""
+    200 that is no JSON object with a `role_name`) is no answer about anyone
+    (#1977): it is read again, ROLE_READS times in all, then raises
+    RuntimeError, never `none`. RUN and SLEEP stand in for subprocess.run
+    and time.sleep in the self-test."""
     env = dict(os.environ, DX_SERVER_TRIES=str(WRAPPER_TRIES))
     for tried in range(1, ROLE_READS + 1):
         out = run(["gh", "api", "-i", f"repos/{repo}/collaborators/{login}/permission"], capture_output=True, text=True, env=env)
@@ -400,9 +401,10 @@ def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
                 data = json.loads(body)
             except ValueError:
                 data = None
-            if isinstance(data, dict):
-                return str(data.get("role_name") or "none")
-            said = "its answer is no JSON object"
+            role = data.get("role_name") if isinstance(data, dict) else None
+            if role and isinstance(role, str):
+                return role
+            said = "its answer has no `role_name`" if isinstance(data, dict) else "its answer is no JSON object"
         failure = (f"HTTP {status}" if status else "no HTTP status") + (f": {said}" if said else "")
         if tried == ROLE_READS:
             raise RuntimeError(f"@{login}'s role could not be read on {ROLE_READS} tries: {failure}")
@@ -558,18 +560,24 @@ def self_test():
             except RuntimeError as err:
                 got = (type(err).__name__, str(err))
         return got, len(answers) - len(left), waits
-    admin = (0, 'HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n{"role_name": "admin"}', "")
 
     def failed_with(line):
         return 1, f"HTTP/2.0 {line}\r\ncontent-type: text/html\r\n\r\nno", f"gh: HTTP {line[:3]}\n"
-    bad, silent, garbled = failed_with("502 Bad Gateway"), (1, "", "error connecting to api.github.com\n"), (0, "HTTP/2.0 200 OK\r\n\r\n<html>", "")
+
+    def answered(body):
+        return 0, f"HTTP/2.0 200 OK\r\ncontent-type: application/json\r\n\r\n{body}", ""
+    bad, silent, garbled = failed_with("502 Bad Gateway"), (1, "", "error connecting to api.github.com\n"), answered("<html>")
+    admin = answered('{"role_name": "admin"}')
     said = "@ana's role could not be read on 3 tries"
     check("#1977: a 502 is read again, after a wait, and the admin is one", role_of(bad, admin), ("admin", 2, [5]))
     check("#1977: and a third time, after twice that wait", role_of(bad, bad, admin), ("admin", 3, [5, 10]))
     check("#1977: a 502 on the 3 tries is no answer, its status named, never no role", role_of(bad, bad, bad, admin), (("RuntimeError", f"{said}: HTTP 502: gh: HTTP 502"), 3, [5, 10]))
     check("#1977: no status line is no answer", role_of(silent, silent, silent), (("RuntimeError", f"{said}: no HTTP status: error connecting to api.github.com"), 3, [5, 10]))
     check("#1977: a 200 that cannot be read is no answer", role_of(garbled, garbled, garbled), (("RuntimeError", f"{said}: HTTP 200: its answer is no JSON object"), 3, [5, 10]))
-    check("#1977: nor is a 200 with no body, or one that is a list", [role_of(a, admin) for a in ((0, "HTTP/2.0 200 OK\r\n\r\n", ""), (0, "HTTP/2.0 200 OK\r\n\r\n[]", ""))], [("admin", 2, [5])] * 2)
+    check("#1977: nor is a 200 with no body, or one that is a list", [role_of(answered(body), admin) for body in ("", "[]")], [("admin", 2, [5])] * 2)
+    for body in ("{}", '{"permission": "admin"}', '{"role_name": ""}', '{"role_name": 1}'):
+        check(f"#1977: nor a 200 with no role in it: {body}", role_of(*[answered(body)] * 3), (("RuntimeError", f"{said}: HTTP 200: its answer has no `role_name`"), 3, [5, 10]))
+    check("#1977: the role `none` is GitHub's answer, read once", role_of(answered('{"role_name": "none"}'), admin), ("none", 1, []))
     check("#1977: a 401 is the token's, not the person's: no answer", role_of(*[failed_with("401 Unauthorized")] * 3), (("RuntimeError", f"{said}: HTTP 401: gh: HTTP 401"), 3, [5, 10]))
     check("#1977: a 403, a 404 and a 422 are answers: no role, read once",
           [role_of(failed_with(line), admin) for line in ("403 Forbidden", "404 Not Found", "422 Unprocessable Entity")], [("none", 1, [])] * 3)
