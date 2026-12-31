@@ -46,7 +46,9 @@ name: Auto-merge
 # person: autopilot.py elsewhere-wait writes that wait on the board, and the
 # hourly sweep decides it again. A product's pull request that misses only
 # a required check still queued or in progress at its head (#1623, G7's
-# `waits for a required check: `) is no round and no person either:
+# `waits for a required check: `), or not created yet while another
+# `pull_request` run of that head is going (#1968: a job with `needs` has no
+# check run until what it needs has ended), is no round and no person either:
 # merge-method.py wait writes `check_wait` on the board, which names the
 # check, and the hourly sweep decides it again once that head's checks are
 # green, once per head. That issue's state is read with a token of
@@ -803,13 +805,15 @@ jobs:
           # whose runs at the head say which checks are its jobs'), and the
           # repository's test-first declaration at the base, which says
           # which check runs which test. A read that fails is no check.
+          # #1968: a run's id, status and event say whether another run of
+          # the head may still create a required check that has none yet.
           GH_TOKEN="$CHECKS_TOKEN" gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD/check-runs?per_page=100" --paginate 2>/dev/null \
             | jq -c '.check_runs[] | {name, status, conclusion, id, started_at, check_suite: {id: .check_suite.id}}' > "$RUNNER_TEMP/head-checks" \
             || : > "$RUNNER_TEMP/head-checks"
           gh api "repos/$GITHUB_REPOSITORY/rules/branches/$(jq -rn --arg b "$BASE_REF" '$b | @uri')?per_page=100" --paginate 2>/dev/null \
             | jq -c '.[]' > "$RUNNER_TEMP/required-checks" || : > "$RUNNER_TEMP/required-checks"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$HEAD&per_page=100" --paginate 2>/dev/null \
-            | jq -c '.workflow_runs[] | {path, check_suite_id}' > "$RUNNER_TEMP/head-runs" || : > "$RUNNER_TEMP/head-runs"
+            | jq -c '.workflow_runs[] | {path, check_suite_id, id, status, event}' > "$RUNNER_TEMP/head-runs" || : > "$RUNNER_TEMP/head-runs"
           gh api "repos/$GITHUB_REPOSITORY/contents/.github/review-policy.yml?ref=$BASE" -H "Accept: application/vnd.github.raw" > "$RUNNER_TEMP/test-first-policy.yml" 2>/dev/null \
             || : > "$RUNNER_TEMP/test-first-policy.yml"
           export HEAD_CHECKS="$RUNNER_TEMP/head-checks" REQUIRED_CHECKS="$RUNNER_TEMP/required-checks" HEAD_RUNS="$RUNNER_TEMP/head-runs" \
@@ -850,8 +854,9 @@ jobs:
               "waits on another repository's issue: "*)
                 if WHY="$why" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" elsewhere-wait; then exit 0; fi ;;
               # #1623: a product's pull request that misses only a required
-              # check still queued or in progress waits for it, on the board
-              # (merge-method.py wait): no merge, no person, no round, no
+              # check still queued or in progress, or not created yet while
+              # another run of the head is going (#1968), waits for it, on the
+              # board (merge-method.py wait): no merge, no person, no round, no
               # `needs-human`; the hourly sweep decides it again once that
               # head's checks are green. Ahead of evidence-stop, which would
               # stop on a pending `Test first`.

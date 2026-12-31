@@ -1,0 +1,157 @@
+"""#1968: a required check with no check run at the head waits while another
+workflow run of the head may still create it (a job with `needs`), and is a
+person's otherwise. What tests/repro/test_issue_1968.py does not cover: which
+runs count (never the decision's own, another event's, or one held for an
+environment's approval), a mix with a failed check, and that the decide step
+of auto-merge.yml writes the fields the decision reads."""
+import importlib.util
+import json
+import shlex
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+from steps import run, step
+
+ROOT = Path(__file__).resolve().parents[2]
+SHA = "a" * 40
+PIPELINE, LINT = "pipeline", "lint"
+WAIT = "waits for a required check: "
+OWN = "100"  # steps.run's GITHUB_RUN_ID
+
+
+def load(name, file):
+    sys.path.insert(0, str(ROOT / "scripts"))
+    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / file)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+ap = load("autopilot_1968_runs", "autopilot.py")
+PRODUCT = f"{ap.org.ORG}/plugin"
+# Two criteria: `pipeline` runs the test of C1, `lint` the test of C2.
+BODY = yaml.safe_load((ROOT / "tests/release/scenarios.yml").read_text(encoding="utf-8"))["bodies"]["bug-by-person-merges"].replace(
+    "\n### Criticality", "- C2: Given the footer, when the linter reads it, then it passes.\n\n### Criticality") + (
+    "\n### Spec: approach\n\nFix the word.\n\n### Spec: files\n\n- footer.md\n\n### Spec: tests\n\n"
+    "- C1 → tests/test_footer.py\n- C2 → checks/test_lint.py\n")
+FILES = ["footer.md", "tests/test_footer.py", "checks/test_lint.py"]
+
+
+def a_run(**over):
+    return {"id": 4242, "path": ".github/workflows/pipeline.yml", "check_suite_id": 8, "status": "in_progress", "event": "pull_request", **over}
+
+
+def lines(path, rows):
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+    return str(path)
+
+
+def evidence(tmp_path, runs_file, lint="success"):
+    """check_evidence as the decide step calls it: `pipeline` has no check
+    run at the head, "Test first" passed, `lint` concluded LINT (None: it
+    is still running)."""
+    row = lambda name, n, conclusion: {"name": name, "status": "completed" if conclusion else "in_progress", "conclusion": conclusion,  # noqa: E731
+                                       "id": n, "started_at": "2026-12-30T15:40:00Z", "check_suite": {"id": 7}}
+    env = {"HEAD_CHECKS": lines(tmp_path / "checks", [row(ap.TEST_FIRST_CHECK, 1, "success"), row(LINT, 2, lint)]),
+           "REQUIRED_CHECKS": lines(tmp_path / "required", [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+               {"context": c} for c in (PIPELINE, LINT, ap.TEST_FIRST_CHECK)]}}]),
+           "HEAD_RUNS": str(runs_file), "TITLE": "fix: the word", "HEAD": SHA, "GITHUB_RUN_ID": OWN}
+    got = ap.check_evidence(env, PRODUCT)
+    got["decl"] = {"tests": [{"paths": ["tests/test_*.py"], "check": PIPELINE}, {"paths": ["checks/test_*.py"], "check": LINT}]}
+    return got
+
+
+def decide(ev):
+    policy = ap.autonomy.merge(ap.autonomy.load(str(ROOT / "policy" / "autonomy.yml")), {}, PRODUCT)
+    return ap.decide(policy, BODY, "low", "low", "false", "true", FILES, FILES, "", ap.BOT, ap.LANE, issue_type="Bug",
+                     criteria_verdict={"C1": True, "C2": True}, widening=[], **ev)
+
+
+def why_of(tmp_path, runs, **kw):
+    merges, why = decide(evidence(tmp_path, lines(tmp_path / "runs", runs), **kw))
+    assert merges is False, "a check that has not run never merges"
+    return why
+
+
+@pytest.mark.parametrize("status", ["queued", "in_progress", "requested", "pending"])
+def test_another_run_of_the_head_not_finished_is_a_wait(tmp_path, status):
+    assert why_of(tmp_path, [a_run(id=int(OWN)), a_run(status=status)]) == f"{WAIT}`{PIPELINE}` at {SHA}"
+
+
+@pytest.mark.parametrize("runs", [
+    pytest.param([], id="no run read"),
+    pytest.param([a_run(id=int(OWN))], id="the decision's own run"),
+    pytest.param([a_run(event="push"), a_run(event="workflow_dispatch")], id="another event"),
+    pytest.param([a_run(status="waiting")], id="held for an approval"),
+    pytest.param([a_run(status="completed")], id="finished"),
+    pytest.param([{"path": "p", "check_suite_id": 8}], id="a row without the new fields"),
+    pytest.param([a_run(id=None)], id="a row without its id"),
+    pytest.param([a_run(status=None)], id="a row without its status"),
+    pytest.param([a_run(event=None)], id="a row without its event"),
+])
+def test_no_other_run_going_is_a_person_s_as_before(tmp_path, runs):
+    assert why_of(tmp_path, runs) == f"C1: `{PIPELINE}` did not run at {SHA} (G6)"
+
+
+@pytest.mark.parametrize("conclusion", ["failure", "skipped"])
+def test_a_check_that_failed_or_was_skipped_beside_it_is_refused_whatever_runs(tmp_path, conclusion):
+    assert why_of(tmp_path, [a_run()], lint=conclusion) == (
+        f"C1: `{PIPELINE}` did not run at {SHA}; C2: `{LINT}` concluded {conclusion} at {SHA} (G6)")
+
+
+def test_a_pending_check_beside_it_waits_for_both_and_only_while_a_run_is_going(tmp_path):
+    assert why_of(tmp_path, [a_run()], lint=None) == f"{WAIT}`{PIPELINE}`, `{LINT}` at {SHA}"
+    assert why_of(tmp_path, [a_run(status="completed")], lint=None) == (
+        f"C1: `{PIPELINE}` did not run at {SHA}; C2: `{LINT}` is pending at {SHA} (G6)")
+
+
+def test_decide_without_runs_going_is_as_before(tmp_path):
+    ev = evidence(tmp_path, lines(tmp_path / "runs", [a_run()]))
+    del ev["runs_going"]
+    assert decide(ev) == (False, f"C1: `{PIPELINE}` did not run at {SHA} (G6)")
+
+
+# The decide step of auto-merge.yml, run as written, with the organisation's
+# scripts stood in: its own `jq` on the API's answer writes HEAD_RUNS.
+FAKE = """import os, sys
+sub = sys.argv[1] if len(sys.argv) > 1 else ""
+if sub == "closing-issue":
+    print("7")
+elif sub == "decide":
+    print("waits for a required check: `pipeline` at " + os.environ["HEAD"])
+    sys.exit(1)
+elif sub == "lane":
+    print("x")
+"""
+PR_VIEW = {"closingIssuesReferences": [{"number": 7}], "author": {"login": "app/dilux-bot"}, "labels": [{"name": "autopilot"}],
+           "body": "## What changes\n\nCloses #7.\n", "headRefName": "fix/7-the-word", "isCrossRepository": False}
+
+
+def test_the_decide_step_keeps_what_the_decision_reads_of_a_run(tmp_path):
+    scripts = tmp_path / "temp" / "central" / "scripts"
+    scripts.mkdir(parents=True)
+    for name in ("autopilot.py", "receipts.py", "merge-method.py", "credits.py", "repro-lane.py"):
+        (scripts / name).write_text(FAKE, encoding="utf-8")
+    api = {"total_count": 2, "workflow_runs": [
+        a_run(id=int(OWN), path=".github/workflows/pull-request.yml", head_sha=SHA, name="own", conclusion=None),
+        a_run(head_sha=SHA, name="pipeline", conclusion=None)]}
+    view = shlex.quote(json.dumps(PR_VIEW))
+    gh = ('q=""; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done\n'
+          'case "$*" in\n'
+          f"  'pr view '*'--json closingIssuesReferences --jq'*) printf '%s' {view} | jq -r \"$q\" ;;\n"
+          "  'pr view '*'--json state'*) echo OPEN ;;\n"
+          f"  'pr view '*closingIssuesReferences*) printf '%s' {view} ;;\n"
+          f"  *'/actions/runs?head_sha='*) printf '%s' {shlex.quote(json.dumps(api))} ;;\n"
+          "esac")
+    ran = run(step("auto-merge.yml", "autopilot", job="decide"), tmp_path, central=False, stubs={"gh": gh, "git": ":", "sleep": ":"},
+              env={"LABELS": "autopilot", "AUTHOR": ap.BOT, "DX_BOT_LOGIN": ap.BOT, "DX_BOT_APP": "dilux-bot", "PR": "9", "HEAD": SHA,
+                   "BASE": "b" * 40, "BASE_REF": "main", "TITLE": "fix: x", "GH_TOKEN": "t", "CHECKS_TOKEN": "t", "ROUND_TOKEN": "t",
+                   "DESCRIPTION_MISMATCH": "false", "REPRO_RUN": "", "REPRO_RUN_ISSUE": ""})
+    assert ran.code == 0, ran.stdout + ran.stderr
+    written = ran.temp / "head-runs"
+    assert ap.read_json_lines(written) == [a_run(id=int(OWN), path=".github/workflows/pull-request.yml"), a_run()]
+    merges, why = decide(evidence(tmp_path, written))
+    assert merges is False and why == f"{WAIT}`{PIPELINE}` at {SHA}"

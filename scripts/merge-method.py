@@ -23,13 +23,14 @@ from GitHub, never left out, and the merge itself.
                            is cleared; a write that fails only warns (exit 0)
   merge-method.py wait     the merge of pull request PR waits for a
                            required check still queued or in progress at
-                           HEAD (#1623, WHY: G7's `waits for a required
-                           check: ` reason): `check_wait` = its names and
-                           `check_wait_head` = HEAD on its board, with the
-                           decision pairs of a `wait` and `person_merges`
-                           cleared; no merge, nobody asked; the hourly
-                           sweep decides it again once that head's checks
-                           are green
+                           HEAD (#1623), or not created yet while another
+                           run of it is going (#1968); WHY: G7's `waits
+                           for a required check: ` reason. `check_wait` =
+                           its names and `check_wait_head` = HEAD on its
+                           board, with the decision pairs of a `wait` and
+                           `person_merges` cleared; no merge, nobody asked;
+                           the hourly sweep decides it again once that
+                           head's checks are green
   merge-method.py rate-limited   the decision or the review of pull
                            request PR at HEAD was stopped by GitHub's API
                            rate limit (#1533): `rate_limited` = RESET (epoch
@@ -426,12 +427,14 @@ def person(repo, pr, head, why):
 
 
 # #1623: G7's reason when all a product's pull request misses is a required
-# check still queued or in progress at its head: a wait on that check, never
-# a person's merge.
+# check still queued or in progress at its head, or not created yet while
+# another run of it is going (#1968): a wait on that check, never a person's
+# merge.
 CHECK_WAIT = "waits for a required check: "
 PENDING_PART = re.compile(r"(?:.*?: )?`([^`]+)` is pending(?: at \S+)?(?:: each criterion's test must fail at the base and pass at the head)?")
 # #1873: a required check GitHub had not created yet (a job with `needs`)
-# is read by G7 as "did not run"; the sweep counts it with the pending ones.
+# is read by G7 as "did not run"; the sweep counts it with the pending ones,
+# and so does G7 while another run of the head is going (#1968).
 NOT_RUN_PART = re.compile(r"(?:.*?: )?`([^`]+)` did not run(?: at \S+)?(?:: each criterion's test must fail at the base and pass at the head)?")
 
 
@@ -442,8 +445,9 @@ def pending_names(why, not_run=False):
     pending …" too), in order and once each; None when any part says
     anything else (failed, skipped, did not run, not a required check, a
     second review missing…) or there is none. With NOT_RUN (#1873, the
-    sweep's check_wait_due), a "`<name>` did not run …" part counts too:
-    a check GitHub had not created yet. Pure."""
+    sweep's check_wait_due; #1968, G7 while another run of the head is
+    going), a "`<name>` did not run …" part counts too: a check GitHub had
+    not created yet. Pure."""
     text = str(why or "").strip()
     if text.endswith(" (G6)"):
         text = text[:-len(" (G6)")]
@@ -460,10 +464,11 @@ def pending_names(why, not_run=False):
 
 def wait(repo, pr, head, why):
     """The merge of pull request PR waits for a required check still
-    queued or in progress at HEAD (#1623): `check_wait` = its names (read
-    from WHY, G7's CHECK_WAIT reason) at `check_wait_head` = HEAD on its
-    board, with the decision pairs of a `wait`, and any `person_merges` an
-    earlier decision wrote cleared. It enables no merge and mentions
+    queued or in progress at HEAD, or not created yet while another run of
+    it is going (#1623, #1968): `check_wait` = its names (read from WHY,
+    G7's CHECK_WAIT reason) at `check_wait_head` = HEAD on its board, with
+    the decision pairs of a `wait`, and any `person_merges` an earlier
+    decision wrote cleared. It enables no merge and mentions
     nobody; the hourly sweep decides it again once that head's checks are
     green (autopilot.py decision_rerun). A write that fails only warns.
     Exit 0; under the rate limit (#1533) nothing is written, and exit 1."""
