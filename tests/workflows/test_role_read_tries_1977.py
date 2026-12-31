@@ -128,3 +128,14 @@ def test_c4_github_s_answer_that_they_may_not_is_read_once(tmp_path):
         # Also when it comes after a read that got none.
         ran, reads = may(tmp_path, BAD, answer, role("admin"))
         assert (ran.returncode, reads) == (1, 2), (had, ran.stdout, ran.stderr)
+
+
+def test_c5_the_rate_limit_ends_the_read_at_once(tmp_path):
+    limits = (failed("403 Forbidden", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"),
+              failed("429 Too Many Requests", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"))
+    for limited in limits:
+        for before in range(3):
+            ran, reads = may(tmp_path, *[BAD] * before, limited, role("admin"))
+            assert (ran.returncode, reads) == (3, before + 1), (before, ran.stdout, ran.stderr)
+            assert ran.stdout.splitlines()[-1] == "rate_limited=1900000000"
+            assert "no access" not in ran.stdout + ran.stderr
