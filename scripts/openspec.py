@@ -85,9 +85,11 @@ MAX_SPEC, MAX_SPECS, MAX_TEST = 1 << 20, 1000, 2 << 20
 # What `validate` copies at most, and the seconds each of its two processes has.
 MAX_FILES, MAX_COPY = 5000, 32 << 20
 INSTALL_LIMIT, VALIDATE_LIMIT = 120, 60
-# The pinned validator, and where npm leaves its command.
+# The pinned validator.
 PINNED = os.path.join(HERE, "openspec")
-COMMAND = os.path.join("node_modules", "@fission-ai", "openspec", "bin", "openspec.js")
+# How each of those processes starts: nothing to read, all it says kept, and a
+# group of its own, so what it starts ends with it.
+APART = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subprocess.PIPE, "start_new_session": True}
 # How the machine reaches the network, for the install alone.
 NETWORK = [v for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY") for v in (name, name.lower())] + ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 # The most names one finding lists, and the most findings; the rest are counted.
@@ -650,13 +652,14 @@ def copied(sha, folder):
     return [os.fsdecode(path) for path, _ in files]
 
 
-def run(what, argv, cwd, env, limit):
-    """(exit code, stdout, stderr) of ARGV, WHAT it is; with the processes it
-    started, it is killed after LIMIT seconds."""
+def run(what, start, limit):
+    """(exit code, stdout, stderr) of the process START gives (a Popen with
+    APART), WHAT it is; with the processes it started, it is killed after
+    LIMIT seconds. Each caller writes its command out, whole and literal."""
     try:
-        process = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    except FileNotFoundError:
-        raise Unread(f"{argv[0]} is not installed") from None
+        process = start()
+    except FileNotFoundError as e:
+        raise Unread(f"{e.filename} is not installed") from None
     with process:
         try:
             out, err = process.communicate(timeout=limit)
@@ -720,12 +723,14 @@ def validate(head):
                "OPENSPEC_NO_UPDATE_CHECK": "1"}
         for name in ("package.json", "package-lock.json"):
             shutil.copyfile(os.path.join(PINNED, name), os.path.join(tool, name))
-        code, out, err = run("npm ci", ["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], tool,
-                             {**env, **{name: os.environ[name] for name in NETWORK if name in os.environ}}, INSTALL_LIMIT)
+        reach = {**env, **{name: os.environ[name] for name in NETWORK if name in os.environ}}
+        code, out, err = run("npm ci", lambda: subprocess.Popen(["npm", "ci", "--ignore-scripts", "--no-audit", "--no-fund"], cwd=tool, env=reach, **APART), INSTALL_LIMIT)
         if code:
             raise Unread(f"OpenSpec's validator could not be installed (npm ci, exit {code}): {err or out}")
-        code, out, err = run("OpenSpec's validator", ["node", os.path.join(tool, COMMAND), "validate", "--all", "--strict", "--no-interactive", "--json"],
-                             copy, env, VALIDATE_LIMIT)
+        # From the copy, the command npm left in the folder beside it.
+        code, out, err = run("OpenSpec's validator", lambda: subprocess.Popen(
+            ["node", "../tool/node_modules/@fission-ai/openspec/bin/openspec.js", "validate", "--all", "--strict", "--no-interactive", "--json"],
+            cwd=copy, env=env, **APART), VALIDATE_LIMIT)
         return reported(code, out, err, paths, copy), "The description in openspec/ is valid (OpenSpec's validator, --strict)."
 
 
@@ -806,7 +811,7 @@ def self_test():
 
     start = time.monotonic()
     ok("run: a process, and what it started, ends at its limit",
-       unread(lambda: run("it", [sys.executable, "-c", "import subprocess, sys; subprocess.run([sys.executable, '-c', 'import time; time.sleep(60)'])"], HERE, dict(os.environ), 1)),
+       unread(lambda: run("it", lambda: subprocess.Popen(["sh", "-c", "sleep 60; true"], **APART), 1)),
        "it took more than 1 seconds")
     ok("run: and is not waited for", time.monotonic() - start < 30, True)
     item = {"id": "a", "type": "spec", "valid": False, "issues": []}

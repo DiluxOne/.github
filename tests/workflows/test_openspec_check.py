@@ -525,7 +525,8 @@ def test_c8_this_repositorys_description_goes_through_the_validator(tmp_path):
     npm, node = given(tmp_path, "npm"), given(tmp_path, "node")
     assert npm["argv"] == ["ci", "--ignore-scripts", "--no-audit", "--no-fund"]
     assert npm["files"] == {name: (ROOT / "scripts/openspec" / name).read_text(encoding="utf-8") for name in ("package.json", "package-lock.json")}
-    assert node["argv"] == [npm["cwd"] + "/node_modules/@fission-ai/openspec/bin/openspec.js", "validate", "--all", "--strict", "--no-interactive", "--json"]
+    assert node["argv"] == ["../tool/node_modules/@fission-ai/openspec/bin/openspec.js", "validate", "--all", "--strict", "--no-interactive", "--json"]
+    assert os.path.normpath(os.path.join(node["cwd"], "../tool")) == npm["cwd"], "the validator is the one npm installed"
     assert node["files"] == {**files, "openspec/changes/a/proposal.md": "x\n"}
     assert not os.path.exists(npm["cwd"]) and not os.path.exists(node["cwd"]), "the temporary folders stay"
 
