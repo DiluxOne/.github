@@ -36,9 +36,9 @@ them; a red one always counts.
 
 Not now (`not_now`): a step that must wait for what no fact says. The key
 `steps` stays as it was, no try is counted and nobody is asked:
-  - any step of a pull request but `update`, until `accepted` and
-    `accepted_by_decider` are both `yes` on the issue it closes, and while
-    that one is claimed or waits for the answer to a question;
+  - any step of a pull request but `update`, until the issue it is for is
+    accepted (its fact `issue_accepted`, which most rows ask for first), and
+    while that one is claimed or waits for the answer to a question;
   - a step that asks for a run or touches the branch, while an autopilot run
     of the issue is queued or in progress, or that could not be read;
   - a start over `autopilot-capacity`'s caps, and a start or a round with
@@ -84,8 +84,17 @@ queries through and refuses anything else.
 A step that changes the facts it is for would be a first try each time, so a
 person is asked in its place (`once`): a second empty commit, when the key
 says the last head had `run-check` and the workflow still has no run; and a
-start after the infrastructure failed INFRA_RETRIES of them. The step that
+start after the infrastructure failed INFRA_RETRIES of them; and a second new
+head of a sync's branch for a workflow GitHub does not start. The step that
 answers a limit, or such a failure, takes its keys off the board.
+
+A stop that is over (`stop_over`): `needs-human` comes off with the step, and
+the stop's record with it, since a run stays out while the label is on; both go
+back when the step fails. A stop somebody answered gives its label up to a run
+alone: on a ready pull request the answer goes on the board first
+(`answered_stop`), where that run reads it. The label of the table's own
+question (`asked_here`) is none of those: it stays until it is answered, or a
+person takes it off.
 
 Environment: GH_TOKEN; TABLE_DIFFERENCES; for a start, DX_AUTOPILOT,
 REPO_AUTONOMY (the repository's .github/autonomy.yml, a file) and ORG_IN_USE
@@ -290,17 +299,28 @@ def ladder(facts, waits, now):
     return out
 
 
+def asked_here(key, facts, engine):
+    """Whether `needs-human` is this engine's own question at this head, as
+    KEY says, with no answer yet: what older stops left on the item, by which
+    the facts say that one is over, is not about it."""
+    label, over = (facts.get(name) or {} for name in ("needs_human", "stop_over"))
+    return (key.get("step"), key.get("engine"), key.get("head") or None, label.get("state")) == ("ask", engine, head_of(facts), "yes") and over.get("value") != "answered"
+
+
 def next_step(facts, waits, key, engine, now):
-    """decide()'s answer, with what only the key tells: a step that failed is
-    taken again, and one taken LIMIT times is a person's to look at."""
-    got = step_table.decide(facts, waits, key, now)
+    """decide()'s answer, as ENGINE gives it, with what only the key tells: a
+    step that failed is taken again, and one taken LIMIT times is a person's
+    to look at."""
+    if asked_here(key, facts, engine):
+        return step_table.given("wait", "a person was asked, and has it", fact="needs_human", since=key.get("at"))
+    got = step_table.decide(facts, waits, key, now, engine)
     if not of_these(key, facts) or key.get("step") in (*IDLE, "ask", None) or key.get("asked") == key["facts"]:
         return got
     if key.get("engine") == engine and isinstance(key.get("times"), int) and key["times"] >= LIMIT:
         # What the step was to change, as the table says it right after.
-        after = step_table.decide(facts, waits, {**key, "at": facts_mod.stamp(now)}, now)
+        after = step_table.decide(facts, waits, {**key, "at": facts_mod.stamp(now)}, now, engine)
         return step_table.given("ask", f"`{key['step']}` was taken {key['times']} times for the same facts, and nothing changed", fact=after["fact"], since=key.get("at"))
-    if key.get("by") is None:
+    if key.get("by") is None and (key.get("engine") == engine or got["step"] == "wait"):
         return next((one for one in ladder(facts, waits, now) if one["step"] == key["step"]), got)
     return got
 
@@ -353,18 +373,20 @@ def state_of(item, name):
 
 
 def issue_of(item):
-    """The issue the work is of: the item, or the one it closes."""
+    """The issue the work is of: the item, or the one its facts say it is for,
+    which GitHub may not have linked (#1580)."""
     if item.kind == step_table.ISSUE:
         return item.number
-    closes = value_of(item, "closes")
-    found = next((n for n in closes if isinstance(n, int)), None) if isinstance(closes, list) else None
-    if found is None and state_of(item, "closes") == "no":
-        # GitHub had not linked it: the one its text and its branch name (#1580).
-        linked = autopilot().pr_json(item.repo, item.number, "closingIssuesReferences").get("closingIssuesReferences")
-        found = next((one.get("number") for one in linked or []), None)
-    if found is None:
-        raise NotDone("it closes no issue of its repository, so no run can be asked for")
+    found = value_of(item, "names_issue")
+    if not isinstance(found, int):
+        raise NotDone("no issue of its repository can be told for it, so no run can be asked for")
     return found
+
+
+def said_of(item, name, key):
+    """What the fact NAME's value says under KEY."""
+    value = value_of(item, name)
+    return value.get(key) if isinstance(value, dict) else None
 
 
 def pr_board(item):
@@ -375,7 +397,16 @@ def pr_board(item):
 
 
 def carry_start(item):
-    autopilot().ask_continue(item.repo, issue_of(item))
+    ap, issue = autopilot(), issue_of(item)
+    if item.kind == step_table.PULL and said_of(item, "issue_accepted", "waited"):
+        # Its board no longer asks for the acceptance that came (#1546): left
+        # there, the same start would be due again. A continue that was held
+        # for that acceptance is asked again by that same call.
+        board, intact = ap.board_state(item.repo, issue)
+        ap.accepted_waits_stale(item.repo, item.number, issue)
+        if intact and board.get("held"):
+            return
+    ap.ask_continue(item.repo, issue)
 
 
 def carry_round(item):
@@ -390,11 +421,29 @@ def carry_round(item):
         more = {"catchup": True}
     elif why == "checks":
         more = {"red_checks": [{"check": str(name)} for name in value_of(item, "checks_green") or []], "red_checks_head": item.head, "red_checks_log": None}
+    elif why == "review" and state_of(item, "review") == "yes" and said_of(item, "verdict", "why") == "fixable":
+        # What the verdict refuses, where the round reads it (#1345). The
+        # label is named as if it were on: the continue below is the one ask.
+        board = pr_board(item)
+        ap.refusal_fix_apply(item.repo, item.number, item.head, board.get("verdict_refused_why"), board, issue, [facts_mod.CONTINUE])
     ap.ask_continue(item.repo, issue, **more)
 
 
 def carry_update(item):
-    autopilot().gh("api", "-X", "PUT", f"repos/{item.repo}/pulls/{item.number}/update-branch", "-f", f"expected_head_sha={item.head}")
+    """Its base merged in, which gives it a new head. One that is not behind
+    gets that head another way: for checks too old to run again (#1549), or
+    for a workflow GitHub could not start on a sync's branch (#1521)."""
+    ap, level = autopilot(), state_of(item, "merge_state") == "yes"
+    if level and state_of(item, REQUIRED) == "no":
+        if ap.sweep_required_start(item.repo, only=item.number):
+            raise NotDone("a workflow its base requires could not be started")
+        return
+    if level and said_of(item, "failure", "why") == "old":
+        how, why = ap.too_old_start(item.repo, item.number, item.head, pr_board(item))
+        if how == "none":
+            raise NotDone(why)
+        return
+    ap.gh("api", "-X", "PUT", f"repos/{item.repo}/pulls/{item.number}/update-branch", "-f", f"expected_head_sha={item.head}")
 
 
 def carry_run_check(item):
@@ -407,7 +456,9 @@ def carry_run_check(item):
         steps = ap.head_check_steps(*ap.read_head_checks(item.repo, item.head, base, notes=notes), notes, board=pr_board(item))
         again = [one for one in steps if one.get("step") == "rerun"]
         if again:
-            failed = ap.head_checks_apply(item.repo, item.number, None, item.head, again)
+            # All of them, which also takes a limit that is over off its board:
+            # a check red for another reason then no longer reads as cut by it.
+            failed = ap.head_checks_apply(item.repo, item.number, None, item.head, steps, limit_board=True)
             if failed:
                 raise NotDone(f"GitHub did not run again: {', '.join(map(str, failed))}")
             return
@@ -423,6 +474,12 @@ def carry_review(item):
     # Forced: the table says once, not the board's `rereview`.
     if not ap.rereview_apply(item.repo, item.number, item.head, body, pr_board(item), force=True):
         raise NotDone("the review was not asked for")
+    if ap.engine_repo(item.repo):
+        return
+    # In a product no run follows that edit (#1595): its pipeline runs again.
+    node = {"number": item.number, "headRefOid": item.head, "isCrossRepository": state_of(item, "fork") != "no", "labels": {"nodes": [{"name": "review:full"}]}}
+    if not ap.rereview_run(item.repo, node, {"rereview": f"{item.head}:step"}, engine_ref()):
+        raise NotDone("its pipeline's run at this head has not ended, or reads no review asked for: nothing runs it yet")
 
 
 def carry_respec(item):
@@ -439,6 +496,13 @@ def carry_respec(item):
 
 
 def carry_decide(item):
+    """The decision again, or the review, where that is all it lacked: decided
+    again with none it would say the same, and a person be asked to merge."""
+    board = pr_board(item)
+    why = str(board.get("person_merges") or "") if board.get("person_merges_head") == item.head else ""
+    if why.startswith(autopilot().SECOND_MISSING) or why == "the description changed after the review":
+        carry_review(item)
+        return
     status, detail = autopilot().decision_redo(item.repo, item.number, item.head)
     if status != "rerun":
         raise NotDone(detail or "no finished run at its head holds the merge decision")
@@ -518,16 +582,25 @@ def question(item, done, plain):
             f"**Next:** put that right, then take `{facts_mod.NEEDS_HUMAN}` off. The engine goes on by itself once this, or anything else it reads of the item, changes.")
 
 
+def label_on(item):
+    """`needs-human` on the item."""
+    ap = autopilot()
+    if item.kind == step_table.ISSUE:
+        ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--add-label", "needs-human")
+    else:
+        ap.gh("pr", "edit", str(item.number), "--repo", item.repo, "--add-label", "needs-human")
+
+
 def ask_person(item, done):
     """`ask`: one comment, and `needs-human`. The comment is the question: a
-    label that could not be added asks nobody again."""
+    label that could not be added asks nobody again. One left by a stop that
+    is over goes on anew, or the answer to that stop would be this one's."""
     ap = autopilot()
     comment(item, question(item, done, lambda text: ap.inline_text(text, 400)))
     try:
-        if item.kind == step_table.ISSUE:
-            ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--add-label", "needs-human")
-        else:
-            ap.gh("pr", "edit", str(item.number), "--repo", item.repo, "--add-label", "needs-human")
+        if stop_is_over(item):
+            ap.remove_needs_human(item.repo, item.number)
+        label_on(item)
     except RuntimeError as err:
         print(f"::warning::#{item.number}: a person was asked, and `{facts_mod.NEEDS_HUMAN}` could not be added ({facts_mod.short(err)}).")
 
@@ -569,9 +642,10 @@ ELSEWHERE = {"core_wait": "it waits for a place on the engine's core", "core_sta
 
 
 def issue_holds(item, now):
-    """Why a pull request waits for the issue it closes: no fact of its own
-    says that it is accepted, nor that a person has it or was asked there, so
-    the issue's are read (1 point)."""
+    """Why a pull request waits for the issue it is for. The table asks for
+    its acceptance in most rows, not for what it tries on a limit or a round
+    that stood still; and no fact of a pull request says that a person has the
+    issue or was asked there, so the issue's are read."""
     step = item.said["step"]
     if item.kind != step_table.PULL or step == "update" or state_of(item, "autopilots") == "no":
         return ""
@@ -581,12 +655,15 @@ def issue_holds(item, now):
         if step == "ask":
             return ""
         raise
+    accepted = state_of(item, "issue_accepted")
+    if accepted != "yes":
+        return f"its issue #{issue} is not accepted by who decides" if accepted == "no" else f"whether its issue #{issue} is accepted by who decides could not be read yet"
     facts = facts_mod.read_item(item.repo, issue, item.gh, now)
-    states = {facts[name]["state"] if name in facts else "unknown" for name in ("accepted", "accepted_by_decider")}
-    if states == {"yes"}:
-        has = next((says for name, says in (("claimed", "a person claimed"), ("asked", "a question waits for its answer on")) if facts[name]["state"] == "yes"), "")
-        return has and f"{has} its issue #{issue}"
-    return f"its issue #{issue} is not accepted by who decides" if "no" in states else f"whether its issue #{issue} is accepted by who decides could not be read yet"
+    for name, says in (("claimed", "a person claimed"), ("asked", "a question waits for its answer on")):
+        state = (facts.get(name) or {}).get("state")
+        if state != "no":
+            return f"{says} its issue #{issue}" if state == "yes" else f"whether a person has its issue #{issue} could not be read yet"
+    return ""
 
 
 def busy(item):
@@ -691,47 +768,81 @@ REQUIRED = "required_started"
 
 def moved_by_us(was, facts):
     """Whether the key WAS says that the head before this one had `run-check`,
-    which may have pushed an empty commit, and nothing was tried since."""
-    return was.get("step") == "run-check" and bool(was.get("head")) and was["head"] != head_of(facts)
+    which may have pushed an empty commit, and nothing was tried since. So
+    may `update` have, on a sync's branch, which has it for nothing else."""
+    steps = ("run-check", "update") if (facts.get("sync") or {}).get("state") == "yes" else ("run-check",)
+    return was.get("step") in steps and bool(was.get("head")) and was["head"] != head_of(facts)
 
 
 def once(said, was, facts, board):
     """SAID, or a person asked in the place of a step that changes the facts
     it is for, and so would be a first try each time."""
     fact = lambda name: facts.get(name) if isinstance(facts.get(name), dict) else {}  # noqa: E731
-    if said["step"] == "run-check" and moved_by_us(was, facts) and fact(REQUIRED).get("state") == "pending":
+    if said["step"] == "run-check" and moved_by_us(was, facts) and fact(REQUIRED).get("state") in ("pending", "no" if was["step"] == "update" else ""):
         # No board key says it was pushed: `required_push_head` is retired.
-        return step_table.given("ask", "the last head already had its empty commit, and a workflow its base requires has no run at this one either",
+        return step_table.given("ask", "the last head already had its empty commit, and a workflow its base requires did not start at this one either",
                                 fact=REQUIRED, since=fact(REQUIRED).get("since"))
     if said["step"] == "start" and fact("infra_failed").get("state") == "yes" and autopilot().infra_retries_of(board) >= autopilot().INFRA_RETRIES:
         return step_table.given("ask", f"the infrastructure failed its run again after {autopilot().INFRA_RETRIES} retries", fact="infra_failed", since=fact("infra_failed").get("since"))
     return said
 
 
+def stop_is_over(item):
+    """Whether `needs-human` is on for a stop that no longer stands."""
+    return state_of(item, "needs_human") == "yes" and state_of(item, "stop_over") == "yes"
+
+
+def lifts(item):
+    """Whether the step takes `needs-human` off: a run stays out while it is
+    on. Of a stop somebody answered only a run does, which reads the answer."""
+    return stop_is_over(item) and (item.said["step"] in RUNS or value_of(item, "stop_over") != "answered")
+
+
 def over(item, board):
-    """What goes off the item's BOARD with the step: the limit, or the failure
-    of the infrastructure, that the step answers. Such a retry is counted."""
-    name = next((one for one in LIMITS if state_of(item, one) == "yes"), None) if item.said["step"] in ("start", "review", "decide") else None
+    """What the step changes on the item's BOARD: off it go the limit, or the
+    failure of the infrastructure, that the step answers, such a retry being
+    counted; and the record of a stop that is over."""
+    ap, step = autopilot(), item.said["step"]
+    name = next((one for one in LIMITS if state_of(item, one) == "yes"), None) if step in ("start", "review", "decide") else None
     keys = {key: None for key in LIMITS.get(name, ()) if key in board}
     if name == "infra_failed":
-        keys["infra_retries"] = autopilot().infra_retries_of(board) + 1
+        keys["infra_retries"] = ap.infra_retries_of(board) + 1
     waits = board.get("waits")
-    if name == "model_limited" and isinstance(waits, dict) and waits.get("role") == autopilot().MODEL_WHO:
+    if name == "model_limited" and isinstance(waits, dict) and waits.get("role") == ap.MODEL_WHO:
         keys["waits"] = None
+    if lifts(item):
+        # The set-up's own stays for a check that runs again: it says why it was red.
+        keys.update({key: None for key in (*ap.stop_over(), *(ap.SETUP_KEYS if step in RUNS else ())) if key in board})
     return keys
 
 
 def carry_out(item, board):
-    """The step's carrier, with what it answers off the board first, as the
-    run it asks for reads it; back on when the carrier failed."""
-    keys, kind = over(item, board), "pr" if item.kind == step_table.PULL else "issue"
+    """The step's carrier, with what it answers off the board first, and the
+    label of a stop that is over, as the run it asks for reads both; back on
+    when the carrier failed."""
+    ap, keys, kind, off = autopilot(), over(item, board), "pr" if item.kind == step_table.PULL else "issue", False
+    answered = value_of(item, "stop_over") == "answered"
+    if lifts(item) and answered and state_of(item, "draft") == "no" and not board.get("answered_stop"):
+        # Where the run of a ready pull request reads the answer (#1009). It
+        # stays there when the carrier fails: the label back on is newer than
+        # the answer, which nothing else would then say.
+        ap.set_board(item.repo, item.number, kind, answered_stop=(item.facts["stop_over"].get("since") or True))
     if keys:
-        autopilot().set_board(item.repo, item.number, kind, **keys)
+        ap.set_board(item.repo, item.number, kind, **keys)
     try:
+        if lifts(item):
+            why = ap.remove_needs_human(item.repo, item.number)
+            if why:
+                raise NotDone(f"`{facts_mod.NEEDS_HUMAN}` could not come off: {why}")
+            off = True
         CARRIERS[item.said["step"]](item)
     except Exception:
         if keys:
-            autopilot().set_board(item.repo, item.number, kind, **{key: board.get(key) for key in keys})
+            ap.set_board(item.repo, item.number, kind, **{key: board.get(key) for key in keys})
+        # Of an answered stop on an issue or a draft the label stays off: put
+        # back, it would be newer than the answer, and hold it for ever.
+        if off and not (answered and state_of(item, "draft") != "no"):
+            label_on(item)
         raise
 
 
@@ -771,8 +882,9 @@ def run_item(repo, number, gh, now, engine, nap=None, at=None, use=None):
         if step == "wait":
             # Never in the place of a step that was tried for these facts; nor of
             # the last head's `run-check` (`once`), where the fact itself says
-            # since when it is waited for.
-            if not of_these(was, facts) and not (moved_by_us(was, facts) and (facts.get(said["fact"]) or {}).get("since")):
+            # since when it is waited for; nor of a question, which says whose
+            # the label is.
+            if not of_these(was, facts) and not asked_here(was, facts, engine) and not (moved_by_us(was, facts) and (facts.get(said["fact"]) or {}).get("since")):
                 board.change(lambda there: there == was, key)
             return answered(step, False, reason)
         if kind == step_table.PULL and facts["head"]["state"] != "yes":
@@ -845,16 +957,17 @@ def run_command(repo, number, at=None):
 ROUND = {"action": "fix", "as": "fix"}
 # The table's steps a run does itself, as `autopilot.py next-step` says them.
 SHAPES = {("round", "conflict"): {"action": "merge-main", "how": "conflicted", "as": "fix"}, ("round", "drop"): ROUND, ("round", "checks"): ROUND,
-          ("round", "review"): ROUND, ("update", None): {"action": "merge-main", "how": "clean", "as": "update"}, ("start", None): {"action": "finish", "as": "continue"},
+          ("round", "review"): ROUND, ("round", "answer"): {**ROUND, "answered": True}, ("update", None): {"action": "merge-main", "how": "clean", "as": "update"},
           ("none", None): {"action": "none"}}
 
 
 def no_fact_of(today, state):
     """Whether TODAY's answer comes of what no fact says: on a pull request, a
-    person's answer, a round that was lost, ended silently or was asked for by
-    a refusal, a Spec to seal again, and what is left to do in a draft; on an
-    issue, whether the policy lets it start, the core's queue, its parts and
-    what `unsettled` says of its dependencies."""
+    person's answer, which the run took off the board as it read it; a round
+    that was lost, ended silently or was asked for by a refusal; a Spec to seal
+    again; and what is left to do in a draft. On an issue, whether the policy
+    lets it start, the core's queue, its parts and what `unsettled` says of
+    its dependencies."""
     pr = state.get("pr")
     if not isinstance(pr, dict):
         return (state.get("may_start") or [True])[0] is not True or today.get("for") in ("core", "parts", "dependency")
@@ -879,9 +992,13 @@ def next_answer(repo, number, today, state, gh=None, now=None):
         return today
     if said["why"] == "drop" and today.get("action") in ("queue", "queue-bug"):
         return today  # The same drop, with what its check dropped before.
-    if said["step"] == "start" and kind == step_table.ISSUE:
+    if said["step"] == "start":
+        if kind == step_table.PULL:
+            return today  # It is that run: what it does is not in the word.
         return today if today.get("as") == "start" else {"action": "draft" if state.get("spec") else "spec", "as": "start", "why": said["reason"]}
-    shape = SHAPES.get((said["step"], said["why"])) or {"action": "wait", "for": said["fact"] or said["step"], "who": "a person" if said["step"] == "ask" else "the engine"}
+    # A new head for another reason than being behind is the sweep's to give.
+    mine = said["step"] != "update" or (facts.get("merge_state") or {}).get("state") == "no"
+    shape = mine and SHAPES.get((said["step"], said["why"])) or {"action": "wait", "for": said["fact"] or said["step"], "who": "a person" if said["step"] == "ask" else "the engine"}
     return {**shape, "why": said["reason"]}
 
 
@@ -944,7 +1061,7 @@ def self_test():
     check("today's answer stands for what no fact says, and only then",
           [no_fact_of({}, s) for s in ({"pr": {"draft": True}}, {"pr": {**ready["pr"], "answered": True}}, {"pr": {**ready["pr"], "silent_retry": "h"}}, {"may_start": [False, "off"]},
                                        ready, {"pr": {**ready["pr"], "silent_retry": "another"}}, {"may_start": [True, ""]})], [True] * 4 + [False] * 3)
-    check("every round and every step of a run has its shape", [key for key in SHAPES if key[0] not in step_table.STEPS] + [why for why in step_table.WHYS if ("round", why) not in SHAPES], ["answer"])
+    check("every round and every step of a run has its shape", [key for key in SHAPES if key[0] not in step_table.STEPS] + [why for why in step_table.WHYS if ("round", why) not in SHAPES], [])
     check("another engine counts from one again", next_step(free, waits, key(by=None, times=3), "f", now)["step"], "start")
     print("step_run self-test:", "FAIL" if failed else "ok")
     return 1 if failed else 0

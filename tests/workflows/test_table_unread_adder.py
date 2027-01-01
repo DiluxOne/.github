@@ -157,8 +157,8 @@ def test_c3_nothing_of_it_merges_until_it_is_read(monkeypatch):
     item = world(monkeypatch, pull(2, **GREEN))
     for call in (lambda: item.run(number=2), lambda: item.run(number=2, at="merge-decision"), lambda: item.run(number=2, at="review-end")):
         said = call()
-        assert (said["step"], said["done"]) == ("enqueue", False) and "issue #1" in said["reason"] and "could not be read" in said["reason"], said
-    assert item.sweep(60) == 0 and item.done == [] and item.fake.board(REPO, 2).get("steps") is None, "no try is counted"
+        assert (said["step"], said["done"]) == ("wait", False) and "`issue_accepted` could not be told" in said["reason"], said
+    assert item.sweep(60) == 0 and item.done == [] and item.fake.board(REPO, 2)["steps"]["step"] == "wait", "no try is counted"
     item.fake.fail("collaborators", None)
     assert item.sweep(120) == 0 and item.done == MERGED
 
@@ -166,30 +166,36 @@ def test_c3_nothing_of_it_merges_until_it_is_read(monkeypatch):
 @pytest.mark.parametrize("labels,by", [((), "boss"), (("accepted",), "eve")])
 def test_c3_nor_of_one_nobody_who_decides_accepted(monkeypatch, labels, by):
     item = world(monkeypatch, pull(2, **GREEN), labels=labels, by=by, unread=False)
-    said = item.run(number=2)
-    assert (said["step"], said["done"]) == ("enqueue", False) and "not accepted" in said["reason"] and item.done == []
+    for after in (0, 50000):
+        said = item.run(after=after, number=2)
+        assert (said["step"], said["done"]) == ("wait", False) and "not accepted" in said["reason"] and item.done == []
 
 
-@pytest.mark.parametrize("what", ["a round", "a question"])
-def test_c3_no_round_and_no_question_of_it_either(monkeypatch, what):
-    more = {"comments": [review_comment(sha(2), blocking=True)]} if what == "a round" else {"queued": "2026-12-31T12:00:00Z", "comments": []}
+@pytest.mark.parametrize("more", [{"comments": [review_comment(sha(2), blocking=True)]}, {"queued": "2026-12-31T12:00:00Z", "comments": []}, {"merge_state": "BEHIND"}])
+def test_c3_no_round_no_question_and_no_new_head_of_it_either(monkeypatch, more):
     item = world(monkeypatch, pull(2, **{**GREEN, **more}))
-    said = item.run(after=0 if what == "a round" else 200, number=2)
-    assert said["step"] == {"a round": "round", "a question": "ask"}[what]
-    assert said["done"] is False and "not now" in said["reason"] and item.asked == []
+    for after in (0, 200, 50000):
+        said = item.run(after=after, number=2)
+        assert (said["step"], said["done"]) == ("wait", False) and "issue_accepted" in said["reason"]
+    assert item.asked == item.acts == item.done == []
     assert not [c for c in item.fake.item(REPO, 2)["comments"] if "asks a person" in c["body"]] and "needs-human" not in item.fake.labels(REPO, 2)
 
 
-def test_c3_bringing_its_branch_up_to_date_waits_for_nobody(monkeypatch):
-    item = world(monkeypatch, pull(2, **GREEN, merge_state="BEHIND"))
-    assert item.run(number=2)["done"] is True and item.acts == [f"expected_head_sha={sha(2)}"]
+@pytest.mark.parametrize("unread,says", [(True, "could not be read"), (False, "not accepted")])
+def test_c3_nor_what_the_table_tries_before_it_asks_for_the_acceptance(monkeypatch, unread, says):
+    """A round that stood still comes first in the table: its start waits all the same."""
+    stood = board_comment({"round_running": {"at": "2026-12-31T08:00:00Z", "url": "u"}}, "PullRequest")
+    item = world(monkeypatch, pull(2, **{**GREEN, "comments": [stood]}), by="boss" if unread else "eve", unread=unread)
+    said = item.run(number=2)
+    assert (said["step"], said["done"]) == ("start", False) and "not now" in said["reason"] and "issue #1" in said["reason"] and says in said["reason"], said
+    assert item.asked == [] and item.fake.board(REPO, 2).get("steps") is None, "no try is counted"
 
 
-def test_c3_one_that_closes_no_issue_never_merges_and_a_person_hears_of_it(monkeypatch):
+def test_c3_one_that_is_for_no_issue_never_merges_and_a_person_hears_of_it(monkeypatch):
     item = world(monkeypatch, pull(2, **{**GREEN, "closes": []}), unread=False)
     for after in (0, 60, 120):
         said = item.run(after=after, number=2)
-        assert (said["step"], said["done"]) == ("enqueue", False) and "closes no issue" in said["reason"]
+        assert (said["step"], said["done"]) == ("wait", False) and "no issue it is for" in said["reason"]
     assert item.run(after=180, number=2)["step"] == "ask" and item.done == []
 
 

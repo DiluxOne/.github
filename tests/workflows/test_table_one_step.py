@@ -66,11 +66,12 @@ class Item:
         real, said = autopilot(), lambda name, answer: lambda repo, n, *args, **more: self.done.append((name, n)) or answer
         self.ap = types.SimpleNamespace(
             **{n: getattr(real, n) for n in ("AI_LINE", "inline_text", "org", "split_has_parts", "capacity_applies", "capacity_in_force", "capacity_wait", "infra_retries_of",
-                                             "INFRA_RETRIES", "MODEL_WHO")},
+                                             "INFRA_RETRIES", "MODEL_WHO", "stop_over", "SETUP_KEYS", "engine_repo", "SECOND_MISSING")},
             gh=lambda *args, **more: self.gh(list(args)), ask_continue=self.ask_continue, runs_busy=lambda repo, n: self.busy, autopilot_runs_in_use=lambda repo: self.in_use,
             pr_json=lambda *args: {"body": "x", "baseRefName": "main"}, board_state=lambda repo, n, kind="issue": (self.fake.board(repo, n), True),
             set_board=lambda repo, n, kind="issue", **keys: self.fake.set_board(repo, n, **keys), rereview_apply=said("review", True), decision_redo=said("decide", ("rerun", "7")),
-            seal_recover=said("seal", (True, "sealed")), blockers=lambda repo, n: [])
+            seal_recover=said("seal", (True, "sealed")), blockers=lambda repo, n: [], rereview_run=lambda *args: True, too_old_start=said("a new head", ("empty-commit", "x")),
+            remove_needs_human=self.free, accepted_waits_stale=lambda repo, n, one: self.fake.set_board(repo, n, waits=None))
         monkeypatch.setattr(self.mod, "autopilot", lambda: self.ap)
 
     def ask_continue(self, repo, number, **board):
@@ -78,6 +79,14 @@ class Item:
         # Off first, as it does: the label is as old as the last time it was asked.
         self.fake.set_label(repo, number, self.mod.facts_mod.CONTINUE, on=False)
         self.fake.set_label(repo, number, self.mod.facts_mod.CONTINUE, by="dilux-bot[bot]", when=self.mod.facts_mod.stamp(self.now))
+
+    def free(self, repo, number):
+        self.fake.set_label(repo, number, "needs-human", on=False)
+        return ""
+
+    def stop(self, number, by="dilux-bot[bot]", when="2026-12-31T09:00:00Z"):
+        """`needs-human` on, as the engine's stop, or a person, adds it."""
+        self.fake.set_label(REPO, number, "needs-human", by=by, when=when)
 
     def gh(self, args, input=None):
         with self.lock:
@@ -205,6 +214,21 @@ def test_c7_what_changed_counts_from_one_again(monkeypatch, what):
     assert (said["step"], said["done"]) == ("update", True), said
     assert (item.key["times"], item.key["at"], item.key["engine"]) == (1, "2026-12-31T12:01:00Z", engine) and item.questions == []
     assert item.acts == [f"expected_head_sha={sha(9)}" if what == "another head" else TIED]
+
+
+@pytest.mark.parametrize("by", [None, "another run"])
+@pytest.mark.parametrize("step", ["update", "ask"])
+def test_c7_what_an_older_engine_tried_is_tried_again_and_nobody_is_asked_twice(monkeypatch, step, by):
+    item = behind(monkeypatch)
+    was = item.put(step=step, by=by, engine="f" * 40)
+    if step == "ask":
+        item.fake.set_board(REPO, 2, steps={**was, "asked": was["facts"]})
+    said = item.run(after=1)
+    assert (said["step"], said["done"]) == ("update", True) and item.acts == [TIED], said
+    for after in (2, 50000):
+        said = item.run(after=after)
+        assert said["step"] in (("wait",) if step == "ask" or after == 2 else ("ask",)), said
+    assert len(item.questions) == (0 if step == "ask" else 1)
 
 
 def test_c7_a_question_that_could_not_be_written_was_not_asked(monkeypatch):
@@ -480,11 +504,32 @@ def test_no_run_is_asked_for_with_the_autopilot_off(monkeypatch, step):
     assert left_alone(item, item.run(), step, "DX_AUTOPILOT")
 
 
-@pytest.mark.parametrize("board", [{"core_wait": 7}, {"core_started": "2026-12-31T11:00:00Z"}, {"release_wait": ["x"]}, {"repro_waits": 21}, {"split": {"parts": [{"key": "P1"}]}},
-                                   {"split": {"parts_elsewhere": True}}])
+@pytest.mark.parametrize("board", [{"core_wait": 7}, {"core_started": "2026-12-31T11:00:00Z"}, {"release_wait": ["x"]}, {"repro_waits": 21}])
 def test_an_issue_another_pass_has_is_left_to_it(monkeypatch, board):
-    item = accepted(monkeypatch, board=board)
+    """#7 let go of the core: the core's queue starts the next one."""
+    item = accepted(monkeypatch, issue(7, closed="2026-12-31T11:00:00Z"), board=board)
     assert left_alone(item, item.run(), "start") and item.fake.board(REPO, 1) == board
+
+
+SPLIT = [{"split": {"parts": [{"key": "P1", "number": 7, "state": "open"}]}}, {"split": {"parts_elsewhere": True}}]
+
+
+@pytest.mark.parametrize("says,board", [("core", {"core_wait": 7}), *(("split", one) for one in SPLIT)])
+def test_so_is_one_the_table_itself_holds_however_long(monkeypatch, says, board):
+    item = accepted(monkeypatch, issue(7), board=board)
+    for after in (0, 200, 50000):
+        said = item.run(after)
+        assert (said["step"], said["done"]) == ("wait", False) and says in said["reason"], said
+    assert item.asked == item.done == item.questions == []
+
+
+@pytest.mark.parametrize("board", SPLIT)
+def test_a_split_issue_is_not_started_again_for_its_last_run_either(monkeypatch, board):
+    """What the table tries on a failure comes before it asks for the split."""
+    item = accepted(monkeypatch, issue(7), board={**board, "infra_rerun": 55})
+    assert item.run()["step"] == "wait"
+    said = item.run(after=200)
+    assert (said["step"], said["done"]) == ("start", False) and "its parts" in said["reason"] and item.asked == []
 
 
 def test_so_is_a_release(monkeypatch):
@@ -539,8 +584,7 @@ def test_a_blocker_that_asks_who_decides_is_left_to_the_run_that_asks(monkeypatc
 
 
 def test_an_issue_github_had_not_linked_is_still_its_own(monkeypatch):
-    item = theirs(monkeypatch, closes=[])
-    item.ap.pr_json = lambda *args: {"closingIssuesReferences": [{"number": 1}]}
+    item = theirs(monkeypatch, closes=[], body="Closes #1\n", branch="feat/1-it")
     assert item.run()["done"] is True and item.asked == [(1, {"catchup": True})]
 
 
@@ -567,6 +611,19 @@ def test_a_second_empty_commit_is_never_pushed(monkeypatch):
     item.fake.set_label(REPO, 2, "needs-human", on=False)
     item.fake.item(REPO, 2)["head"] = sha(8)
     assert item.run(after=3000)["done"] is True and started == [2, 2]
+
+
+def test_a_syncs_branch_gets_one_new_head_for_a_workflow_github_does_not_start(monkeypatch):
+    """Run again, then a new head (#1521): at that one it is a person's, not another head an hour."""
+    started = []
+    item = Item(monkeypatch, pull(2, labels=[], closes=[], body="", branch="chore/1-org-shared-files", suites=[{"path": "a.yml", "conclusion": "STARTUP_FAILURE"}]), rules=[{"workflows": ["a.yml"]}])
+    item.ap.sweep_required_start = lambda repo, only: started.append(only) or []
+    assert item.facts()["sync"]["state"] == "yes"
+    assert [item.run(after)["step"] for after in (0, 30, 90)] == ["run-check", "wait", "update"] and started == [2, 2] and item.acts == []
+    item.fake.item(REPO, 2)["head"] = sha(9)
+    said = item.run(after=150)
+    assert (said["step"], said["done"]) == ("ask", True) and started == [2, 2] and len(item.questions) == 1, said
+    assert item.run(after=50000)["step"] == "wait" and len(item.questions) == 1
 
 
 @pytest.mark.parametrize("kept", [{"infra_rerun": 55, "infra_shutdown": True}, {"infra_retry": {"run": "55", "at": "2026-12-31T12:00:00Z", "why": "x"}}])
@@ -664,7 +721,7 @@ def test_the_review_ends_own_steps_alone_are_carried_out(monkeypatch):
 # --- the hourly sweep ----------------------------------------------------------------------------
 
 def test_the_sweep_takes_every_item_once_and_a_fault_in_one_stops_no_other(monkeypatch, capsys):
-    item = accepted(monkeypatch, pull(2, labels=["autopilot"], closes=[1], merge_state="BEHIND"), pull(3, labels=["autopilot"], merge_state="BEHIND"), issue(4))
+    item = accepted(monkeypatch, pull(2, labels=["autopilot"], closes=[1], merge_state="BEHIND"), pull(3, labels=["autopilot"], closes=[1], merge_state="BEHIND"), issue(4))
     real = item.mod.run_item
 
     def faulty(repo, number, *args, **more):
@@ -702,7 +759,8 @@ def called(monkeypatch, step, kind="pull request", why=None, facts=None, **gives
     mod, real, calls = step_run(), autopilot(), []
     answers = {"board_state": ({"b": 1}, True), "pr_json": {"body": "text", "baseRefName": "main"}, "rereview_apply": True, "respec_apply": True, "decision_redo": ("rerun", "7"),
                "queue_answer": (True, "done"), "seal_recover": (True, "sealed"), "sweep_required_start": [], "head_checks_apply": [],
-               "read_head_checks": ([], [], []), "head_check_steps": [{"step": "rerun", "id": 3}, {"step": "fix"}], **gives}
+               "read_head_checks": ([], [], []), "head_check_steps": [{"step": "rerun", "id": 3}, {"step": "fix"}], "rereview_run": True, "engine_repo": False,
+               "too_old_start": ("empty-commit", "x"), "accepted_waits_stale": None, "refusal_fix_apply": "asked", **gives}
 
     def recorder(name):
         def one(*args, **more):
@@ -714,31 +772,34 @@ def called(monkeypatch, step, kind="pull request", why=None, facts=None, **gives
             return answer
         return one
     names = (*answers, "ask_continue", "gh")
-    monkeypatch.setattr(mod, "autopilot", lambda: types.SimpleNamespace(**{n: recorder(n) for n in names}, **{n: getattr(real, n) for n in ("AI_LINE", "inline_text", "org")}))
+    monkeypatch.setattr(mod, "autopilot", lambda: types.SimpleNamespace(**{n: recorder(n) for n in names}, **{n: getattr(real, n) for n in ("AI_LINE", "inline_text", "org", "SECOND_MISSING")}))
     monkeypatch.setattr(mod, "script", lambda name, args, env: calls.append((name, tuple(args), {k: env.get(k) for k in ("GITHUB_REPOSITORY", "PR", "HEAD", "BODY", "BASE_REF")})) or "a body")
     monkeypatch.setattr(mod.facts_mod, "read_head", lambda repo, number, gh: sha(number))
+    monkeypatch.setattr(mod, "engine_ref", lambda: ENGINE)
     head = sha(2) if kind == "pull request" else None
-    facts = {"closes": {"state": "yes", "value": ["o/other#3", 7]}, "required_started": {"state": "yes", "value": None}, **(facts or {})}
+    facts = {"names_issue": {"state": "yes", "value": 7}, "merge_state": {"state": "yes", "value": "clean"}, "fork": {"state": "no", "value": None}, "required_started": {"state": "yes", "value": None}, **(facts or {})}
     mod.CARRIERS[step](mod.Item(REPO, 2, kind, head, facts, {"step": step, "why": why, "reason": "why it is"}, None))
     return calls
 
 
 CONTINUE = lambda **board: [("ask_continue", (REPO, 7), board)]  # noqa: E731
+REVIEWED = {"number": 2, "headRefOid": sha(2), "isCrossRepository": False, "labels": {"nodes": [{"name": "review:full"}]}}
 CARRIED = {
     "round for a conflict": (("round", "conflict"), CONTINUE(catchup=True)),
     "round for a review": (("round", "review"), CONTINUE()),
+    "round for an answer": (("round", "answer"), CONTINUE()),
     "round for a check": (("round", "checks"), CONTINUE(red_checks=[{"check": "unit"}], red_checks_head=sha(2), red_checks_log=None)),
     "round for a drop": (("round", "drop"), [("queue_answer", (REPO, 2, 7, "dilux-bot[bot]"), {})]),
     "start": (("start", None), CONTINUE()),
     "update": (("update", None), [("gh", ("api", "-X", "PUT", "repos/o/r/pulls/2/update-branch", "-f", TIED), {})]),
-    "review": (("review", None), [("rereview_apply", (REPO, 2, sha(2), "text", {"b": 1}), {"force": True})]),
+    "review": (("review", None), [("rereview_apply", (REPO, 2, sha(2), "text", {"b": 1}), {"force": True}), ("rereview_run", (REPO, REVIEWED, {"rereview": f"{sha(2)}:step"}, ENGINE), {})]),
     "decide": (("decide", None), [("decision_redo", (REPO, 2, sha(2)), {})]),
-    "run-check": (("run-check", None), [("head_checks_apply", (REPO, 2, None, sha(2), [{"step": "rerun", "id": 3}]), {})]),
+    "run-check": (("run-check", None), [("head_checks_apply", (REPO, 2, None, sha(2), [{"step": "rerun", "id": 3}, {"step": "fix"}]), {"limit_board": True})]),
     "enqueue": (("enqueue", None), [
         ("credits.py", ("body", REPO, "2"), {"GITHUB_REPOSITORY": REPO, "PR": "2", "HEAD": None, "BODY": None, "BASE_REF": None}),
         ("merge-method.py", ("merge",), {"GITHUB_REPOSITORY": REPO, "PR": "2", "HEAD": sha(2), "BODY": "a body", "BASE_REF": "main"})]),
 }
-READS = ("board_state", "pr_json", "read_head_checks", "head_check_steps")
+READS = ("board_state", "pr_json", "read_head_checks", "head_check_steps", "engine_repo")
 
 
 @pytest.mark.parametrize("what", CARRIED)
@@ -762,6 +823,38 @@ def test_each_step_of_an_issue_has_its_carrier(monkeypatch):
     assert said[1][:4] == ("api", "-X", "POST", "repos/o/r/issues/2/comments") and "why it is" in said[1][-1] and said[1][-1].endswith(autopilot().AI_LINE)
 
 
+def acts(monkeypatch, *args, **more):
+    return [c for c in called(monkeypatch, *args, **more) if c[0] not in READS]
+
+
+def test_the_engines_own_repository_reviews_on_the_edit_alone(monkeypatch):
+    assert [c[0] for c in acts(monkeypatch, "review", engine_repo=True)] == ["rereview_apply"]
+
+
+def test_a_new_head_comes_another_way_when_it_is_not_behind(monkeypatch):
+    """GitHub refuses to merge in a base the branch already has."""
+    old, unstarted = {"failure": {"state": "yes", "value": {"why": "old"}}}, {"required_started": {"state": "no", "value": ["a.yml"]}}
+    assert acts(monkeypatch, "update", facts=old) == [("too_old_start", (REPO, 2, sha(2), {"b": 1}), {})]
+    assert acts(monkeypatch, "update", facts=unstarted) == [("sweep_required_start", (REPO,), {"only": 2})]
+    for facts in (old, unstarted):
+        assert acts(monkeypatch, "update", facts={**facts, "merge_state": {"state": "no", "value": "behind"}}) == CARRIED["update"][1]
+
+
+def test_a_round_for_the_verdict_finds_what_it_refuses_on_the_board(monkeypatch):
+    refused, facts = {"verdict_refused_why": "evidence missing: x"}, {"review": {"state": "yes", "value": {}}, "verdict": {"state": "no", "value": {"why": "fixable", "kind": "evidence"}}}
+    asks = ("refusal_fix_apply", (REPO, 2, sha(2), "evidence missing: x", refused, 7, ["autopilot:continue"]), {})
+    assert acts(monkeypatch, "round", why="review", facts=facts, board_state=(refused, True)) == [asks, *CONTINUE()]
+    assert acts(monkeypatch, "round", why="review", facts={**facts, "review": {"state": "no", "value": {}}}) == CONTINUE(), "the review's own findings go first"
+
+
+@pytest.mark.parametrize("held", [False, True])
+def test_a_start_for_the_acceptance_it_waited_for_takes_the_ask_off(monkeypatch, held):
+    """A continue held for that acceptance is asked again with the same call: not twice."""
+    waited = {"issue_accepted": {"state": "yes", "value": {"item": 7, "waited": True}}}
+    got = acts(monkeypatch, "start", facts=waited, board_state=({"held": held}, True))
+    assert got == [("accepted_waits_stale", (REPO, 2, 7), {}), *([] if held else CONTINUE())]
+
+
 def test_no_step_of_the_table_is_without_a_carrier():
     mod = step_run()
     assert set(mod.CARRIERS) == set(mod.step_table.STEPS) - {"none", "wait", "ask"}
@@ -777,7 +870,9 @@ def test_a_workflow_that_did_not_start_is_started_for_that_pull_request_alone(mo
 @pytest.mark.parametrize("step,gives", [
     ("decide", {"decision_redo": ("refused", "HTTP 403")}), ("decide", {"decision_redo": ("none", "")}), ("seal", {"seal_recover": (False, "it changed")}),
     ("review", {"rereview_apply": False}), ("review", {"board_state": ({}, False)}), ("run-check", {"head_check_steps": []}), ("run-check", {"head_checks_apply": ["unit"]}),
-    ("start", {"facts": {"closes": {"state": "no", "value": None}}}), ("start", {"facts": {"closes": {"state": "unknown", "value": "HTTP 502"}}}), ("respec", {"kind": "issue"})])
+    ("start", {"facts": {"names_issue": {"state": "no", "value": None}}}), ("start", {"facts": {"names_issue": {"state": "unknown", "value": "HTTP 502"}}}), ("respec", {"kind": "issue"}),
+    ("review", {"rereview_run": False}), ("update", {"facts": {"failure": {"state": "yes", "value": {"why": "old"}}}, "too_old_start": ("none", "a round holds it")}),
+    ("update", {"facts": {"required_started": {"state": "no", "value": ["a.yml"]}}, "sweep_required_start": [2]})])
 def test_what_was_not_carried_out_says_so(monkeypatch, step, gives):
     with pytest.raises(step_run().NotDone) as why:
         called(monkeypatch, step, **gives)

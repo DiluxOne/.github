@@ -49,7 +49,8 @@ def bodies(item, number=2):
 
 
 DECIDED = {"decision": "merge", "decision_head": sha(2), "decision_ref": ENGINE_OF_THEN}
-RED = [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]
+RED = [{"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE", "suite": {"created": "2026-12-31T11:00:00Z"}}]
+OLD_RED = [{**RED[0], "suite": {"created": "2026-11-01T00:00:00Z"}}]
 # What the pull request is, its board from before, and what its facts ask for.
 BEFORE = {
     "decided, and green": ({}, DECIDED, "enqueue", lambda item: item.done == MERGES),
@@ -60,6 +61,8 @@ BEFORE = {
     "behind": ({"merge_state": "BEHIND"}, DECIDED, "update", lambda item: item.acts == [f"expected_head_sha={sha(2)}"]),
     "in conflict": ({"merge_state": "DIRTY"}, DECIDED, "round", lambda item: item.asked == [(1, {"catchup": True})]),
     "a red check": ({"checks": RED}, DECIDED, "round", lambda item: item.asked[0][1]["red_checks"] == [{"check": "unit"}]),
+    # GitHub runs nothing again past 30 days, and the branch is up to date.
+    "a red check too old to run again": ({"checks": OLD_RED}, DECIDED, "update", lambda item: item.done == [("a new head", 2)] and item.acts == []),
 }
 
 
@@ -99,6 +102,121 @@ def test_c6_once_answered_it_goes_on_and_nobody_is_asked_again(monkeypatch):
     item = old(monkeypatch, {"stop_kind": "agent", "stop_head": sha(2)}, comments=[STOPPED, ANSWERED], merge_state="DIRTY")
     assert item.sweep() == 0 and item.asked == [(1, {"catchup": True})]
     assert not [b for b in bodies(item) if ASKED in b]
+
+
+def stopped(monkeypatch, board, *comments, **more):
+    """One the engine stopped at 09:00, before the switch."""
+    item = old(monkeypatch, {"stop_head": sha(2), **board}, comments=comments, **more)
+    item.stop(2)
+    return item
+
+
+PERSON = {"decision": "person", "decision_head": sha(2)}
+
+
+def test_c6_a_stop_of_an_older_engine_is_decided_again_with_its_label_off(monkeypatch):
+    """With `needs-human` on, the run or the decision the step asks for stays out."""
+    item = stopped(monkeypatch, {"stop_kind": "g7", "stop_ref": ENGINE_OF_THEN, **PERSON}, comment("<!-- dx-autopilot-stop -->\nG7 refused it."))
+    item.ap.decision_redo = lambda repo, n, head: item.done.append(("decide", list(item.fake.labels(repo, n)))) or ("rerun", "7")
+    assert item.sweep() == 0 and item.done == [("decide", ["autopilot"])]
+    assert "stop_kind" not in item.fake.board(REPO, 2) and item.questions == []
+
+
+def test_c6_that_step_fails_and_the_stop_is_as_it_was(monkeypatch):
+    item = stopped(monkeypatch, {"stop_kind": "g7", "stop_ref": ENGINE_OF_THEN, **PERSON}, comment("<!-- dx-autopilot-stop -->\nG7 refused it."))
+    redo, item.ap.decision_redo = item.ap.decision_redo, lambda *args: ("refused", "HTTP 403")
+    assert item.sweep() == 0 and "needs-human" in item.fake.labels(REPO, 2) and item.fake.board(REPO, 2)["stop_ref"] == ENGINE_OF_THEN
+    item.ap.decision_redo = redo
+    assert item.sweep(60) == 0 and item.done == [("decide", 2)] and "needs-human" not in item.fake.labels(REPO, 2)
+
+
+REPLY = comment("The first one.", by="boss", when="2026-12-31T11:00:00Z")
+
+
+def refused_once(item):
+    """The next continue is refused, and only that one."""
+    real = item.ap.ask_continue
+
+    def refused(*args, **more):
+        item.ap.ask_continue = real
+        raise RuntimeError("HTTP 502")
+    item.ap.ask_continue = refused
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_c6_an_answer_whose_event_was_lost_gets_its_round(monkeypatch, fails):
+    """The round reads it from the board (#1009), even one asked for an hour
+    later: the label back on is newer than the answer."""
+    item = stopped(monkeypatch, {"stop_kind": "agent", **DECIDED}, {**STOPPED, "at": "2026-12-31T09:00:00Z"}, REPLY)
+    if fails:
+        refused_once(item)
+        assert item.sweep() == 0 and item.asked == [] and "needs-human" in item.fake.labels(REPO, 2)
+    assert item.sweep(60) == 0 and item.asked == [(1, {})] and "needs-human" not in item.fake.labels(REPO, 2)
+    assert item.fake.board(REPO, 2)["answered_stop"] == REPLY["at"] and item.questions == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_c6_an_answer_on_an_issue_starts_it(monkeypatch, fails):
+    item = Item(monkeypatch, issue(1, labels=["accepted"], body=BODY, comments=[{**STOPPED, "at": "2026-12-31T09:00:00Z"}, REPLY]), seals=seals(1, BODY))
+    item.stop(1)
+    if fails:
+        refused_once(item)
+        assert item.sweep() == 0 and item.asked == []
+    assert item.sweep(60) == 0 and item.asked == [(1, {})] and "needs-human" not in item.fake.labels(REPO, 1)
+
+
+def test_c6_an_answer_stays_said_while_another_step_is_taken(monkeypatch):
+    """A workflow that did not start comes first, and reads no answer."""
+    item = stopped(monkeypatch, {"stop_kind": "agent"}, {**STOPPED, "at": "2026-12-31T09:00:00Z"}, REPLY, suites=[{"path": "a.yml", "conclusion": "STARTUP_FAILURE"}])
+    item.fake.world[REPO]["rules"] = [{"workflows": ["a.yml"]}]
+    item.ap.sweep_required_start = lambda repo, only: item.done.append(("run-check", only)) or []
+    assert item.sweep() == 0 and item.done == [("run-check", 2)] and "needs-human" in item.fake.labels(REPO, 2) and item.asked == []
+    item.fake.item(REPO, 2)["suites"] = [{"path": "a.yml"}]
+    assert item.sweep(60) == 0 and item.asked == [(1, {})]
+
+
+def test_c6_a_question_over_a_stop_that_is_over_is_asked_once(monkeypatch):
+    """Its label goes on anew: the answer to that stop is not this one's."""
+    item = stopped(monkeypatch, {"stop_kind": "agent"}, {**STOPPED, "at": "2026-12-31T09:00:00Z"}, REPLY, queued="2026-12-31T12:00:00Z")
+    # Answered, and in the queue for longer than it may be.
+    real = item.ap.gh
+    item.ap.gh = lambda *args, **more: item.stop(2, when=item.mod.facts_mod.stamp(item.now)) if "--add-label" in args else real(*args, **more)
+    for after in (0, 200, 400, 50000):
+        assert item.sweep(after) == 0
+    assert len(item.questions) == 1 and item.asked == [] and "needs-human" in item.fake.labels(REPO, 2)
+    # Answered in words, it goes on.
+    item.fake.item(REPO, 2).update(queued=None)
+    item.fake.item(REPO, 2)["comments"].append(item.fake._comment(comment("Go on.", by="boss", when="2027-02-10T00:00:00Z")))
+    assert item.sweep(60000) == 0 and item.asked == [(1, {})]
+
+
+def test_c6_a_question_holds_whatever_older_stops_left(monkeypatch):
+    """Its last stop was for GitHub's limit, long over: the facts say that of
+    the question's own label too, which no step takes off."""
+    item = old(monkeypatch, PERSON, comments=[comment("<!-- dx-autopilot-stop -->\ngh: API rate limit exceeded (HTTP 403)")])
+    for after in (0, 200, 400, 50000):
+        assert item.sweep(after) == 0
+    assert item.done == [("decide", 2)] and len(item.questions) == 1 and "needs-human" in item.fake.labels(REPO, 2)
+    assert item.facts(50000)["stop_over"]["value"] in ("limit", "setup")
+
+
+@pytest.mark.parametrize("why", ["second review missing: it is asked for x, and no second review read this head: it runs at the head", "the description changed after the review"])
+def test_c6_a_decision_that_lacked_a_review_gets_it_once_and_nobody_is_asked_to_merge(monkeypatch, why):
+    item = old(monkeypatch, {**PERSON, "person_merges": why, "person_merges_head": sha(2)})
+    assert item.sweep() == 0 and item.done == [("review", 2)]
+    # The review ran, and the decision merges it.
+    item.fake.set_board(REPO, 2, decision="merge", person_merges=None, person_merges_head=None)
+    assert item.sweep(60) == 0 and item.done == [("review", 2), *MERGES] and item.questions == []
+    # Said of another head, it is the decision's again.
+    item = old(monkeypatch, {**PERSON, "person_merges": why, "person_merges_head": sha(8)})
+    assert item.sweep() == 0 and item.done == [("decide", 2)]
+
+
+def test_c6_an_acceptance_it_waited_for_starts_it_once(monkeypatch):
+    item = old(monkeypatch, {**PERSON, "waits": {"role": "a maintainer", "what": "add `accepted`", "step": "an acceptance@x"}})
+    assert item.sweep() == 0 and item.asked == [(1, {})] and "waits" not in item.fake.board(REPO, 2)
+    item.fake.set_label(REPO, 1, "autopilot:continue", on=False)
+    assert item.sweep(60) == 0 and item.asked == [(1, {})] and item.done == [("decide", 2)], "then its own step"
 
 
 def test_c6_a_question_still_open_on_its_issue_holds_it_and_one_answered_does_not(monkeypatch):
@@ -149,7 +267,7 @@ def prep_state(**pr):
 
 @pytest.mark.parametrize("what,says", [
     ("in conflict", {"action": "merge-main", "how": "conflicted", "as": "fix"}), ("behind", {"action": "merge-main", "how": "clean", "as": "update"}),
-    ("a red check", {"action": "fix", "as": "fix"}), ("decided, and green", {"action": "wait", "for": "enqueue", "who": "the engine"})])
+    ("a red check", {"action": "fix", "as": "fix"}), ("a red check too old to run again", {"action": "wait", "for": "update", "who": "the engine"}), ("decided, and green", {"action": "wait", "for": "enqueue", "who": "the engine"})])
 def test_c6_the_run_it_asked_for_is_told_the_same_step(monkeypatch, capsys, what, says):
     more, board, _, _ = BEFORE[what]
     item = old(monkeypatch, board, **more)
@@ -187,8 +305,13 @@ def edit_state(spec=False, may=True):
     return {"issue": {"state": "OPEN", "labels": [], "assignees": [], "blocked_by": []}, "repo": REPO, "lane": "human-issue", "may_start": [may, "off"], "seal": "match", "spec": spec, "prs": []}
 
 
+def sealed(monkeypatch, *pulls):
+    """An accepted issue with nothing in its way, and the PULLS there were."""
+    return Item(monkeypatch, issue(1, labels=["accepted"], body=BODY), pulls, seals=seals(1, BODY))
+
+
 def test_c6_an_edit_starts_an_issue_when_its_facts_do(monkeypatch, capsys):
-    item = old(monkeypatch, closed="2026-12-31T00:00:00Z")
+    item = sealed(monkeypatch)
     ask = lambda state: next_step(monkeypatch, capsys, item, state, number=1)
     assert [ask(edit_state(spec))["action"] for spec in (False, True)] == ["spec", "draft"]
     assert "as" not in ask(edit_state(may=False)), "what the policy says is no fact"
@@ -196,13 +319,26 @@ def test_c6_an_edit_starts_an_issue_when_its_facts_do(monkeypatch, capsys):
     assert ask(edit_state())["action"] == "wait", "who accepted it could not be read: nothing starts"
 
 
+def test_c6_an_edit_starts_nothing_whose_pull_request_was_closed_unmerged(monkeypatch, capsys):
+    item = sealed(monkeypatch, pull(2, labels=["autopilot"], closes=[1], closed="2026-12-31T00:00:00Z"))
+    said = next_step(monkeypatch, capsys, item, edit_state(), number=1)
+    assert (said["action"], said["for"]) == ("wait", "closed_by_person")
+
+
 def test_c6_an_edit_starts_nothing_over_a_dependency_no_fact_says(monkeypatch, capsys):
     """The relation is not the sealed one: `blocked` says no, today's reader says it."""
-    item = old(monkeypatch, closed="2026-12-31T00:00:00Z")
+    item = sealed(monkeypatch)
     state = edit_state()
     state["issue"]["blocked_by"] = [{"ref": "", "why": "changed", "name": "its dependencies"}]
     said = next_step(monkeypatch, capsys, item, state, number=1)
     assert (said["action"], said["for"]) == ("wait", "dependency")
+
+
+def test_c6_a_run_that_a_start_asked_for_does_what_today_says(monkeypatch, capsys):
+    """Of a pull request `start` says no more than that a run goes on."""
+    item = old(monkeypatch, {**PERSON, "waits": {"step": "an acceptance@x"}})
+    state = prep_state(checks_failed=True)
+    assert next_step(monkeypatch, capsys, item, state) == autopilot().next_step(state)
 
 
 def test_c6_the_two_callers_name_the_item():
