@@ -1,0 +1,12 @@
+{
+  "kind": "prd-seal",
+  "issue": 2072,
+  "prd_sha256": "3e8343e2ff66bf3ec649e0014c69d117c7fc57b7f361c5d4e1fd783863353c4a",
+  "prd": "### Problem\n\nThe table of the next step (#1984) can now run beside today's code and record where they differ (#2029), but no repository is set to do it. Without those records nobody can tell whether a repository is ready for `decision-engine: table`. The three chosen are the busiest ones, and cover the engine, a product and DAW.\n\n### Scope\n\n- `repos.yml`: `decision-engine: compare` in the entries of `DiluxOne/.github`, `DiluxOne/diluxone-fm` and `DiluxOne/dilux-agentic-workflow`.\n- `docs/maintaining.md`: which repositories compare, where the differences are read (the artifact `table-differences-<repository>` of the hourly sweep), and that taking the line out turns it off.\n\n### Out of scope\n\n- `decision-engine: table` on any repository.\n- Any change to the table, its facts or today's passes.\n- The other repositories.\n\n### Acceptance criteria\n\nC1: Given `repos.yml`, when `settings.py decision-engine` is asked for each of the three repositories, then it prints `compare`.\nC2: Given any other repository of `repos.yml`, when `settings.py decision-engine` is asked for it, then it prints `today`.\nC3: Given `repos.yml`, when `repos-config.py check` runs, then it passes.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-01T02:57:53Z",
+  "policy": "DiluxOne/.github@7e550c68017e",
+  "blocked_by": [
+    "DiluxOne/.github#2059"
+  ]
+}
