@@ -1,9 +1,9 @@
 # The bugs the table of the next step (scripts/step_table.py, #1984) comes
 # from: 56 pull requests or issues nothing took up again, and 24 where an
-# answer that was missing was taken for a no. One entry for each, once: the
-# state it was in, and the step its fix gives today (for the ones that were
-# open, the step its report expected). tests/workflows/test_table_bugs.py asks
-# the table for each one.
+# answer that was missing was taken for a no; and the ones reported since. One
+# entry for each, once: the state it was in, and the step its fix gives today
+# (for the ones that were open, the step its report expected).
+# tests/workflows/test_table_bugs.py asks the table for each one.
 #
 #   now     when the table is asked
 #   quiet   an item of each kind with nothing in its way, as facts.py gives it:
@@ -744,3 +744,12 @@ bugs:
       review: {state: pending, since: "2026-12-31T08:00:00Z"}
       decision: {state: pending, since: "2026-12-31T08:00:00Z"}
     expect: {step: review}
+
+  - number: 2075
+    says: the decision asked a person for a required check pending for many criteria, in a reason cut too short to be read as a wait, and the check has passed since
+    item: pull request
+    facts:
+      checks_finished: {state: "yes", since: "2026-12-31T11:40:00Z"}
+      checks_green: {state: "yes", since: "2026-12-31T11:40:00Z"}
+      decision: {state: "no", value: person}
+    expect: {step: decide}
