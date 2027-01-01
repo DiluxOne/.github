@@ -17,7 +17,7 @@ BODY = "### Problem\n\nIt stops.\n\n### Spec: files\n\na.py\n"
 ISSUE_FACTS = ["complete", "split", "core", "dependabot", "named_by", "closed_by_person"]
 PULL_FACTS = ["sync", "names_issue", "issue_accepted", "criteria", "runs", "rounds", "drop_rounds", "failure", "main_red", "verdict", "judged"]
 NEW = ["stop_over", *ISSUE_FACTS, *PULL_FACTS]
-ENGINE = "<the engine in force>"
+ENGINE = "e" * 40
 
 
 @functools.lru_cache(maxsize=1)
@@ -26,6 +26,8 @@ def facts():
     spec = importlib.util.spec_from_file_location("facts", SCRIPT)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
+    # Its checkout's commit, which a copy of the tree with no git has not.
+    mod.engine_commit = lambda: ENGINE
     missing = [name for name in NEW if name not in mod.FACTS]
     assert not missing, f"facts.py gives no {missing}"
     # The settings files, which no read changes, parsed once for all of them.
@@ -47,8 +49,7 @@ def head(n=2):
 
 
 def board(kind="PullRequest", **state):
-    """The item's board; ENGINE in it is the commit in force."""
-    return fake().board_comment({k: facts().engine_commit() if v == ENGINE else v for k, v in state.items()}, kind)
+    return fake().board_comment(state, kind)
 
 
 def by_engine(name):
@@ -356,6 +357,13 @@ def test_c3_what_an_item_names_and_was_not_read_is_unknown():
         found = mod.read_item(REPO, number, gh, NOW)
         assert {name for name in found if found[name] != was[name]} == names, what
         assert all(found[name]["state"] == "unknown" and "504" in found[name]["value"] for name in names), what
+
+
+def test_with_no_engine_told_whether_an_older_one_stopped_it_is_unknown(monkeypatch):
+    mod = facts()
+    monkeypatch.setattr(mod, "engine_commit", lambda: "")
+    read = lambda what: mod.read_item(REPO, 2, CASES[what][3]().gh, NOW)["stop_over"]["state"]  # noqa: E731
+    assert [read(what) for what in ("stop_over: by a rule of an older engine", "stop_over: answered", "stop_over: one that stands")] == ["unknown", "yes", "no"]
 
 
 def test_a_board_edited_by_hand_says_neither_that_a_stop_is_over_nor_that_a_round_is_left():

@@ -7,6 +7,7 @@ written, and the digest a person was asked about. #2059 C5: what another
 engine tried is tried again. C7: a step tried has the time it takes."""
 import datetime
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -304,17 +305,19 @@ def test_c9_a_stop_holds_the_item_only_while_it_stands():
     assert mod.decide(item(mod, PULL, {"stop_over": {"state": "unknown", "value": "HTTP 502"}}), longest(), {}, NOW)["step"] == "enqueue"
 
 
-def test_c5_the_command_asks_as_the_engine_it_is_of(tmp_path):
+def test_c5_the_command_asks_as_the_engine_it_is_of(tmp_path, monkeypatch):
     mod = table()
+    # Its checkout's commit, or nothing where the tree is no checkout.
+    assert re.fullmatch("([0-9a-f]{40})?", mod.facts_mod.engine_commit())
+    monkeypatch.setattr(mod.facts_mod, "engine_commit", lambda: "here")
     facts = item(mod, PULL, {"decision": {"state": "no", "value": "person"}})
-    here = mod.facts_mod.engine_commit()
     (tmp_path / "facts.json").write_text(json.dumps(facts), encoding="utf-8")
 
     def step(by, *more):
         (tmp_path / "steps.json").write_text(json.dumps({**written(mod, facts, "decide", NOW), "engine": by}), encoding="utf-8")
         code, said = mod.decide_command([str(tmp_path / "facts.json"), "--steps", str(tmp_path / "steps.json"), "--now", stamp(NOW), *more], None)
         return code, json.loads(said)["step"]
-    assert here and [step(here), step("0ld"), step("0ld", "--engine", "0ld")] == [(0, "wait"), (0, "decide"), (0, "wait")]
+    assert [step("here"), step("0ld"), step("0ld", "--engine", "0ld")] == [(0, "wait"), (0, "decide"), (0, "wait")]
 
 
 def test_c9_how_many_rounds_are_done_starts_nothing_again():
