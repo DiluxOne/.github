@@ -68,10 +68,17 @@ def test_c1_the_workflow_fails_the_record_step_on_no_answer(tmp_path):
 
 
 # #2089: the steps whose whole answer is lost when it is dropped: the second
-# review, here, on main and of a workflow patch, and the verification.
-NO_TURNS = (("claude-review.yml", "second-model"), ("claude-review.yml", "second-model-next"),
-            ("claude-review.yml", "verify"), ("claude-review.yml", "verify-next"),
-            ("merge-verdict.yml", "second"), ("autopilot.yml", "model"))
+# review, here, on main and of a workflow patch, and the verification. With
+# no limit of turns, this bounds each: dollars, its minutes, its tools.
+READ_ONLY = "Read,Glob,Grep"
+NO_TURNS = {
+    ("claude-review.yml", "second-model"): ("3", 25, READ_ONLY),
+    ("claude-review.yml", "second-model-next"): ("3", "${{ fromJSON(steps.second-model-switch.outputs.minutes || '1') }}", READ_ONLY),
+    ("claude-review.yml", "verify"): ("2", 15, READ_ONLY),
+    ("claude-review.yml", "verify-next"): ("2", "${{ fromJSON(steps.verify-switch.outputs.minutes || '1') }}", READ_ONLY),
+    ("merge-verdict.yml", "second"): ("3", 25, READ_ONLY),
+    ("autopilot.yml", "model"): ("3", 20, READ_ONLY),
+}
 
 
 def claude_args(model):
@@ -85,6 +92,21 @@ def test_no_limit_of_turns_can_lose_its_answer():
     limited = [f"{wf} {name}" for wf, name in NO_TURNS
                if [a for a in claude_args(step(wf, name)) if a.startswith("--max-turns")]]
     assert not limited, limited
+
+
+def given(args, flag):
+    """What ARGS pass for FLAG, each time: a flag given twice is not the one."""
+    return [args[i + 1] for i, a in enumerate(args) if a == flag]
+
+
+def test_c2_money_minutes_and_read_only_tools_still_bound_it():
+    for (wf, name), (budget, minutes, tools) in NO_TURNS.items():
+        model = step(wf, name)
+        args = claude_args(model)
+        assert given(args, "--max-budget-usd") == [budget], f"{wf} {name}"
+        assert model.get("timeout-minutes") == minutes, f"{wf} {name}"
+        assert given(args, "--allowedTools") == [tools], f"{wf} {name}"
+        assert given(args, "--permission-mode") == ["dontAsk"], f"{wf} {name}"
 
 
 # Today's engine wrote this record for a missing answer.

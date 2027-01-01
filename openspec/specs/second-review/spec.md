@@ -14,8 +14,13 @@ A second review SHALL run with no limit of turns, in each of the three places it
 - **THEN** no limit of turns is passed to it
 - **TEST** tests/workflows/test_second_review_no_answer.py::test_no_limit_of_turns_can_lose_its_answer
 
+#### Scenario: What bounds the review
+- **WHEN** a second review's model runs, in any of those places
+- **THEN** its budget in money, the minutes of its step and its read-only tools are set
+- **TEST** tests/workflows/test_second_review_no_answer.py::test_c2_money_minutes_and_read_only_tools_still_bound_it
+
 #### Scenario: The review gives no answer
-- **WHEN** the second review's model ends without an answer
+- **WHEN** the model of a pull request's second review ends without an answer
 - **THEN** nothing is recorded on the pull request and the step fails with the run's link
 - **TEST** tests/workflows/test_second_review_no_answer.py::test_c1_the_workflow_fails_the_record_step_on_no_answer
 
@@ -26,3 +31,8 @@ The verification of the first review's blockers and majors SHALL run with no lim
 - **WHEN** the verifier's model runs, with the first token or with the next one
 - **THEN** no limit of turns is passed to it
 - **TEST** tests/workflows/test_second_review_no_answer.py::test_no_limit_of_turns_can_lose_its_answer
+
+#### Scenario: What bounds the verification
+- **WHEN** the verifier's model runs, with the first token or with the next one
+- **THEN** its budget in money, the minutes of its step and its read-only tools are set
+- **TEST** tests/workflows/test_second_review_no_answer.py::test_c2_money_minutes_and_read_only_tools_still_bound_it
