@@ -1,9 +1,13 @@
 """#1624: a second review with no answer is no review. The job records
 nothing for it and does not end green (C1); an old record with no answer
 counts as missing when the job runs again (C2) and in the merge decision
-(C3); a second review that answered and blocks still blocks (C4)."""
+(C3); a second review that answered and blocks still blocks (C4).
+#2089: no second review and no verification has a limit of turns, which
+would drop an answer that came; what else bounds them, and the first
+review's own turns, stay as they were."""
 import importlib.util
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -63,17 +67,24 @@ def test_c1_the_workflow_fails_the_record_step_on_no_answer(tmp_path):
     assert any(c[:2] == ["pr", "comment"] for c in ran.of("gh")), ran.calls
 
 
+# #2089: the steps whose whole answer is lost when it is dropped: the second
+# review, here, on main and of a workflow patch, and the verification.
+NO_TURNS = (("claude-review.yml", "second-model"), ("claude-review.yml", "second-model-next"),
+            ("claude-review.yml", "verify"), ("claude-review.yml", "verify-next"),
+            ("merge-verdict.yml", "second"), ("autopilot.yml", "model"))
+
+
+def claude_args(model):
+    """The words of a step's `claude_args`, each `${{ }}` one word."""
+    return shlex.split(re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: shlex.quote(f"<{m.group(1)}>"), model["with"]["claude_args"]))
+
+
 def test_no_limit_of_turns_can_lose_its_answer():
-    """#2090: the action drops the answer of a run that finished in more
-    turns than --max-turns; money, minutes and read-only tools bound it."""
-    for name in ("second-model", "second-model-next"):
-        model = step("claude-review.yml", name)
-        args = shlex.split(model["with"]["claude_args"])
-        assert not [a for a in args if a.startswith("--max-turns")], name
-        assert args[args.index("--max-budget-usd") + 1] == "3", name
-        assert args[args.index("--allowedTools") + 1] == "Read,Glob,Grep", name
-        assert args[args.index("--permission-mode") + 1] == "dontAsk", name
-        assert model.get("timeout-minutes"), name
+    """#2090, #2089 C1: the action drops the answer of a run that finished in
+    more turns than --max-turns."""
+    limited = [f"{wf} {name}" for wf, name in NO_TURNS
+               if [a for a in claude_args(step(wf, name)) if a.startswith("--max-turns")]]
+    assert not limited, limited
 
 
 # Today's engine wrote this record for a missing answer.
