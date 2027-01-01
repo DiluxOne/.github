@@ -37,7 +37,7 @@ def world(issue=None, pull=None, **repo):
     facts()
     import fake_github as gh
     head = gh.sha(2)
-    one = gh.issue(1, **{"body": BODY, "labels": ["accepted"], "comments": [gh.board_comment({"core_wait": 3})], **(issue or {})})
+    one = gh.issue(1, **{"body": BODY, "labels": ["accepted"], "comments": [gh.board_comment({"core_wait": 2})], **(issue or {})})
     two = gh.pull(2, **{"labels": ["autopilot"], "closes": [1], "suites": [{"path": ".github/workflows/ci.yml"}], "comments": [
         gh.board_comment({"decision": "merge", "decision_head": head}, "PullRequest"), gh.review_comment(head)], **(pull or {})})
     return gh.FakeGitHub({REPO: gh.repository([one, two], **{"rules": [{"contexts": ["tests"]}, {"workflows": [".github/workflows/ci.yml"]}],
@@ -67,7 +67,9 @@ def test_an_items_facts_are_those_of_its_kind_in_one_format(kind):
 def fields():
     facts()
     import fake_github as gh
-    asked = facts().ITEM + facts().list_query("issue", True)
+    mod = facts()
+    # What an item names is read by a query of its own: its fields too.
+    asked = mod.ITEM + mod.list_query("issue", True) + "".join([*mod.NAMED_WHOLE, *mod.NAMED_LEAN, mod.LANE, mod.RANGE])
     out = [f"{kind}.{name}" for kind, names in gh.SCHEMA.items() for name in names if name in asked and kind != "Query"]
     return out + ["__typename", "pageInfo", "hasNextPage", "nodes", "edges", "totalCount", "node", "permission", "graphql", "#1", "#2"]
 
@@ -80,7 +82,7 @@ def test_what_was_not_read_is_unknown_and_never_a_no(how):
     # Longer lists than a first page, so that what follows it is read too.
     talk = [gh.comment(f"word {n}", by="ana") for n in range(30)]
     checks = [{"name": name, "status": "COMPLETED", "conclusion": "SUCCESS"} for name in ["tests", *(f"c{n}" for n in range(120))]]
-    mod, fake = facts(), world({"comments": [*talk, gh.board_comment({"core_wait": 3}), *talk]}, {"checks": checks})
+    mod, fake = facts(), world({"comments": [*talk, gh.board_comment({"core_wait": 2}), *talk]}, {"checks": checks})
     was = {n: read(fake, n) for n in (1, 2)}
     assert mod.read_repository(REPO, fake.gh, NOW) == was
     met = set()
@@ -250,7 +252,7 @@ def test_a_drop_of_the_queue_is_the_last_thing_that_happened():
     drop, back = {"type": "RemovedFromMergeQueueEvent", "reason": "failed_checks", "by": "ana"}, {"type": "AddedToMergeQueueEvent"}
     push = {"type": "HeadRefForcePushedEvent"}
     dropped = lambda *queue, **more: read(world(pull={"queue": list(queue), **more}), 2)
-    assert dropped(drop)["dropped"] == {"state": "yes", "value": {"reason": "failed_checks", "by": "ana"}, "at": NOW, "since": WHEN}
+    assert dropped(drop)["dropped"] == {"state": "yes", "value": {"reason": "failed_checks", "by": "ana", "check": None, "untaken": False}, "at": NOW, "since": WHEN}
     assert [dropped(*q)["dropped"]["state"] for q in ((), (drop, back), (drop, push), (back, drop))] == ["no", "no", "no", "yes"]
     queued = dropped(back, queued=WHEN)["queued"]
     assert (queued["state"], queued["since"]) == ("yes", WHEN)
@@ -285,9 +287,13 @@ def test_waits_names_only_facts(tmp_path):
     conf = mod.waits()
     assert conf["default"] == 180 and conf["facts"], conf
     assert set(conf["facts"]) <= set(mod.FACTS)
+    assert set(conf["tried"]) <= set(mod.FACTS) and conf["tried"]["merge_state"] > conf["facts"]["merge_state"]
+    (tmp_path / "waits.yml").write_text("default: 180\nfacts: {}\n", encoding="utf-8")
+    assert mod.waits(str(tmp_path / "waits.yml"))["tried"] == {}, "a policy with no `tried` says none"
     assert conf["facts"]["blocked"] == "none" and set(conf["facts"]["model_limited"]) == {"after-reset"}
     for wrong in ("default: 180\nfacts: {nothing_of_it: 5}\n", "default: 180\nfacts: {open: soon}\n", "default: 180\nfacts: {open: {after: 5}}\n",
-                  "default: none\nfacts: {}\n", "facts: {}\n", "default: 180\nfacts: {open: 0}\n"):
+                  "default: none\nfacts: {}\n", "facts: {}\n", "default: 180\nfacts: {open: 0}\n",
+                  "default: 180\nfacts: {}\ntried: {nothing_of_it: 5}\n", "default: 180\nfacts: {}\ntried: {open: none}\n", "default: 180\nfacts: {}\nother: {}\n"):
         (tmp_path / "waits.yml").write_text(wrong, encoding="utf-8")
         with pytest.raises(ValueError):
             mod.waits(str(tmp_path / "waits.yml"))

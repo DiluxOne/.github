@@ -43,7 +43,7 @@ def step_run():
 
 def world(**pr):
     """An accepted issue, which starts, and a pull request that is behind."""
-    items = [issue(1, labels=["accepted"], body=BODY), issue(4), pull(2, **{"closes": [4], "labels": ["autopilot"], "merge_state": "BEHIND", **pr})]
+    items = [issue(1, labels=["accepted"], body=BODY), issue(4, labels=["accepted"]), pull(2, **{"closes": [4], "labels": ["autopilot"], "merge_state": "BEHIND", **pr})]
     return FakeGitHub({REPO: repository(items=items, seals=seals(1, BODY))})
 
 
@@ -70,8 +70,9 @@ def test_c4_two_that_differ_give_one_line_with_both_answers(tmp_path, monkeypatc
     assert set(line["table"]) == {"step", "why", "fact", "since", "reason"} and line["table"]["step"] == "update"
     # The states alone: a fact's value may be of a private repository.
     assert line["states"]["merge_state"] == "no" and set(line["states"].values()) <= set(mod.facts_mod.STATES)
-    # One item is one point, and a second one adds its own line.
-    assert fake.points == 1
+    # A pull request is two points, its issue's seals the second, and another
+    # item adds its own line.
+    assert fake.points == 2
     assert len(beside(mod, tmp_path, monkeypatch, fake, 1, {"by": "b", "what": "", "why": "x"})[1]) == 2
 
 
@@ -81,7 +82,7 @@ def test_c4_two_that_agree_give_none(tmp_path, monkeypatch, number, said):
 
 
 def test_c4_what_does_nothing_is_the_same_whatever_it_is_called(tmp_path, monkeypatch):
-    mod, fake = step_run(), world(merge_state="CLEAN", draft=True)
+    mod, fake = step_run(), world(merge_state="CLEAN", labels=["autopilot", "needs-human"])
     for said in ({"what": ""}, {"what": "note"}, {"what": "wait"}, {"step": "none"}, {"step": "wait"}):
         assert beside(mod, tmp_path, monkeypatch, fake, 2, {"by": "a", "why": "w", **said}) == (0, []), said
 

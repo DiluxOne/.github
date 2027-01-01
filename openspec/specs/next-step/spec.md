@@ -7,19 +7,19 @@ What is to be done next for an issue or a pull request is one answer, read from 
 ## Requirements
 
 ### Requirement: The step comes from the item's facts alone
-`decide(facts, waits, steps, now)` SHALL give the one next step of an item: the step of the first row of its kind in `ROWS` whose facts all answer as the row asks, and, for a round, why. It SHALL read nothing but what it is given, and write nothing.
+`decide(facts, waits, steps, now, engine)` SHALL give the one next step of an item: the step of the first row of its kind in `ROWS` whose facts all answer as the row asks, and, for a round, why. It SHALL read nothing but what it is given, and write nothing.
 
 #### Scenario: The state of a known bug
-- **GIVEN** the state of a bug recorded in `tests/table/bugs.yml`, with no fact missing to tell it from another
+- **GIVEN** the state of a bug recorded in `tests/table/bugs.yml`, whose facts tell it from any other's
 - **WHEN** the table is asked
 - **THEN** it gives the step that bug's fix gives, or the one its report expected
 - **TEST** tests/workflows/test_table_bugs.py::test_c1_the_table_gives_the_step_the_bugs_fix_gives
 
-#### Scenario: The facts cannot tell a known bug from another
-- **GIVEN** a bug of `tests/table/bugs.yml` that names in `missing` the fact its state lacks
-- **WHEN** the table is asked with what can be said of it
-- **THEN** it gives the step the entry records in `gives`, and the bug does not count as covered
-- **TEST** tests/workflows/test_table_bugs.py::test_c1_the_table_gives_the_step_the_bugs_fix_gives
+#### Scenario: A bug is a job's own
+- **GIVEN** a bug of `tests/table/bugs.yml` about what a job tries again inside its run
+- **WHEN** the file is read
+- **THEN** the entry says in `job` why its state is no item's, with neither facts nor a step, and no entry but the four that are may say so
+- **TEST** tests/workflows/test_table_bugs.py::test_c2_a_jobs_own_retry_says_it_is_no_items_state
 
 #### Scenario: A wait is read by a person
 - **GIVEN** a required check with no run, or a read of GitHub that failed
@@ -37,6 +37,19 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **WHEN** `step_table.py decide` is given what `facts.py read` printed
 - **THEN** it prints the step, or the wait and why, and exits 2 on a file or a call it does not know
 - **TEST** tests/workflows/test_table_bugs.py::test_c1_a_developer_passes_a_file_of_facts_and_sees_the_step
+
+#### Scenario: The issue of a pull request is not accepted
+- **GIVEN** a pull request of the autopilot's in any state, whose issue cannot be told, is closed or is not accepted by somebody who decides
+- **WHEN** the table is asked
+- **THEN** the step is a wait for that, and nothing is done on it
+- **TEST** tests/workflows/test_table_waits.py::test_c2_nothing_is_done_on_the_autopilots_own_before_its_issue_is_accepted
+
+#### Scenario: A split parent has every part closed
+- **GIVEN** an issue the engine split into parts, with none of them open
+- **WHEN** the table is asked
+- **THEN** the step is none once every part merged or was dropped, or a wait for its split, and never a start
+- **TEST** tests/workflows/test_table_waits.py::test_c6_a_split_parent_never_starts_whole_again
+- **TEST** tests/workflows/test_table_waits.py::test_c6_the_facts_of_a_split_parent_give_no_start
 
 #### Scenario: Asked twice of the same facts
 - **WHEN** the same facts are given again, with no file, clock or GitHub to read
@@ -56,6 +69,13 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **WHEN** a fact is `pending` or `unknown`, whether the row declares it or not
 - **THEN** the step is the one it was, or a wait for that fact, never a third
 - **TEST** tests/workflows/test_table_waits.py::test_c2_no_answer_missing_anywhere_ever_gives_another_step
+
+#### Scenario: GitHub refuses a read, or its answer cannot be parsed
+- **GIVEN** an item, or the item it names (its issue, who holds the core, Dependabot's pull request), whose read fails in part or whole
+- **WHEN** its facts are read
+- **THEN** each fact that rests on it is `unknown`, with why, and every other one says what it said
+- **TEST** tests/workflows/test_facts_next_step.py::test_c3_a_new_fact_that_was_not_read_is_unknown_with_why_never_no
+- **TEST** tests/workflows/test_facts_next_step.py::test_c3_what_an_item_names_and_was_not_read_is_unknown
 
 #### Scenario: What it is given is no fact
 - **WHEN** the file lacks a fact, or holds a state or a value the table does not know
@@ -80,6 +100,18 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **THEN** it waits, and nobody is asked
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_what_has_no_longest_time_is_waited_for_and_asked_of_nobody
 
+#### Scenario: A round for a conflict works on it
+- **GIVEN** a round started for a conflict less than three hours ago (`tried:` in `policy/waits.yml`)
+- **WHEN** the table is asked
+- **THEN** it waits, and asks no person, while a merge state GitHub does not give has only its 15 minutes
+- **TEST** tests/workflows/test_table_past_longest.py::test_c7_a_round_for_a_conflict_has_the_time_a_round_takes
+
+#### Scenario: The engine's own stop no longer stands
+- **GIVEN** `needs-human` that the engine added, for a rule of an older engine, GitHub's API limit or a set-up, or that somebody who decides answered since
+- **WHEN** the table is asked
+- **THEN** the item's other facts give the step, while a label a person added, or a stop that stands or could not be told, is a wait
+- **TEST** tests/workflows/test_table_past_longest.py::test_c9_a_stop_holds_the_item_only_while_it_stands
+
 #### Scenario: A limit stopped a job
 - **WHEN** the model's or GitHub's limit has reset for the longest time of that fact
 - **THEN** the step is the one of the job it stopped
@@ -89,6 +121,18 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** the head moved, or a fact says something else, after a step was tried or a person was asked
 - **THEN** the table starts again from the row's own step
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_what_changed_since_starts_again
+
+#### Scenario: A newer engine asks
+- **GIVEN** a step tried at this head, with the same facts, by another commit of the engine
+- **WHEN** the table is asked under a newer one
+- **THEN** that step may be given again, and a person already asked about those facts is not asked again
+- **TEST** tests/workflows/test_table_past_longest.py::test_c5_a_step_an_older_engine_tried_is_tried_again_under_a_newer_one
+- **TEST** tests/workflows/test_table_past_longest.py::test_c5_a_newer_engine_asks_nobody_the_same_again
+
+#### Scenario: A round only counted itself
+- **WHEN** what changed since a step is how many runs or rounds are done, with one still left
+- **THEN** the step is one tried, and the table gives the next
+- **TEST** tests/workflows/test_table_past_longest.py::test_c9_how_many_rounds_are_done_starts_nothing_again
 
 #### Scenario: An answer is missing only now
 - **GIVEN** a step tried at this head long ago, and facts that say something else since
