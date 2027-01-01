@@ -1799,6 +1799,11 @@ def test_run_problem(path, head_files, changed, checks, required, decl, pr_type,
     return check_problem(decl, path, pr_type, required, checks, at)
 
 
+# #2075: what evidence_missing says of a second review that blocks at the head;
+# decide reads it too.
+SECOND_BLOCKS = "the second review blocks it"
+
+
 def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second):
     """What evidence ASKS (autonomy.asks_of) lack at the head (#1391), one
     line each, [] when every ask is met. A second review: SECOND, its record
@@ -1825,7 +1830,7 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
         if record is None:
             out.append(f"a second review, by another model, has not judged it{at} ({why[:300]})")
         elif record.get("blocking") is not False:
-            out.append("the second review blocks it" if record.get("blocking") is True else "the second review gave no verdict")
+            out.append(SECOND_BLOCKS if record.get("blocking") is True else "the second review gave no verdict")
     named = reason_tests(body)
     proves = (record or {}).get("proves") if isinstance((record or {}).get("proves"), dict) else {}
     found = (record or {}).get("tests") if isinstance((record or {}).get("tests"), dict) else {}
@@ -10670,6 +10675,9 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
     head (merge-method.py pending_names), it is refused as merge-method.py
     CHECK_WAIT with their names and the head, a wait no person is asked
     about (merge-method.py wait); any other mix is refused as before.
+    #2075: but when the criteria only wait for such checks and the second
+    review blocks at the head, the refusal is the evidence's, which a round
+    takes: the criteria's pending checks are left out of it.
     #1968: with RUNS_GOING (check_evidence: another `pull_request` run of
     the head is not finished), a required check that did not run counts as
     one still pending: GitHub creates a job with `needs` only once what it
@@ -10888,13 +10896,17 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             state = head_checks.get(TEST_FIRST_CHECK)
             said = "did not run" if state is None else ("is pending" if state == "pending" else f"concluded {state}")
             missing.insert(0, f"`{TEST_FIRST_CHECK}` {said}{at}: each criterion's test must fail at the base and pass at the head")
+        mm = _merge_method()
+        if SECOND_BLOCKS in missing and mm.pending_names("; ".join(why for _, why in unmet), not_run=runs_going):
+            # #2075: no check still running undoes the block: a round fixes
+            # it now, and moves the head those checks run at.
+            unmet = []
         refused = ("; ".join(why for _, why in unmet) + " (G6)") if unmet else (EVIDENCE_MISSING + "; ".join(missing) if missing else "")
         if refused:
             # #1623: when all that is missing is a required check still
             # queued or in progress at the head (or, #1968, not created yet
             # while another run of the head is going), the merge waits for
             # it: no person, no round; any other mix is refused as before.
-            mm = _merge_method()
             waits = mm.pending_names("; ".join([why for _, why in unmet] + missing), not_run=runs_going)
             if waits:
                 return False, f"{mm.CHECK_WAIT}{', '.join(f'`{n}`' for n in waits)} at {head_sha or 'the head'}"

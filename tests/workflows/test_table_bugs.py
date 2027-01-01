@@ -1,9 +1,9 @@
 """#2028 C1: the table of the next step (scripts/step_table.py) gives, for
 the state of each of the 80 bugs it comes from, the step that bug's fix gives
-today, or the one its report expected. tests/table/bugs.yml has each one once,
-with the facts that tell its state from any other's (#2059): none lacks one.
-Four are about a job's own retry inside a run, which is no item's state: they
-say so in `job`, and only they do (C2)."""
+today, or the one its report expected, and for each bug reported since (LATER).
+tests/table/bugs.yml has each one once, with the facts that tell its state from
+any other's (#2059): none lacks one. Four are about a job's own retry inside a
+run, which is no item's state: they say so in `job`, and only they do (C2)."""
 import collections
 import functools
 import importlib.util
@@ -22,7 +22,9 @@ UNTAKEN = [1426, 1438, 1448, 1457, 1459, 1477, 1515, 1519, 1530, 1538, 1539, 154
            1651, 1660, 1663, 1670, 1672, 1680, 1684, 1689, 1706, 1708, 1718, 1729, 1736, 1738, 1740, 1745, 1749, 1770, 1782, 1784, 1812, 1819, 1831, 1855, 1868,
            1884, 1886, 1920, 1922, 1934, 1949]
 MISSING_ANSWER = [1437, 1440, 1461, 1500, 1521, 1533, 1588, 1615, 1623, 1624, 1640, 1653, 1676, 1692, 1705, 1827, 1862, 1873, 1894, 1958, 1968, 1972, 1977, 1980]
-BUGS = UNTAKEN + MISSING_ANSWER
+# Reported since the table was there.
+LATER = [2075]
+BUGS = UNTAKEN + MISSING_ANSWER + LATER
 # A job's own retry inside a run: no item's state, so no step of the table's.
 JOBS = [1588, 1676, 1705, 1740]
 # The engine that asks; an entry whose step another one tried says so.
@@ -112,7 +114,7 @@ def test_c2_a_jobs_own_retry_says_it_is_no_items_state():
 def test_c1_each_of_the_80_has_one_entry():
     table()
     numbers = [bug["number"] for bug in data()["bugs"]]
-    assert len(BUGS) == 80 and [n for n, times in collections.Counter(numbers).items() if times > 1] == []
+    assert len(UNTAKEN + MISSING_ANSWER) == 80 and [n for n, times in collections.Counter(numbers).items() if times > 1] == []
     assert sorted(numbers) == sorted(BUGS)
 
 
