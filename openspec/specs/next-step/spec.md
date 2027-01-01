@@ -44,6 +44,13 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **THEN** the step is a wait for that, and nothing is done on it
 - **TEST** tests/workflows/test_table_waits.py::test_c2_nothing_is_done_on_the_autopilots_own_before_its_issue_is_accepted
 
+#### Scenario: The delegated lane accepted a sub-issue
+- **GIVEN** a sub-issue with no `accepted` label and no decision of a lane on the receipts, whose PRD's newest seal is the delegated lane's, in its own words
+- **WHEN** its facts are read
+- **THEN** it is accepted, by that lane and since that seal, while its PRD is the one sealed; with its PRD changed, or a seal in any other words, its acceptance is `pending`
+- **TEST** tests/workflows/test_facts_shape.py::test_a_sub_issue_the_delegated_lane_sealed_is_accepted_by_it
+- **TEST** tests/repro/test_issue_2085.py::test_a_sub_issue_the_delegated_lane_accepted_is_accepted_not_pending
+
 #### Scenario: A split parent has every part closed
 - **GIVEN** an issue the engine split into parts, with none of them open
 - **WHEN** the table is asked
