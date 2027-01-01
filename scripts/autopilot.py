@@ -16763,6 +16763,11 @@ Clamp the value in Sum::add.
                                             "toomanyrequests: You have reached your pull rate limit.", "npm ERR! 429 Too Many Requests - GET https://registry.npmjs.org/x",
                                             "The requested URL returned error: 429", "Tests: 429, Assertions: 1200, Failures: 1.", "line 429: undefined index")],
           [True, True, True, True, False, False])
+    check("#2095 spec_timeout: the runner's whole line, never the same words printed inside another",
+          [bool(spec_timeout(l)) for l in ("x\n2027-01-01T10:20:00.1Z ##[error]The action has timed out.\r\ny",
+                                           "##[error]The action 'Claude writes the Spec' has timed out after 20 minutes.",
+                                           '{"text": "##[error]The action has timed out."}', "##[error]curl: (28) Operation timed out", "The action has timed out.", None)],
+          [True, True, False, False, False, False])
     check("#1062 C4 infra_plan: two re-runs, then a stop; not the infrastructure, as before",
           (infra_plan(1, "l"), infra_plan("2", "l"), infra_plan(3, "l"), infra_plan(1, "")), ("rerun", "rerun", "stop", ""))
     check("#1062 C4 lost_jobs: each job with no verdict",

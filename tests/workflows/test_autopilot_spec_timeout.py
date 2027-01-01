@@ -158,3 +158,36 @@ def test_c3_a_spec_step_that_did_not_fail_is_not_read(tmp_path, monkeypatch):
     """The step ended well and a later one of its job failed: not its limit."""
     w = World(tmp_path, monkeypatch, SPEC_AGENT="success")
     ends_as_before(w)
+
+
+# What an agent or a command prints with the same words: never the runner.
+PRINTED = (
+    "curl: (28) Operation timed out after 30001 milliseconds with 0 bytes received",
+    "##[error]curl: (28) Connection timed out after 20 minutes.",
+    "The action has timed out.",
+    '{"type":"text","text":"##[error]The action has timed out."}',
+    '{"type":"text","text":"the log\\u2028##[error]The action has timed out.\\u2028says it"}',
+    "the log ##[error]The action has timed out.",
+    "> ##[error]The action has timed out.",
+    "  ##[error]The action has timed out.",
+    "`##[error]The action has timed out.`",
+    "##[error]The action has timed out. So says the issue",
+    "##[error]The test says: The action has timed out.",
+    "scripts/x.py:3: ##[error]The action 'Claude writes the Spec' has timed out after 20 minutes.",
+)
+
+
+def test_c4_the_words_printed_by_the_agent_ask_no_re_run(tmp_path, monkeypatch):
+    log = "".join(f"{AT}{line}\n" for line in PRINTED) + f"{AT}##[error]Process completed with exit code 1.\n"
+    ends_as_before(World(tmp_path, monkeypatch, log=log))
+
+
+def test_c4_only_the_runners_whole_line_counts():
+    ap = autopilot()
+    assert hasattr(ap, "spec_timeout"), "missing: spec_timeout"
+    for line in PRINTED:
+        assert ap.spec_timeout(line) == "" and ap.spec_timeout(AT + line) == "", line
+    for line in (CUT, "##[error]The action 'Claude writes the Spec' has timed out after 20 minutes."):
+        for own in (line, AT + line):
+            assert ap.spec_timeout(f"before\r\n{own}\r\nafter") == own, own
+    assert ap.spec_timeout("") == "" and ap.spec_timeout(None) == ""
