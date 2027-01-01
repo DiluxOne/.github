@@ -131,6 +131,7 @@ jobs:
       # line per repository with a list, its name and the list as JSON, and
       # the lines that are not, whole and literally, in the file before. Each
       # list goes to a file first, so one that cannot be read fails the step.
+      # Not those to adopt: their adoption writes their own checks.
       - name: The repositories to adopt
         id: new
         env:
@@ -148,7 +149,7 @@ jobs:
           new=$(printf '%s\n%s\n' "$added" "$pending" | sed '/^$/d' | sort -u)
           echo "names=$(tr '\n' ' ' <<<"$new")" >> "$GITHUB_OUTPUT"
           echo "To adopt: ${new:-none}"
-          checks=$(grep -vxF -f "$RUNNER_TEMP/lists-before.txt" "$RUNNER_TEMP/lists.txt" | cut -d ' ' -f 1 || true)
+          checks=$(grep -vxF -f "$RUNNER_TEMP/lists-before.txt" "$RUNNER_TEMP/lists.txt" | cut -d ' ' -f 1 | grep -vxF -f <(printf '%s\n' "$new") || true)
           echo "checks=${checks//$'\n'/ }" >> "$GITHUB_OUTPUT"
           echo "Required checks to apply: ${checks:-none}"
 

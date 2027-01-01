@@ -41,3 +41,17 @@ The job SHALL run `own-checks` for no repository already listed whose `required-
 - **THEN** `own-checks` does not run for that repository
 - **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c3_a_list_taken_out_or_emptied_applies_nothing
 - **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c3_a_repository_taken_out_or_added_without_a_list_applies_nothing
+
+### Requirement: An adoption applies its own list
+For a repository the same run adopts (one the push adds, or one listed and not adopted yet), the job SHALL NOT run `own-checks` beside the adoption, which writes its list already.
+
+#### Scenario: A new repository comes with its list
+- **WHEN** the push adds a repository with its `required-checks`
+- **THEN** it is adopted, and `own-checks` does not run a second time for it
+- **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c4_a_new_repository_with_its_list_is_adopted_and_no_more
+
+#### Scenario: A repository not adopted yet
+- **GIVEN** a repository both commits list and the organisation says is not adopted
+- **WHEN** the push changes its `required-checks`
+- **THEN** it is adopted, and `own-checks` does not run a second time for it
+- **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c4_a_pending_repository_whose_list_changed_is_adopted_and_no_more

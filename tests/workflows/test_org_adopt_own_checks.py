@@ -158,3 +158,14 @@ def test_c3_a_list_taken_out_or_emptied_applies_nothing(tmp_path):
 def test_c3_a_repository_taken_out_or_added_without_a_list_applies_nothing(tmp_path):
     assert step("org-adopt.yml", "Own checks"), "no step applies a list"
     assert push(tmp_path, repos(a=["x"], b=["y"]), repos(b=["y"], d=None)) == (["adopt --repo d"], [])
+
+
+def test_c4_a_new_repository_with_its_list_is_adopted_and_no_more(tmp_path):
+    wrote, failed = push(tmp_path, repos(a=["x"]), repos(a=["x", "w"], b_new=["y / one"]))
+    assert wrote == ["adopt --repo b-new", "own-checks --repo a"]
+    assert failed == []
+
+
+def test_c4_a_pending_repository_whose_list_changed_is_adopted_and_no_more(tmp_path):
+    wrote, _ = push(tmp_path, repos(a=["x"], a_b=["y"]), repos(a=["x", "w"], a_b=["y", "w"]), pending=["a"])
+    assert wrote == ["adopt --repo a", "own-checks --repo a-b"]
