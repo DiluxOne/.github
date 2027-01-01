@@ -562,7 +562,7 @@ def running(*names, **done):
     return [{"name": n, "status": "IN_PROGRESS", "startedAt": "2026-12-31T11:59:00Z"} for n in names] + [{"name": n.replace("_", " "), "status": "COMPLETED", "conclusion": c} for n, c in done.items()]
 
 
-OWN = ("autopilot-fix / Autopilot (fix) · may it run · #2", "auto-merge / Auto-merge decision", "waiting / What waits on whom")
+OWN = ("review / Claude review", "autopilot-fix / Autopilot (fix) · may it run · #2", "auto-merge / Auto-merge decision", "waiting / What waits on whom")
 DECIDED = board_comment({"decision": "merge", "decision_head": sha(2)}, "PullRequest")
 MERGES = [("credits.py", "body", "2"), ("merge-method.py", "merge", "2")]
 
@@ -578,7 +578,13 @@ def test_the_pipelines_own_jobs_that_run_are_not_waited_for(monkeypatch):
     assert item.run(after=5)["step"] == "wait" and item.done == MERGES
 
 
-@pytest.mark.parametrize("checks", [running(*OWN, "unit"), running("Auto-merge decision"), running("review / Claude review"), running("a / Merge verdict")])
+def test_the_review_that_runs_is_waited_for_while_it_has_no_verdict(monkeypatch):
+    item = theirs(monkeypatch, merge_state="CLEAN", comments=[DECIDED], checks=running(*OWN))
+    said = item.run(at="merge-decision")
+    assert said["done"] is False and "`review`" in said["reason"] and item.done == []
+
+
+@pytest.mark.parametrize("checks", [running(*OWN, "unit"), running("Auto-merge decision"), running("Claude review"), running("a / Merge verdict")])
 def test_any_other_check_that_runs_is(monkeypatch, checks):
     item = theirs(monkeypatch, merge_state="CLEAN", comments=[review_comment(sha(2)), DECIDED], checks=checks)
     said = item.run(at="merge-decision")

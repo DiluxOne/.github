@@ -533,9 +533,10 @@ PLACES = {"review-end": ("round", "update", "review", "enqueue"), "merge-decisio
 # The jobs of the engine's pipeline that may still run when one of them calls,
 # by their whole name, each called by another, as step_table.JUDGED's are:
 # the merge decision, the run's first two (autopilot.yml), who it waits on
-# (waiting-update.yml) and the screenshots. The review is not one: while it
-# runs, its answer is to come.
-PIPELINE = re.compile(r".+ / (?:Auto-merge decision|Where the autopilot runs|Autopilot \((?:start|continue|fix)\) · may it run · #[0-9]+"
+# (waiting-update.yml) and the screenshots. The review is over by then, and in
+# this repository its check is completed with the whole run (pr-run.py
+# mirror): with no verdict at the head, the fact `review` is what is waited for.
+PIPELINE = re.compile(r".+ / (?:Claude review|Auto-merge decision|Where the autopilot runs|Autopilot \((?:start|continue|fix)\) · may it run · #[0-9]+"
                       r'|What waits on whom|The "What waits" view'
                       r"|The pull requests that waited on a failure on main|Before and after|In the pull request)")
 
