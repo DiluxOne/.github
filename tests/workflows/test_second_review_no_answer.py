@@ -109,6 +109,21 @@ def test_c2_money_minutes_and_read_only_tools_still_bound_it():
         assert given(args, "--permission-mode") == ["dontAsk"], f"{wf} {name}"
 
 
+# The first review's continuations count its turns (review-examined.py), so
+# its limit stays.
+FIRST_REVIEW_TURNS = {
+    "claude": "60", "claude-next": "60",
+    "more1": "<steps.more1-task.outputs.turns>", "more1-next": "<steps.more1-task.outputs.turns>",
+    "more2": "<steps.more2-task.outputs.turns>", "more2-next": "<steps.more2-task.outputs.turns>",
+    "more3": "<steps.more3-task.outputs.turns>", "more3-next": "<steps.more3-task.outputs.turns>",
+}
+
+
+def test_c3_the_first_review_and_its_continuations_keep_their_turns():
+    for name, turns in FIRST_REVIEW_TURNS.items():
+        assert given(claude_args(step("claude-review.yml", name)), "--max-turns") == [turns], name
+
+
 # Today's engine wrote this record for a missing answer.
 NO_ANSWER = {"sha": HEAD, "blocking": True, "proves": {"access": False, "no-way-back": False},
              "tests": {"access": [], "no-way-back": []}, "summary": ""}
