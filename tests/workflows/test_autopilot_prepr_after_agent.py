@@ -305,12 +305,16 @@ def test_verify_result_reads_only_the_end_of_a_long_log(tmp_path, monkeypatch):
 
 def test_a_target_that_failed_early_is_in_the_excerpt_however_long_another_writes(tmp_path, monkeypatch):
     # #679 C1: make -j, where target a fails at once and b writes for long
-    # after: a's error and its make line are what verify result keeps.
+    # after: a's error and its make line are what verify result keeps. a waits
+    # for b to start: on a busy machine make can see a fail before it starts
+    # b, and then never starts it (#2088).
     ap = autopilot()
-    script = tmp_path / "b.sh"
+    script, started = tmp_path / "b.sh", tmp_path / "b-started"
     script.write_text("for i in $(seq 1 3000); do echo \"b writes line $i\"; done\n")
     repo, _ = a_repo(tmp_path, "true")
-    (repo / "Makefile").write_text(f"MAKEFLAGS += -j2\npre-pr: a b\na:\n\t@echo 'FAIL test_a - AssertionError: 1 != 2'; exit 1\nb:\n\t@sleep 1; sh {script}\n")
+    wait = f"for i in $$(seq 600); do [ -e {started} ] && break; sleep 0.1; done"
+    (repo / "Makefile").write_text(f"MAKEFLAGS += -j2\npre-pr: a b\na:\n\t@{wait}; echo 'FAIL test_a - AssertionError: 1 != 2'; exit 1\n"
+                                   f"b:\n\t@touch {started}; sleep 1; sh {script}\n")
     git(repo, "add", "-A")
     git(repo, "commit", "-qm", "fix: parallel")
     monkeypatch.chdir(repo)
