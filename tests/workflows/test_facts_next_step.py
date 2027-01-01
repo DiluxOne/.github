@@ -267,6 +267,11 @@ def empty_range():
     return {"changed": 0, "comments": [board(description_mismatch_head=head()), record]}
 
 
+def fact_of(what):
+    """The fact a case is of."""
+    return next(name for name in NEW if what.startswith(f"{name}: "))
+
+
 def held(value, want):
     """Whether VALUE says WANT: the whole of it, or of a dict what it names."""
     return {k: value.get(k) for k in want} == want if isinstance(want, dict) and isinstance(value, dict) else value == want
@@ -275,7 +280,7 @@ def held(value, want):
 def test_every_new_fact_has_a_case_of_each_state():
     states = {}
     for what, (_, state, _, _) in CASES.items():
-        states.setdefault(what.split(":")[0], set()).add(state)
+        states.setdefault(fact_of(what), set()).add(state)
     assert sorted(states) == sorted(NEW)
     assert all({"yes", "no"} <= found for found in states.values()), states
 
@@ -283,7 +288,7 @@ def test_every_new_fact_has_a_case_of_each_state():
 @pytest.mark.parametrize("what", CASES)
 def test_a_new_fact_says_what_the_item_is_alone_and_in_its_repository(what):
     number, state, value, made = CASES[what]
-    mod, name = facts(), what.split(":")[0]
+    mod, name = facts(), fact_of(what)
     there = made()
     alone = mod.read_item(REPO, number, there.gh, NOW)
     assert (alone[name]["state"], held(alone[name]["value"], value)) == (state, True), alone[name]
@@ -308,7 +313,7 @@ MISREAD = ["stop_over: answered", "stop_over: by GitHub's limit", "stop_over: by
 @pytest.mark.parametrize("what", MISREAD)
 def test_c3_a_new_fact_that_was_not_read_is_unknown_with_why_never_no(what):
     number, _, _, made = CASES[what]
-    mod, name, there = facts(), what.split(":")[0], made()
+    mod, name, there = facts(), fact_of(what), made()
     was = mod.read_repository(REPO, there.gh, NOW)[number]
     unread = set()
     for field in fields():
