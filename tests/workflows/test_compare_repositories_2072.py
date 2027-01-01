@@ -6,9 +6,12 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPARE = [".github", "dilux-agentic-workflow", "diluxone-fm"]
+# From the file, so that a repository added later is covered.
+OTHERS = [n for n in yaml.safe_load((ROOT / "repos.yml").read_text(encoding="utf-8"))["repos"] if n not in COMPARE]
 
 
 def engine(name):
@@ -23,3 +26,8 @@ def engine(name):
 @pytest.mark.parametrize("name", COMPARE)
 def test_c1_each_of_the_three_compares(name):
     assert engine(name) == "compare"
+
+
+def test_c2_every_other_repository_is_at_today():
+    assert OTHERS, "repos.yml names no other repository"
+    assert {n: engine(n) for n in OTHERS} == dict.fromkeys(OTHERS, "today")
