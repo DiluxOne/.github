@@ -49,9 +49,9 @@ over 100): one for an item, and one more when it names another; for a
 repository, up to 25 pull requests and 50 issues a page, one query for each
 page of a kind, one for the seals and one for what a first page left short
 (checks past 100, a board that is not among the first or the last comments)
-and the items named that are not among those read: 11 at most for 25 pull
-requests and 50 issues (tests/workflows/test_facts_budget_repository.py). A
-page GitHub does not answer is asked for again in smaller ones, and a rate
+and the items named that are not among those read, and one more for what only
+those comments name: 11 at most for 25 pull requests and 50 issues
+(tests/workflows/test_facts_budget_repository.py). A page GitHub does not answer is asked for again in smaller ones, and a rate
 limit ends the read.
 
 Environment: GH_TOKEN, for `read` alone.
@@ -507,8 +507,9 @@ def fill(gh, repo, items, named):
             variables[key], types = one["cursor"], types + f", ${key}: String"
             page = f"(first: 100, after: ${key})"
             if what == "comments":
-                asked.append(f"{key}: issueOrPullRequest(number: {int(number)}) {{ ... on Issue {{ comments{page} {{ pageInfo {{ hasNextPage endCursor }} {COMMENT} }} }} "
-                             f"... on PullRequest {{ comments{page} {{ pageInfo {{ hasNextPage endCursor }} {COMMENT} }} }} }}")
+                # By its kind: one request, not one for each kind it may be.
+                field = "issue" if items[number][0] == ISSUE else "pullRequest"
+                asked.append(f"{key}: {field}(number: {int(number)}) {{ comments{page} {{ pageInfo {{ hasNextPage endCursor }} {COMMENT} }} }}")
             else:
                 asked.append(f"{key}: pullRequest(number: {int(number)}) {{ commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ contexts{page} {{ {CHECKS} }} }} }} }} }} }}")
         try:
@@ -1889,7 +1890,16 @@ def read_repository(repo, gh, now):
         # Nothing more is asked: what was left short stays unknown.
         gh = spent
     items = {**{n: (ISSUE, prepared(node, ISSUE)) for n, node in issues.items()}, **{n: (PULL, prepared(node, PULL)) for n, node in pulls.items()}}
-    around.update(fill(gh, repo, items, named_by_items(items, repo, False)))
+    named = named_by_items(items, repo, False)
+    around.update(fill(gh, repo, items, named))
+    # A board or a record found only now, among the comments read after the
+    # first page, may name one more.
+    late = named_by_items(items, repo, False)
+    late.numbers, late.commits = late.numbers - named.numbers, late.commits - named.commits
+    if late.asked():
+        for what, found in fill(gh, repo, {}, late).items():
+            if found:
+                around[what].update(found)
     around["others"].update({n: node for n, (_, node) in items.items()})
     around["lane"] = {"nodes": lane_of(issues)}
     return {n: facts_of(node, kind, around, now) for n, (kind, node) in sorted(items.items())}

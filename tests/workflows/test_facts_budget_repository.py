@@ -59,6 +59,40 @@ def busy(pulls=25, issues=50):
     return gh.FakeGitHub({REPO: gh.repository(items, rules=[{"contexts": ["tests"]}, {"workflows": [".github/workflows/ci.yml"]}], seals=sealed)})
 
 
+def busier(pulls=25, issues=50):
+    """As busy, with all that the facts of #2059 read: red checks, pull
+    requests GitHub did not link or whose issue closed, stops, an empty range
+    judged, issues that wait for the core, and a lane's whose Dependabot pull
+    request merged: what an item names and is not at hand is read too."""
+    import fake_github as gh
+    eng = facts().engine()
+    dep = lambda n: eng.dependabot_red_issue(REPO, {"number": n, "title": "Bump it", "headRefName": f"dependabot/npm_and_yarn/g{n}-0123456789", "headRefOid": gh.sha(n)}, [])["body"]  # noqa: E731
+    by_bot = [{"on": True, "label": "needs-human", "by": gh.BOT + "[bot]", "at": gh.WHEN}]
+    talk = [gh.comment(f"word {n}", by="ana") for n in range(30)]
+    items, sealed = [], {}
+    for n in range(1, issues + 1):
+        more = {"body": BODY, "labels": ["accepted"], "comments": [gh.board_comment({"core_wait": 1000 + n % pulls + 1})]}
+        if n % 5 == 0:
+            more = {"body": dep(2000 + n), "labels": ["accepted", "lane:dependabot-red"]}
+            items.append(gh.pull(2000 + n, author="dependabot[bot]", labels=[], closed=gh.WHEN, merged=True))
+        elif n % 5 == 1:
+            more = {**more, "labels": ["accepted", "needs-human", "incomplete"], "events": by_bot, "comments": [*talk, *more["comments"], *talk], "hidden": 1}
+        items.append(gh.issue(n, **more))
+        sealed.update(gh.seals(n, more["body"]))
+    for i, n in enumerate(range(1001, 1001 + pulls)):
+        head, mine = gh.sha(n), i + 1 if i % 5 else 3000 + i
+        if not i % 5:
+            items.append(gh.issue(mine, body=BODY, closed=gh.WHEN))
+        record = gh.review_comment(head, mode="incremental", description_matches=False) if i % 5 == 1 else gh.review_comment(head)
+        items.append(gh.pull(n, labels=["autopilot", "needs-human"] if i % 5 == 2 else ["autopilot"], events=by_bot if i % 5 == 2 else [], closes=[] if i % 2 else [mine],
+                             body=f"Closes #{mine}\n", branch=f"feat/{mine}-it", changed=0,
+                             comments=[*talk, gh.board_comment({"description_mismatch_head": head}, "PullRequest"), record, *talk],
+                             checks=[{"name": f"check {c}", "status": "COMPLETED", "conclusion": "FAILURE" if c == 128 else "SUCCESS"} for c in range(129)],
+                             suites=[{"path": ".github/workflows/ci.yml"}]))
+    main = [{"name": f"check {c}", "status": "COMPLETED", "conclusion": "SUCCESS"} for c in range(129)]
+    return gh.FakeGitHub({REPO: gh.repository(items, rules=[{"contexts": ["check 1"]}, {"workflows": [".github/workflows/ci.yml"]}], seals=sealed, main=main[-100:])})
+
+
 def test_c10_a_busy_repository_takes_eleven_points_and_no_rest():
     mod, world = facts(), busy()
     found = mod.read_repository(REPO, world.gh, NOW)
