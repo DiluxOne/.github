@@ -319,6 +319,10 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-contents: read
 
+      # No --max-turns (#2089): the action drops the answer of a run that
+      # finished in more turns than that, and the review is lost.
+      # --max-budget-usd, the step's and the job's minutes and the read-only
+      # tools bound it.
       - name: Second review
         id: second
         if: steps.brief.outputs.model != ''
@@ -340,7 +344,6 @@ jobs:
           claude_args: |
             --model ${{ steps.brief.outputs.model }}
             --effort ${{ steps.brief.outputs.effort }}
-            --max-turns 40
             --max-budget-usd 3
             --allowedTools "Read,Glob,Grep"
             --permission-mode dontAsk

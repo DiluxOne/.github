@@ -1,9 +1,13 @@
 """#1624: a second review with no answer is no review. The job records
 nothing for it and does not end green (C1); an old record with no answer
 counts as missing when the job runs again (C2) and in the merge decision
-(C3); a second review that answered and blocks still blocks (C4)."""
+(C3); a second review that answered and blocks still blocks (C4).
+#2089: no second review and no verification has a limit of turns, which
+would drop an answer that came; what else bounds them, and the first
+review's own turns, stay as they were."""
 import importlib.util
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -63,17 +67,61 @@ def test_c1_the_workflow_fails_the_record_step_on_no_answer(tmp_path):
     assert any(c[:2] == ["pr", "comment"] for c in ran.of("gh")), ran.calls
 
 
+# #2089: the steps whose whole answer is lost when it is dropped: the second
+# review, here, on main and of a workflow patch, and the verification. With
+# no limit of turns, this bounds each: dollars, its minutes, its tools.
+READ_ONLY = "Read,Glob,Grep"
+NO_TURNS = {
+    ("claude-review.yml", "second-model"): ("3", 25, READ_ONLY),
+    ("claude-review.yml", "second-model-next"): ("3", "${{ fromJSON(steps.second-model-switch.outputs.minutes || '1') }}", READ_ONLY),
+    ("claude-review.yml", "verify"): ("2", 15, READ_ONLY),
+    ("claude-review.yml", "verify-next"): ("2", "${{ fromJSON(steps.verify-switch.outputs.minutes || '1') }}", READ_ONLY),
+    ("merge-verdict.yml", "second"): ("3", 25, READ_ONLY),
+    ("autopilot.yml", "model"): ("3", 20, READ_ONLY),
+}
+
+
+def claude_args(model):
+    """The words of a step's `claude_args`, each `${{ }}` one word."""
+    return shlex.split(re.sub(r"\$\{\{\s*(.*?)\s*\}\}", lambda m: shlex.quote(f"<{m.group(1)}>"), model["with"]["claude_args"]))
+
+
 def test_no_limit_of_turns_can_lose_its_answer():
-    """#2090: the action drops the answer of a run that finished in more
-    turns than --max-turns; money, minutes and read-only tools bound it."""
-    for name in ("second-model", "second-model-next"):
-        model = step("claude-review.yml", name)
-        args = shlex.split(model["with"]["claude_args"])
-        assert not [a for a in args if a.startswith("--max-turns")], name
-        assert args[args.index("--max-budget-usd") + 1] == "3", name
-        assert args[args.index("--allowedTools") + 1] == "Read,Glob,Grep", name
-        assert args[args.index("--permission-mode") + 1] == "dontAsk", name
-        assert model.get("timeout-minutes"), name
+    """#2090, #2089 C1: the action drops the answer of a run that finished in
+    more turns than --max-turns."""
+    limited = [f"{wf} {name}" for wf, name in NO_TURNS
+               if [a for a in claude_args(step(wf, name)) if a.startswith("--max-turns")]]
+    assert not limited, limited
+
+
+def given(args, flag):
+    """What ARGS pass for FLAG, each time: a flag given twice is not the one."""
+    return [args[i + 1] for i, a in enumerate(args) if a == flag]
+
+
+def test_c2_money_minutes_and_read_only_tools_still_bound_it():
+    for (wf, name), (budget, minutes, tools) in NO_TURNS.items():
+        model = step(wf, name)
+        args = claude_args(model)
+        assert given(args, "--max-budget-usd") == [budget], f"{wf} {name}"
+        assert model.get("timeout-minutes") == minutes, f"{wf} {name}"
+        assert given(args, "--allowedTools") == [tools], f"{wf} {name}"
+        assert given(args, "--permission-mode") == ["dontAsk"], f"{wf} {name}"
+
+
+# The first review's continuations count its turns (review-examined.py), so
+# its limit stays.
+FIRST_REVIEW_TURNS = {
+    "claude": "60", "claude-next": "60",
+    "more1": "<steps.more1-task.outputs.turns>", "more1-next": "<steps.more1-task.outputs.turns>",
+    "more2": "<steps.more2-task.outputs.turns>", "more2-next": "<steps.more2-task.outputs.turns>",
+    "more3": "<steps.more3-task.outputs.turns>", "more3-next": "<steps.more3-task.outputs.turns>",
+}
+
+
+def test_c3_the_first_review_and_its_continuations_keep_their_turns():
+    for name, turns in FIRST_REVIEW_TURNS.items():
+        assert given(claude_args(step("claude-review.yml", name)), "--max-turns") == [turns], name
 
 
 # Today's engine wrote this record for a missing answer.
