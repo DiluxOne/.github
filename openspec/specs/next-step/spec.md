@@ -38,6 +38,13 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **THEN** it prints the step, or the wait and why, and exits 2 on a file or a call it does not know
 - **TEST** tests/workflows/test_table_bugs.py::test_c1_a_developer_passes_a_file_of_facts_and_sees_the_step
 
+#### Scenario: A split parent has every part closed
+- **GIVEN** an issue the engine split into parts, with none of them open
+- **WHEN** the table is asked
+- **THEN** the step is none once every part merged or was dropped, or a wait for its split, and never a start
+- **TEST** tests/workflows/test_table_waits.py::test_c6_a_split_parent_never_starts_whole_again
+- **TEST** tests/workflows/test_table_waits.py::test_c6_the_facts_of_a_split_parent_give_no_start
+
 #### Scenario: Asked twice of the same facts
 - **WHEN** the same facts are given again, with no file, clock or GitHub to read
 - **THEN** the answer is the same
