@@ -229,6 +229,11 @@ name: Autopilot
 #                   queued it; one a person took out stays out, and its
 #                   board says so; one that conflicts with main gets a
 #                   continue, whose round merges main.
+#                   In a repository at `decision-engine: table` (#2030,
+#                   repos.yml) this mode runs no round of its own: it
+#                   carries out the table's step (scripts/step_run.py run
+#                   --at review-end) and ends, and a round is the continue
+#                   that step asks for.
 #                   Called too when a gate of the pipeline or "Test
 #                   first" (#972) failed at the head, or its time limit
 #                   cancelled it (#1286, the job's annotation or log says

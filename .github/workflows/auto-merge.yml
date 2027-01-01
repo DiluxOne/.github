@@ -5,6 +5,11 @@ name: Auto-merge
 # merges it on its own once every required check is green and every
 # review conversation is resolved: this workflow never merges directly.
 #
+# In a repository at `decision-engine: table` (#2030, repos.yml) the decision
+# on the autopilot's own pull request turns nothing on: a yes is written on
+# the board (merge-method.py decided), and the table's own step, `enqueue`
+# (scripts/step_run.py), merges it once everything at that head is green.
+#
 # Every path turns it on through scripts/merge-method.py merge (#1267), with
 # the method read from GitHub, never from a variable: a merge queue on the
 # base branch's rules holds its own (no flag is passed); else what its

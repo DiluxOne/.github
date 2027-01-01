@@ -43,7 +43,8 @@ Not now (`not_now`): a step that must wait for what no fact says. The key
     of the issue is queued or in progress, or that could not be read;
   - a start over `autopilot-capacity`'s caps, and a start or a round with
     DX_AUTOPILOT off;
-  - a start of an issue that the core's queue, a release or its parts have;
+  - a start of an issue that the core's queue, a release, its parts or the
+    fix of its reproduction have;
   - taking `accepted` off for a PRD that is not the sealed one, while the
     acceptance's own job may still write the seal.
 
@@ -557,7 +558,8 @@ def without_the_callers(facts):
 BRANCHLESS = ("unaccept", "seal")  # steps of the acceptance, which no run is in the way of
 RUNS = ("start", "round")          # what asks for a run of the autopilot
 # The board's keys by which another pass has the issue's start, and who has it.
-ELSEWHERE = {"core_wait": "it waits for a place on the engine's core", "core_started": "the core's queue started it", "release_wait": "its release waits for what it depends on"}
+ELSEWHERE = {"core_wait": "it waits for a place on the engine's core", "core_started": "the core's queue started it", "release_wait": "its release waits for what it depends on",
+             "repro_waits": "the fix of its reproduction goes first"}
 
 
 def issue_holds(item, now):

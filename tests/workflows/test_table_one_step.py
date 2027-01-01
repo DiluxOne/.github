@@ -475,7 +475,7 @@ def test_no_run_is_asked_for_with_the_autopilot_off(monkeypatch, step):
     assert left_alone(item, item.run(), step, "DX_AUTOPILOT")
 
 
-@pytest.mark.parametrize("board", [{"core_wait": 7}, {"core_started": "2026-12-31T11:00:00Z"}, {"release_wait": ["x"]}, {"split": {"parts": [{"key": "P1"}]}},
+@pytest.mark.parametrize("board", [{"core_wait": 7}, {"core_started": "2026-12-31T11:00:00Z"}, {"release_wait": ["x"]}, {"repro_waits": 21}, {"split": {"parts": [{"key": "P1"}]}},
                                    {"split": {"parts_elsewhere": True}}])
 def test_an_issue_another_pass_has_is_left_to_it(monkeypatch, board):
     item = accepted(monkeypatch, board=board)

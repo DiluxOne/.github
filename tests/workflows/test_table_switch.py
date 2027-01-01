@@ -304,3 +304,92 @@ def test_c5_the_configuration_takes_table():
     assert said("table") == [] and len(said("tables")) == 1
     assert not [n for n, e in yaml.safe_load((ROOT / "repos.yml").read_text(encoding="utf-8"))["repos"].items() if (e or {}).get("decision-engine") == "table"], \
         "moving one is a maintainer's, by docs/maintaining.md"
+
+
+# --- C12: turned back ----------------------------------------------------------------------
+
+# What the board of an item holds after a while at `table`: a step taken, one
+# that failed, a question to a person.
+LEFT = {"step": "round", "head": HEAD, "engine": "e" * 40, "facts": "f" * 64, "times": 2, "at": "2026-12-25T07:00:00Z", "by": None, "asked": "f" * 64}
+
+
+def turned(tmp_path, to="today"):
+    """The setting alone changes, as a maintainer's one line in repos.yml."""
+    path = tmp_path / "work/.dx-central/repos.yml"
+    path.write_text(path.read_text(encoding="utf-8").replace("decision-engine: table", f"decision-engine: {to}"), encoding="utf-8")
+
+
+@pytest.mark.parametrize("name", PASSES)
+def test_c12_each_of_the_ten_runs_again(tmp_path, name):
+    scripts = central(tmp_path, "table")
+    asked = lambda: command(tmp_path, scripts, "autopilot.py", "sweep", name, INPUT=LIMITED, LABELS="accepted", ITEM="issue")[0]
+    assert "is refused in" in asked().stdout
+    turned(tmp_path)
+    again = asked()
+    assert "is refused" not in again.stdout + again.stderr, again.stdout
+    # As it runs in a repository that was never at `table`.
+    other = tmp_path / "never"
+    other.mkdir()
+    never = command(other, central(other, None), "autopilot.py", "sweep", name, INPUT=LIMITED, LABELS="accepted", ITEM="issue")[0]
+    assert (again.returncode, again.stdout) == (never.returncode, never.stdout)
+
+
+def test_c12_todays_passes_remember_their_tries_again(tmp_path):
+    scripts = central(tmp_path, "table")
+    command(tmp_path, scripts, "receipts.py", "state", "set", f"steps={json.dumps(LEFT)}", *(f"{one}=1" for one in FIELDS))
+    assert board(tmp_path, 5) == {"steps": LEFT}
+    turned(tmp_path)
+    command(tmp_path, scripts, "receipts.py", "state", "set", *(f"{one}=1" for one in FIELDS))
+    assert board(tmp_path, 5) == {"steps": LEFT, **dict.fromkeys(FIELDS, 1)}
+
+
+@pytest.mark.parametrize("what", [{"mergeStateStatus": "DIRTY"}, {"mergeStateStatus": "BEHIND"}, {}])
+def test_c12_the_sweep_takes_todays_step_whatever_the_table_left_on_the_board(tmp_path, monkeypatch, what):
+    monkeypatch.setattr(step_pass, "PR", {**step_pass.PR, **what})
+    calls = []
+    for name, was in (("turned back", "table"), ("never there", None)):
+        here = tmp_path / name
+        scripts = central(here, was)
+        if was:
+            for number in ("5", "7"):
+                command(here, scripts, "receipts.py", "state", "set", f"steps={json.dumps(LEFT)}", NUMBER=number)
+            turned(here)
+        ran = step_pass.sweep(here, step_pass.node(step_pass.JOINED, step_pass.left()), [step_pass.group()])
+        assert ran.code == 0, ran.stdout + ran.stderr
+        calls.append([c[:6] for c in writes(ran)])
+        assert board(here, 5).get("steps") == (LEFT if was else None), "the key stays, and is read by nobody"
+    assert calls[0] == calls[1] and calls[0], "today's step, and the same one"
+
+
+def test_c12_a_missed_start_is_todays_again(tmp_path, monkeypatch):
+    one = start(tmp_path / "a", monkeypatch, "today", FAKE_BOARD=json.dumps({"steps": {**LEFT, "step": "start", "head": None}}))
+    other = start(tmp_path / "b", monkeypatch, "today")
+    assert one.code == 0 and len(start_pass.continued(one)) == 1 and [c[:5] for c in one.of("gh")] == [c[:5] for c in other.of("gh")]
+
+
+def test_c12_every_other_entry_point_is_todays_again(tmp_path, monkeypatch):
+    """Each asks for the setting when it is called: nothing was kept."""
+    ran = decide(tmp_path / "a", monkeypatch, "today")
+    assert methods(ran) == ["merge"] and ran.of("step_run.py") == [] and [c[0] for c in ran.of("credits.py")] == ["body"]
+    assert not prep(tmp_path / "b", "today").of("step_run.py")
+    ran = table_step(tmp_path / "c", "today", policy=None)
+    assert ran.code == 0 and [c[:3] for c in ran.calls] == [["step_run.py", "sweep", REPO]], "which carries out nothing there"
+    # The ones that say no at `table` ask for a review again, as they did.
+    monkeypatch.undo()
+    ran = decide(tmp_path / "d", monkeypatch, "today", "second review missing: none at this head", ROUND_TOKEN="t")
+    assert methods(ran) == [] and [c for c in ran.of("autopilot.py") if c[0] == "rereview"], ran.stdout + ran.stderr
+
+
+def test_c12_the_table_reads_and_does_nothing_there(tmp_path):
+    scripts = central(tmp_path, "table")
+    turned(tmp_path, "compare")
+    for argv in (("run", REPO, "5"), ("run", REPO, "5", "--at", "guard"), ("sweep", REPO)):
+        ran, calls = command(tmp_path, scripts, "step_run.py", *argv)
+        assert ran.returncode == 0 and calls == [] and "`compare`" in ran.stdout
+
+
+def test_c12_the_docs_say_how_to_move_a_repository_and_back():
+    text = (ROOT / "docs/maintaining.md").read_text(encoding="utf-8")
+    found = steps.sections(text).get("Moving a repository to the table of the next step", "")
+    for needed in ("decision-engine: compare", "decision-engine: table", "decision-engine: today", "table-differences", "needs-human", "bugs.yml", "`steps`"):
+        assert needed in found, needed
