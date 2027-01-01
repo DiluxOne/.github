@@ -418,7 +418,17 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    `^0.0.3` to 0.0.4 a patch and `^0.9.0` to 1.0.0 a major); only one plain
    `^`, `~` or exact version is compared, and anything else (a range, `||`, a
    wildcard, a branch, a stability suffix, a package the manifest does not name
-   once) stays a type that cannot be read. A person merges a major version (one in a
+   once) stays a type that cannot be read. When it names an npm dependency
+   only the lock holds (`dependency-type: indirect`) and no update type
+   (#1963), and the pull request changes nothing but `package-lock.json` and
+   `package.json` files, the type is the new version against the one
+   installed in the changed `package-lock.json` files at the base commit
+   (11.0.12 to 11.0.31 is a patch, 10.2.0 to 11.0.31 a major). Copies of it at
+   two different versions, a lock that cannot be read or has no `packages`
+   (lockfileVersion 1), a dependency it does not hold, a version that is not
+   `X.Y.Z` (a prerelease too) and an installed version that is not below the
+   new one stay a type that cannot be read, and the reason names the
+   dependency. A person merges a major version (one in a
    group is enough), a type that cannot be read, a commit or a push
    that is not Dependabot's, a change to a workflow, `.github/autonomy.yml`,
    `.github/review-policy.yml` or the `dx:org` block of `AGENTS.md`, and
