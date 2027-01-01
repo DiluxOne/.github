@@ -55,3 +55,11 @@ For a repository the same run adopts (one the push adds, or one listed and not a
 - **WHEN** the push changes its `required-checks`
 - **THEN** it is adopted, and `own-checks` does not run a second time for it
 - **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c4_a_pending_repository_whose_list_changed_is_adopted_and_no_more
+
+### Requirement: It needs nothing an adoption does not have
+The workflow SHALL apply a list with the App token its `adopt` job mints for an adoption, and SHALL ask for no other permission, secret or trigger.
+
+#### Scenario: The workflow's access is read
+- **WHEN** `org-adopt.yml` is read as YAML
+- **THEN** its triggers, its jobs' permissions, its tokens' permissions and its secrets are those it had before it applied lists
+- **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c5_no_permission_secret_or_trigger_was_added

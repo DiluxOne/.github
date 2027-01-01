@@ -5,6 +5,7 @@ written here. What org-adopt.yml does on a push (C2 to C4) is its `adopt`
 job's steps, run with a stub `git` that gives repos.yml before the push, a
 stub `python3` that records the calls of sync-repos.py, and the real `yq`."""
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -12,7 +13,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from steps import evaluate, run, step, steps_of  # noqa: E402
+from steps import evaluate, run, step, steps_of, workflow  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -169,3 +170,27 @@ def test_c4_a_new_repository_with_its_list_is_adopted_and_no_more(tmp_path):
 def test_c4_a_pending_repository_whose_list_changed_is_adopted_and_no_more(tmp_path):
     wrote, _ = push(tmp_path, repos(a=["x"], a_b=["y"]), repos(a=["x", "w"], a_b=["y", "w"]), pending=["a"])
     assert wrote == ["adopt --repo a", "own-checks --repo a-b"]
+
+
+# What org-adopt.yml may do and when it runs, as it was before #2078.
+TRIGGERS = {"issues": {"types": ["labeled"]}, "push": {"branches": ["main"], "paths": ["repos.yml"]}}
+TOKENS = {
+    "propose": {"contents": "write", "issues": "write", "pull-requests": "write", "metadata": "read"},
+    "adopt": {"administration": "write", "contents": "write", "issues": "write", "pull-requests": "write",
+              "workflows": "write", "actions-variables": "write", "metadata": "read",
+              "organization-administration": "write", "organization-custom-properties": "admin",
+              "organization-projects": "write"},
+}
+
+
+def test_c5_no_permission_secret_or_trigger_was_added():
+    wf = workflow("org-adopt.yml")
+    assert wf.get("on", wf.get(True)) == TRIGGERS   # YAML 1.1 reads `on` as true
+    assert wf["permissions"] == {}
+    assert {name: job["permissions"] for name, job in wf["jobs"].items()} == {n: {"contents": "read"} for n in TOKENS}
+    minted = [(job, {k.removeprefix("permission-"): v for k, v in s["with"].items() if k.startswith("permission-")})
+              for job, s in steps_of(wf) if "create-github-app-token" in str(s.get("uses"))]
+    assert minted == list(TOKENS.items())
+    text = (ROOT / ".github" / "workflows" / "org-adopt.yml").read_text(encoding="utf-8")
+    assert re.findall(r"\bsecrets\b.{0,30}", text) == ["secrets.DILUX_BOT_PRIVATE_KEY }}"] * 2
+    assert "github.token" not in text and "secrets: inherit" not in text
