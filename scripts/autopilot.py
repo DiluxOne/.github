@@ -3292,6 +3292,24 @@ def infra_failure(log):
     return ""
 
 
+# #2095: the line the runner writes when a step reaches its own
+# timeout-minutes, whole: its timestamp, its mark and its sentence, in the
+# short form or the one that names the step.
+SPEC_TIMEOUT = re.compile(r"(?:\d{4}-\d\d-\d\dT[\d:.]+Z )?##\[error\]The action (?:has timed out|'[^']+' has timed out after \d+ minutes?)\.")
+
+
+def spec_timeout(log):
+    """The runner's own line that says the Spec's step reached its time
+    limit (#2095), the only step of its job with one; "" when the log has
+    none. Narrower than infra_failure on purpose: the agent's log is in it,
+    and the same words inside a JSON line, a quote, a command's error or
+    another `##[error]` line are not the runner's. Pure."""
+    for line in str(log or "").split("\n"):
+        if SPEC_TIMEOUT.fullmatch(line.rstrip()):
+            return line.rstrip()
+    return ""
+
+
 def infra_plan(run_attempt, matched):
     """`rerun` while the run's attempt is 1 or 2 (two re-runs at most),
     `stop` from the third, for a job the infrastructure failed (`matched`,
@@ -20474,7 +20492,8 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     the log and the run's summary, and no `needs-human`; on `stop`, after
     two re-runs, the stop with the log line and `needs-human`. CAUSE
     `network` (#1329): GitHub's network kept the round from starting,
-    queued again once (network_plan)."""
+    queued again once (network_plan). CAUSE `spec-timeout` (#2095): the
+    Spec's step reached its time limit (spec_timeout)."""
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if plan == "rerun" and cause == "network":
@@ -20484,7 +20503,8 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         if number and run_id.isdigit():
             set_board(repo, number, infra_rerun=int(run_id))
     elif plan == "rerun":
-        said = (f"A job of this run failed for the infrastructure (attempt {attempt}): {quoted_line(line)}. "
+        what = "The Spec's step ran out of its time" if cause == "spec-timeout" else "A job of this run failed for the infrastructure"
+        said = (f"{what} (attempt {attempt}): {quoted_line(line).rstrip('.')}. "
                 f"The hourly sweep re-runs its failed jobs once the run has completed; nobody is asked (#1062).")
         if number and run_id.isdigit():
             # #1894: a runner GitHub shut down leaves the run `cancelled`;
@@ -20526,7 +20546,8 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
     print(said)
     if summary:
         with open(summary, "a", encoding="utf-8") as fh:
-            title = "GitHub's network kept the round from starting" if cause == "network" else "The infrastructure failed a job"
+            title = {"network": "GitHub's network kept the round from starting",
+                     "spec-timeout": "The Spec's step ran out of its time"}.get(cause, "The infrastructure failed a job")
             fh.write(f"### {title}\n\n{said}\n")
     if os.environ.get("GITHUB_OUTPUT"):
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
@@ -24988,16 +25009,23 @@ def main(argv):
         if network:
             return infra_end(repo, number, target, network, attempt, network_line, run_url, cause="network")
         infra_line = "" if stopped or asked else infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, lost_jobs(os.environ))
-        shutdown = ""
+        cause = ""
         # #1894: a runner GitHub shut down ends the work job and its
         # agent's step `cancelled`: its log's shutdown line, and only that,
         # makes it the infrastructure's failure too.
         if not infra_line and not stopped and not asked and runner_shut_down(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
             infra_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["work"], shutdown_failure, conclusions=("cancelled",))
-            shutdown = "shutdown" if infra_line else ""
+            cause = "shutdown" if infra_line else ""
+        # #2095: a Spec step cut by its time limit has an outcome, so
+        # lost_jobs leaves its log unread: the runner's own line there, and
+        # only that, has it run again the same way.
+        if (not infra_line and not stopped and not asked and os.environ.get("SPEC_RESULT") == "failure"
+                and os.environ.get("SPEC_AGENT") == "failure"):
+            infra_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["spec"], spec_timeout)
+            cause = "spec-timeout" if infra_line else ""
         infra = infra_plan(attempt, infra_line)
         if infra:
-            return infra_end(repo, number, target, infra, attempt, infra_line, run_url, cause=shutdown)
+            return infra_end(repo, number, target, infra, attempt, infra_line, run_url, cause=cause)
         engine = held_back and prepr_verdict == ENGINE
         tail_file = os.environ.get("PREPR_TAIL", "")
         tail = open(tail_file, encoding="utf-8", errors="replace").read() if held_back and tail_file and os.path.exists(tail_file) else ""

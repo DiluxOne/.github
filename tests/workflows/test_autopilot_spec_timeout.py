@@ -1,0 +1,111 @@
+"""#2095: a Spec step cut by its own time limit is run again, as a job the
+infrastructure failed is, before a person is asked anything. The step has an
+outcome (`failure`), so lost_jobs never read its log and the run ended
+silent, with `needs-human`. The runner's own line in the Spec job's log,
+and only that line whole (`spec_timeout`), now sends it to infra_plan. `end`
+runs here with gh stood in."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from steps import outputs  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+CUT = "##[error]The action has timed out."
+AT = "2027-01-01T10:20:00.1234567Z "
+LOG = f"{AT}the agent reads the code\n{AT}{CUT}\n{AT}Cleaning up orphan processes\n"
+
+
+def autopilot():
+    spec = importlib.util.spec_from_file_location("autopilot_2095", ROOT / "scripts/autopilot.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class World:
+    """Issue #7 of o/r, accepted, in a start run whose Spec step failed at
+    ATTEMPT with LOG in its job's log (an exception: the read fails). No
+    draft yet, nothing else ran."""
+
+    def __init__(self, tmp_path, monkeypatch, attempt=1, log=LOG, comments=(), **env):
+        tmp_path.mkdir(exist_ok=True)
+        fx = tmp_path / "fx"
+        fx.mkdir()
+        self.tmp, self.calls = tmp_path, []
+        for k in ("PR", "DX_IO", "REPO_AUTONOMY", "PREPR", "WHY", "HELD", "CORE", "REFUSED", "WORK_LOG", "SPEC_LOG", "BRANCH", "HEAD_BEFORE",
+                  "WORK_OUTCOME", "PREPR_PASSED", "VERIFY_RESULT", "VERIFY_VERDICT", "AGENT_TIMED_OUT", "CONFLICTED", "SPLIT", "PREPR_TAIL",
+                  "CHECK_LOG", "PUSH_REFUSED", "WORKFLOWS", "ORG_TOKEN", "ROUND", "AGENT_OUTCOME"):
+            monkeypatch.delenv(k, raising=False)
+        for k, v in dict({"RECEIPTS_FIXTURE": str(fx), "GITHUB_REPOSITORY": "o/r", "DX_BOT_APP": "dilux-bot", "DX_BOT_LOGIN": "dilux-bot[bot]",
+                          "NUMBER": "7", "MODE": "start", "RUNS": "1", "STARTED": "2027-01-01T10:00:00Z",
+                          "RUN_URL": "https://github.com/o/r/actions/runs/55", "RUNNER_TEMP": str(tmp_path), "GITHUB_RUN_ID": "55",
+                          "GITHUB_RUN_ATTEMPT": str(attempt), "WORK_RESULT": "skipped", "SPEC_RESULT": "failure", "SPEC_AGENT": "failure",
+                          "SPEC_OUTCOME": "failure", "FAILED": "spec", "GITHUB_OUTPUT": str(tmp_path / "out.txt"),
+                          "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md")}, **env).items():
+            monkeypatch.setenv(k, v)
+        self.ap = ap = autopilot()
+
+        def fake_gh(*args, input_text=None):
+            a = [str(x) for x in args]
+            self.calls.append(a)
+            if a[:2] == ["issue", "view"]:
+                return json.dumps({"body": "", "labels": [{"name": "accepted"}], "comments": list(comments)})
+            if a[:1] == ["api"] and a[1] == f"repos/o/r/actions/runs/55/attempts/{attempt}/jobs":
+                return json.dumps({"jobs": [{"id": 900, "name": "autopilot-start / Autopilot · the Spec", "conclusion": "failure"},
+                                            {"id": 901, "name": "autopilot-start / Autopilot (start) · the work", "conclusion": "skipped"}]})
+            if a[:2] == ["api", "repos/o/r/actions/jobs/900/logs"]:
+                if isinstance(log, Exception):
+                    raise log
+                return log
+            return ""
+
+        monkeypatch.setattr(ap, "gh", fake_gh)
+        monkeypatch.setattr(ap, "refresh_board", lambda repo, number: None)
+
+    def end(self):
+        return self.ap.main(["end"])
+
+    def verdict(self):
+        out = self.tmp / "out.txt"
+        return outputs(out.read_text(encoding="utf-8")).get("verdict") if out.exists() else None
+
+    def board(self):
+        state, intact = self.ap.board_state("o/r", 7)
+        assert intact
+        return state
+
+    def said(self):
+        return [a[a.index("--body") + 1] for a in self.calls if a[:2] == ["issue", "comment"]]
+
+    def labelled(self, label):
+        return [a for a in self.calls if a[1:2] == ["edit"] and label in a]
+
+    def summary(self):
+        return (self.tmp / "summary.md").read_text(encoding="utf-8")
+
+
+def test_c1_a_spec_step_cut_by_its_limit_is_run_again_twice(tmp_path, monkeypatch):
+    for attempt in (1, 2):
+        w = World(tmp_path / str(attempt), monkeypatch, attempt)
+        code = w.end()
+        assert not w.labelled("needs-human"), w.calls
+        assert w.board().get("infra_rerun") == 55
+        assert code == 0 and w.verdict() == "rerun"
+        assert not w.said(), w.said()
+        assert f"The Spec's step ran out of its time (attempt {attempt}): {AT}{CUT} The hourly sweep" in w.summary()
+        # The sweep runs its failed jobs again once the run has completed.
+        assert w.ap.infra_rerun_step(w.board(), {"status": "completed", "conclusion": "failure"})[0] == "rerun"
+
+
+def test_c1_a_stop_or_a_question_of_the_run_comes_first(tmp_path, monkeypatch):
+    """The Spec asked, or stopped, before its step was cut: that is the end."""
+    for name, mark in (("stop", "STOP"), ("ask", "ASK")):
+        body = f"{getattr(autopilot(), mark)}\nWhich one?"
+        said = [{"author": {"login": "dilux-bot"}, "createdAt": "2027-01-01T10:10:00Z", "body": body}]
+        w = World(tmp_path / name, monkeypatch, comments=said)
+        w.end()
+        assert not w.board().get("infra_rerun"), name
+        assert w.verdict() != "rerun", name
