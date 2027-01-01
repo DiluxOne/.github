@@ -48,12 +48,14 @@ def sha(n):
     return f"{int(n):040x}"
 
 
-def repository(items=(), collaborators=None, owners="* @boss\n", rules=(), seals=None):
+def repository(items=(), collaborators=None, owners="* @boss\n", rules=(), seals=None, main=()):
     """A repository: ITEMS (`issue`, `pull`), {login: permission}, its
     CODEOWNERS or None, its base's RULES ({"contexts": […]} or {"workflows":
-    […]}), and what its `receipts` branch holds, {path: data}."""
+    […]}), what its `receipts` branch holds, {path: data}, and the checks at
+    the head of MAIN, as a pull request's, a push's unless their suite says."""
     return {"items": {i["number"]: i for i in items}, "collaborators": {"boss": "ADMIN"} if collaborators is None else collaborators,
-            "files": {} if owners is None else {".github/CODEOWNERS": owners}, "rules": list(rules), "seals": dict(seals or {})}
+            "files": {} if owners is None else {".github/CODEOWNERS": owners}, "rules": list(rules), "seals": dict(seals or {}),
+            "main": [{**c, "suite": {"event": "push", **c.get("suite", {})}} for c in main]}
 
 
 def _item(kind, number, more, **own):
@@ -70,17 +72,30 @@ def _item(kind, number, more, **own):
 def issue(number, **more):
     """An open issue: `labels` (names; `events` says who added one, else
     `boss`), `assignees`, `body`, `comments` ({"by", "body"}), `blocked_by`
-    and `parts` ({"number", "closed", "reason", "repo"}), `parent`."""
-    return _item("Issue", number, more, body="", assignees=[], blocked_by=[], parts=[], parent=None)
+    and `parts` ({"number", "closed", "reason", "repo"}), `parent`,
+    `reopened` (when), `hidden` (how many cross references come empty). Its
+    other cross references are the pull requests whose body names it."""
+    return _item("Issue", number, more, body="", assignees=[], blocked_by=[], parts=[], parent=None, reopened=None, hidden=0)
 
 
 def pull(number, **more):
     """An open pull request of the autopilot's, green: `closes` (numbers),
-    `checks` ({"name", "status", "conclusion"} or {"context", "state"}; None
-    for a head with none yet), `suites` ({"path", "conclusion"}), `files`,
-    `queue` (its events: {"type", "reason", "by"})."""
-    return _item("PullRequest", number, more, draft=False, merged=False, fork=False, head=sha(number), merge_state="CLEAN", queued=None, closes=[],
+    `checks` ({"name", "status", "conclusion", "suite"} or {"context",
+    "state"}; None for a head with none yet; a suite: {"app", "workflow",
+    "event", "run", "created"}), `suites` ({"path", "conclusion"}), `files`,
+    `queue` (its events: {"type", "reason", "by"}), `body` and `branch`, which
+    name the issue it closes unless given, `base_name`, and what its head
+    commit changes (`changed`) from how many `parents`. One that merged is
+    `closed` too."""
+    named = [n for n in more.get("closes", []) if isinstance(n, int)]
+    return _item("PullRequest", number, more, body="".join(f"Closes #{n}\n" for n in named[:1]), branch=f"feat/{(named or [number])[0]}-it", base_name="main",
+                 changed=1, parents=1, draft=False, merged=False, fork=False, head=sha(number), merge_state="CLEAN", queued=None, closes=[],
                  files=["a.py"], checks=[{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}], suites=[], queue=[], base=True)
+
+
+def second_comment(head, when=WHEN, **record):
+    text = json.dumps({"sha": head, "blocking": False, "summary": "It holds.", "tests": {}, "proves": {}, **record})
+    return comment(f"<!-- dx-second-review -->\n### Second review\n<!-- dx-second-review-record {text} -->", when=when)
 
 
 def comment(body, by=BOT + "[bot]", when=WHEN):
@@ -113,7 +128,8 @@ def seals(number, body, by="boss", spec=True, lane=None):
 SCHEMA = {
     "Query": {"repository": "Repository"},
     "Repository": {"nameWithOwner": "String!", "issues": "IssueConnection!", "pullRequests": "PullRequestConnection!", "issueOrPullRequest": "IssueOrPullRequest",
-                   "pullRequest": "PullRequest", "issue": "Issue", "object": "GitObject", "collaborators": "RepositoryCollaboratorConnection"},
+                   "pullRequest": "PullRequest", "issue": "Issue", "object": "GitObject", "collaborators": "RepositoryCollaboratorConnection",
+                   "defaultBranchRef": "Ref"},
     "Issue": {"number": "Int!", "createdAt": "DateTime!", "closed": "Boolean!", "closedAt": "DateTime", "state": "IssueState!", "stateReason": "IssueStateReason",
               "author": "Actor", "body": "String!", "labels": "LabelConnection", "comments": "IssueCommentConnection!",
               "timelineItems": "IssueTimelineItemsConnection!", "assignees": "UserConnection!", "closedByPullRequestsReferences": "PullRequestConnection",
@@ -123,16 +139,19 @@ SCHEMA = {
                     "isDraft": "Boolean!", "merged": "Boolean!", "isCrossRepository": "Boolean!", "headRefOid": "GitObjectID!",
                     "mergeStateStatus": "MergeStateStatus!", "isInMergeQueue": "Boolean!", "mergeQueueEntry": "MergeQueueEntry",
                     "files": "PullRequestChangedFileConnection", "closingIssuesReferences": "IssueConnection", "baseRef": "Ref",
-                    "commits": "PullRequestCommitConnection!", "repository": "Repository!"},
+                    "commits": "PullRequestCommitConnection!", "repository": "Repository!", "headRefName": "String!", "baseRefName": "String!", "mergedAt": "DateTime"},
     "PullRequestCommit": {"commit": "Commit!"},
-    "Commit": {"oid": "GitObjectID!", "committedDate": "DateTime!", "checkSuites": "CheckSuiteConnection", "statusCheckRollup": "StatusCheckRollup"},
+    "Commit": {"oid": "GitObjectID!", "committedDate": "DateTime!", "checkSuites": "CheckSuiteConnection", "statusCheckRollup": "StatusCheckRollup",
+               "changedFilesIfAvailable": "Int", "parents": "CommitConnection!"},
     "StatusCheckRollup": {"state": "StatusState!", "contexts": "StatusCheckRollupContextConnection!"},
-    "CheckRun": {"name": "String!", "status": "CheckStatusState!", "conclusion": "CheckConclusionState", "startedAt": "DateTime", "completedAt": "DateTime"},
+    "CheckRun": {"name": "String!", "status": "CheckStatusState!", "conclusion": "CheckConclusionState", "startedAt": "DateTime", "completedAt": "DateTime",
+                 "checkSuite": "CheckSuite!"},
     "StatusContext": {"context": "String!", "state": "StatusState!", "createdAt": "DateTime!"},
-    "CheckSuite": {"status": "CheckStatusState!", "conclusion": "CheckConclusionState", "workflowRun": "WorkflowRun"},
-    "WorkflowRun": {"runNumber": "Int!", "file": "WorkflowRunFile"},
+    "CheckSuite": {"status": "CheckStatusState!", "conclusion": "CheckConclusionState", "workflowRun": "WorkflowRun", "createdAt": "DateTime!", "app": "App"},
+    "App": {"slug": "String!"}, "Workflow": {"name": "String!"},
+    "WorkflowRun": {"runNumber": "Int!", "file": "WorkflowRunFile", "event": "String!", "workflow": "Workflow!"},
     "WorkflowRunFile": {"path": "String!"},
-    "Ref": {"name": "String!", "rules": "RepositoryRuleConnection"},
+    "Ref": {"name": "String!", "rules": "RepositoryRuleConnection", "target": "GitObject"},
     "RepositoryRule": {"type": "RepositoryRuleType!", "parameters": "RuleParameters"},
     "RequiredStatusChecksParameters": {"requiredStatusChecks": "[StatusCheckConfiguration!]!"},
     "StatusCheckConfiguration": {"context": "String!"},
@@ -148,23 +167,25 @@ SCHEMA = {
     "AddedToMergeQueueEvent": {"createdAt": "DateTime!", "actor": "Actor"},
     "RemovedFromMergeQueueEvent": {"createdAt": "DateTime!", "actor": "Actor", "reason": "String"},
     "HeadRefForcePushedEvent": {"createdAt": "DateTime!", "actor": "Actor"},
+    "CrossReferencedEvent": {"createdAt": "DateTime!", "actor": "Actor", "source": "ReferencedSubject!"},
+    "ReopenedEvent": {"createdAt": "DateTime!", "actor": "Actor"},
     "Tree": {"entries": "[TreeEntry!]"}, "TreeEntry": {"name": "String!", "object": "GitObject"},
     "Blob": {"text": "String", "isTruncated": "Boolean!"},
 }
 UNIONS = {"IssueOrPullRequest": ("Issue", "PullRequest"), "GitObject": ("Tree", "Blob", "Commit"), "Actor": ("User", "Bot"),
           "StatusCheckRollupContext": ("CheckRun", "StatusContext"), "RuleParameters": ("RequiredStatusChecksParameters", "WorkflowsParameters"),
-          "IssueTimelineItems": ("LabeledEvent", "UnlabeledEvent"),
+          "IssueTimelineItems": ("LabeledEvent", "UnlabeledEvent", "CrossReferencedEvent", "ReopenedEvent"), "ReferencedSubject": ("Issue", "PullRequest"),
           "PullRequestTimelineItems": ("LabeledEvent", "UnlabeledEvent", "AddedToMergeQueueEvent", "RemovedFromMergeQueueEvent", "PullRequestCommit",
                                        "HeadRefForcePushedEvent")}
 # A list's entries, where they are not named after it.
 ENTRIES = {"RepositoryCollaborator": "User"}
 SIZED = {"first", "last", "after", "before"}
-ARGUMENTS = {"issues": SIZED | {"states", "orderBy"}, "pullRequests": SIZED | {"states", "orderBy"}, "timelineItems": SIZED | {"itemTypes"},
+ARGUMENTS = {"issues": SIZED | {"states", "orderBy", "labels"}, "pullRequests": SIZED | {"states", "orderBy"}, "timelineItems": SIZED | {"itemTypes"},
              "closedByPullRequestsReferences": SIZED | {"includeClosedPrs"}, "repository": {"owner", "name"}, "object": {"expression"},
              "issue": {"number"}, "pullRequest": {"number"}, "issueOrPullRequest": {"number"}}
 EVENTS = {"LABELED_EVENT": "LabeledEvent", "UNLABELED_EVENT": "UnlabeledEvent", "ADDED_TO_MERGE_QUEUE_EVENT": "AddedToMergeQueueEvent",
           "REMOVED_FROM_MERGE_QUEUE_EVENT": "RemovedFromMergeQueueEvent", "PULL_REQUEST_COMMIT": "PullRequestCommit",
-          "HEAD_REF_FORCE_PUSHED_EVENT": "HeadRefForcePushedEvent"}
+          "HEAD_REF_FORCE_PUSHED_EVENT": "HeadRefForcePushedEvent", "CROSS_REFERENCED_EVENT": "CrossReferencedEvent", "REOPENED_EVENT": "ReopenedEvent"}
 
 
 def base_type(kind):
@@ -565,6 +586,11 @@ class FakeGitHub:
         """An issue named by another: `repo` when it is of another repository."""
         return {"is": "Issue", "repo": one.get("repo") or repo, "kind": "Issue", "number": one["number"], "closed": WHEN if one.get("closed") else None, "reason": one.get("reason")}
 
+    def linked(self, repo, number):
+        """The issue a pull request closes, as it is where the world has it."""
+        found = self.world.get(repo, {"items": {}})["items"].get(number)
+        return self.at_home(repo, found) if found else self.elsewhere(repo, {"number": number, "repo": repo})
+
     def of_Query(self, obj, name, args):
         repo = f"{args['owner']}/{args['name']}"
         if repo not in self.world:
@@ -579,7 +605,8 @@ class FakeGitHub:
         if name in ("issues", "pullRequests"):
             assert args.get("states") == "OPEN", "the open ones"
             kind = "Issue" if name == "issues" else "PullRequest"
-            return [self.at_home(repo, i) for n, i in sorted(world["items"].items()) if i["kind"] == kind and not i["closed"]]
+            return [self.at_home(repo, i) for n, i in sorted(world["items"].items()) if i["kind"] == kind and not i["closed"]
+                    and (not args.get("labels") or set(args["labels"]) & set(i["labels"]))]
         if name in ("issueOrPullRequest", "pullRequest", "issue"):
             item = world["items"].get(args["number"])
             if item is None or (name != "issueOrPullRequest" and item["kind"].lower() != name.lower()):
@@ -587,7 +614,12 @@ class FakeGitHub:
             return self.at_home(repo, item)
         if name == "collaborators":
             return [{"permission": p, "node": {"is": "User", "login": login}} for login, p in world["collaborators"].items()]
+        if name == "defaultBranchRef":
+            return {"name": "main", "target": {"is": "Commit", "oid": sha(0), "committedDate": WHEN, "statusCheckRollup": self._rollup(world["main"])}}
         branch, _, path = args["expression"].partition(":")
+        if not path:
+            found = next((i for i in world["items"].values() if i.get("head") == branch), None)
+            return found and {"is": "Commit", **self._commit(found)}
         if branch == "HEAD":
             return {"is": "Blob", "text": world["files"][path], "isTruncated": False} if path in world["files"] else None
         assert branch == receipts.BRANCH, args["expression"]
@@ -615,6 +647,13 @@ class FakeGitHub:
             if obj["kind"] == "PullRequest":
                 found += [{"is": "PullRequestCommit", "commit": self._commit(obj)}]
                 found += [{"is": q["type"], "createdAt": q.get("at", WHEN), "actor": self.actor(q.get("by")), "reason": q.get("reason"), "commit": self._commit(obj)} for q in obj["queue"]]
+            else:
+                found += [{"is": "CrossReferencedEvent", "createdAt": i["createdAt"], "actor": self.actor(i["author"]), "source": self.at_home(r, i)}
+                          for r, w in self.world.items() for i in w["items"].values()
+                          if i["kind"] == "PullRequest" and re.search(rf"(?<!\w){'' if r == obj['repo'] else re.escape(obj['repo'])}#{obj['number']}\b", i["body"])]
+                found += [{"is": "ReopenedEvent", "createdAt": obj["reopened"], "actor": self.actor("boss")}] if obj["reopened"] else []
+                # What GitHub gives of a repository its reader cannot see.
+                return [None] * obj["hidden"] * ("CrossReferencedEvent" in asked) + [e for e in found if e["is"] in asked]
             return [e for e in found if e["is"] in asked]
         return obj.get(name)
 
@@ -635,9 +674,11 @@ class FakeGitHub:
 
     def of_PullRequest(self, obj, name, args):
         repo = obj["repo"]
-        plain = {"isDraft": "draft", "isCrossRepository": "fork", "headRefOid": "head", "mergeStateStatus": "merge_state"}
+        plain = {"isDraft": "draft", "isCrossRepository": "fork", "headRefOid": "head", "mergeStateStatus": "merge_state", "headRefName": "branch", "baseRefName": "base_name"}
         if name in plain:
             return obj[plain[name]]
+        if name == "mergedAt":
+            return obj["closed"] if obj["merged"] else None
         if name == "isInMergeQueue":
             return bool(obj["queued"])
         if name == "mergeQueueEntry":
@@ -645,7 +686,7 @@ class FakeGitHub:
         if name == "files":
             return [{"path": p} for p in obj["files"]]
         if name == "closingIssuesReferences":
-            return [self.elsewhere(repo, {"number": int(str(n).rpartition("#")[2]), "repo": str(n).rpartition("#")[0] or repo}) for n in obj["closes"]]
+            return [self.linked(str(n).rpartition("#")[0] or repo, int(str(n).rpartition("#")[2])) for n in obj["closes"]]
         if name == "commits":
             return [{"commit": self._commit(obj)}]
         if name == "baseRef":
@@ -656,10 +697,20 @@ class FakeGitHub:
         return self._shared(obj, name, args)
 
     @staticmethod
-    def _commit(obj):
-        checks = None if obj["checks"] is None else {"state": "SUCCESS", "contexts": [
+    def _rollup(checks):
+        def suite(of):
+            app = of.get("app", "github-actions")
+            return {"status": "COMPLETED", "conclusion": None, "createdAt": of.get("created", WHEN), "app": {"slug": app}, "workflowRun": None if app != "github-actions" else {
+                "runNumber": of.get("run", 1), "event": of.get("event", "pull_request"), "workflow": {"name": of.get("workflow", "CI")}, "file": None}}
+        return None if checks is None else {"state": "SUCCESS", "contexts": [
             {"is": "StatusContext", "createdAt": WHEN, **c} if "context" in c else
-            {"is": "CheckRun", "conclusion": None, "startedAt": WHEN, "completedAt": WHEN if c["status"] == "COMPLETED" else None, **c} for c in obj["checks"]]}
-        return {"oid": obj["head"], "committedDate": WHEN, "statusCheckRollup": checks, "checkSuites": [
-            {"status": s.get("status", "COMPLETED"), "conclusion": s.get("conclusion", "SUCCESS"), "workflowRun": {"runNumber": n, "file": {"path": s["path"]}} if s.get("path") else None}
+            {"is": "CheckRun", "conclusion": None, "startedAt": WHEN, "completedAt": WHEN if c["status"] == "COMPLETED" else None, **c, "checkSuite": suite(c.get("suite", {}))}
+            for c in checks]}
+
+    @classmethod
+    def _commit(cls, obj):
+        return {"oid": obj["head"], "committedDate": WHEN, "statusCheckRollup": cls._rollup(obj["checks"]), "changedFilesIfAvailable": obj["changed"],
+                "parents": [{"oid": sha(n)} for n in range(obj["parents"])], "checkSuites": [
+            {"status": s.get("status", "COMPLETED"), "conclusion": s.get("conclusion", "SUCCESS"), "createdAt": WHEN, "app": {"slug": "github-actions"},
+             "workflowRun": {"runNumber": n, "file": {"path": s["path"]}, "event": "pull_request", "workflow": {"name": s["path"]}} if s.get("path") else None}
             for n, s in enumerate(obj["suites"], 1)]}

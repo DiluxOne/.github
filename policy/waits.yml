@@ -10,6 +10,10 @@
 #                                        issue, or on a person already asked
 #     <name>: {after-reset: <minutes>}   counted from the limit's reset, the
 #                                        fact's own value, not from its start
+#   tried:
+#     <name>: <minutes>                  what a step tried for that fact gets
+#                                        to change something, where it is not
+#                                        the fact's own time
 #
 # `facts.waits()` reads it and refuses a name that is no fact.
 default: 180
@@ -21,9 +25,16 @@ facts:
   asked: none
   accepted_by_decider: none
   held: none
+  complete: none
+  closed_by_person: none
+  issue_accepted: none
   # Another issue's end.
   blocked: none
   parts_open: none
+  split: none
+  core: none
+  # A check red on the default branch too: main's own fix.
+  main_red: none
   # Its lane answers in the job that runs when the issue opens.
   accepted: 60
   # As long as the acceptance's own job may still write the seal
@@ -32,6 +43,7 @@ facts:
   # The hourly sweep runs the job again once the limit is over.
   model_limited: {after-reset: 60}
   rate_limited: {after-reset: 60}
+  failure: {after-reset: 60}
   infra_failed: 60
   # A continue nothing took (CONTINUE_STALE_MINUTES there), a drop of the
   # merge queue no round answered.
@@ -39,8 +51,22 @@ facts:
   dropped: 60
   # GitHub works these out by itself, in minutes.
   merge_state: 15
+  # The merge verdict ends within the hour of the last check it waits for.
+  verdict: 60
+  # Spent, nothing gives another by itself: a person is asked at once.
+  runs: 15
+  rounds: 15
+  drop_rounds: 15
   # A required check that gathers others has no run until they end.
   required_started: 60
   # As long as a round holds the merge (ROUND_HOLD_MINUTES in
   # scripts/merge-method.py).
   round_running: 180
+
+tried:
+  # A round for a conflict, or a merge of the base, works as long as any
+  # round: not the minutes GitHub has to work the state out.
+  merge_state: 180
+  # What the engine does once a person answered or accepted.
+  complete: 120
+  issue_accepted: 180

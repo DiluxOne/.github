@@ -1,8 +1,7 @@
 """#2028 C1: the table of the next step (scripts/step_table.py) gives, for
 the state of each of the 80 bugs it comes from, the step that bug's fix gives
-today, or the one its report expected. tests/table/bugs.yml has each one once;
-one whose state the facts cannot tell from another's names the fact it lacks
-in `missing`, and does not count as covered."""
+today, or the one its report expected. tests/table/bugs.yml has each one once,
+with the facts that tell its state from any other's (#2059): none lacks one."""
 import collections
 import functools
 import importlib.util
@@ -21,6 +20,10 @@ UNTAKEN = [1426, 1438, 1448, 1457, 1459, 1477, 1515, 1519, 1530, 1538, 1539, 154
            1884, 1886, 1920, 1922, 1934, 1949]
 MISSING_ANSWER = [1437, 1440, 1461, 1500, 1521, 1533, 1588, 1615, 1623, 1624, 1640, 1653, 1676, 1692, 1705, 1827, 1862, 1873, 1894, 1958, 1968, 1972, 1977, 1980]
 BUGS = UNTAKEN + MISSING_ANSWER
+# A job's own retry inside a run: no item's state, so no step of the table's.
+JOBS = [1588, 1676, 1705, 1740]
+# The engine that asks; an entry whose step another one tried says so.
+ENGINE = "e"
 
 
 @functools.lru_cache(maxsize=1)
@@ -67,23 +70,17 @@ def asked(mod, bug):
     facts = item(mod, bug["item"], bug.get("facts") or {})
     steps = bug.get("steps") or {}
     if steps:
-        steps = {"head": (facts.get("head") or {}).get("value"), "facts": mod.digest(facts), "times": 1, "engine": "e", "by": "r", "asked": None, **steps}
-    return mod.decide(facts, longest(), steps, data()["now"])
+        steps = {"head": (facts.get("head") or {}).get("value"), "facts": mod.digest(facts), "times": 1, "engine": ENGINE, "by": "r", "asked": None, **steps}
+    return mod.decide(facts, longest(), steps, data()["now"], ENGINE)
 
 
-@pytest.mark.parametrize("number", BUGS)
+@pytest.mark.parametrize("number", [n for n in BUGS if n not in JOBS])
 def test_c1_the_table_gives_the_step_the_bugs_fix_gives(number):
     mod, bug = table(), entry(number)
     want = bug["expect"]
     assert want["step"] in mod.STEPS and (want["step"] == "round") == (want.get("why") in mod.WHYS), want
     assert (want["step"] == "wait") == bool(want.get("fact")), want
-    assert ("missing" in bug) == ("gives" in bug), f"#{number}: `gives` goes with `missing`, and only with it"
-    if "missing" in bug:
-        # Not covered, and never by mistake: once facts.py gives that fact,
-        # the entry says its state with it. What the table gives meanwhile is
-        # held too, so that no change of a row moves it unseen.
-        assert bug["missing"] not in mod.facts_mod.FACTS, f"facts.py gives `{bug['missing']}` now: complete the entry of #{number}"
-        want = bug["gives"]
+    assert not {"missing", "gives"} & set(bug), f"#{number}: the facts tell its state, so it lacks none"
     got = asked(mod, bug)
     assert (got["step"], got["why"], got["fact"]) == (want["step"], want.get("why"), want.get("fact")), got["reason"]
 

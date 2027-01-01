@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """The one next step of an item, from its facts alone (#1984, #2028).
 
-  step_table.py decide FILE [NUMBER] [--steps FILE] [--now TIME]
+  step_table.py decide FILE [NUMBER] [--steps FILE] [--now TIME] [--engine SHA]
                        the step of the item whose facts FILE holds, as JSON:
                        what `facts.py read` printed, of one item, or of a
                        repository's with the item's NUMBER; --steps: the key
-                       `steps` of its board, as JSON; --now: ISO, else now
+                       `steps` of its board, as JSON; --now: ISO, else now;
+                       --engine: the commit of the engine that asks, else
+                       these scripts' own
   step_table.py --test its self-test
 
 Exit 0; 2 on a file or a call it does not know.
 
-decide(facts, waits, steps, now) -> {step, why, fact, since, reason}
+decide(facts, waits, steps, now, engine=None) -> {step, why, fact, since,
+reason}
 
 Pure: it reads no GitHub, no file and no clock. `waits` is facts.waits()'s
 (policy/waits.yml), `steps` the board's key of that name ({} with none).
@@ -29,7 +32,13 @@ What the engine tries is tried once while nothing changes: a row's step, then
 its `then`; for an answer that did not come, or a wait, RUNGS of that fact.
 Each one has the fact's longest time (policy/waits.yml) to change something;
 with none left a person is asked, once. A fact whose longest time is `none`
-waits as long as it takes.
+waits as long as it takes. What a tried step gets is the fact's `tried` time
+where the policy has one.
+
+`engine` is the commit of the engine that asks. A step the board says another
+engine wrote is not one tried: what a newer release may mend is tried again
+under it. A person asked about the same facts is not asked again for a
+release: the new engine's step is tried, and then it waits.
 
 The board's key `steps`, which step_run.py (P3) writes and nothing else does:
 
@@ -38,7 +47,8 @@ The board's key `steps`, which step_run.py (P3) writes and nothing else does:
   step, head  the step, and the head it was for (null on an issue)
   facts       digest(facts) then: the names, the states and the values, never
               the times read, nor the reason of an `unknown`, which changes
-              with each failure
+              with each failure, nor how many runs and rounds are done, which
+              the step itself changes: only whether one is left
   engine      the engine's commit that wrote it
   times       how many times that step was written for the same head, digest
               and engine
@@ -62,18 +72,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import facts as facts_mod  # noqa: E402  FACTS, STATES, waits(): no read of GitHub here
 
 STEPS = ("none", "wait", "unaccept", "seal", "start", "round", "update", "run-check", "review", "respec", "decide", "enqueue", "ask")
-# `answer`, a round for a person's answer, has no row: no fact says yet that
-# one came (tests/table/bugs.yml, #1692).
 WHYS = ("conflict", "drop", "checks", "review", "answer")
 ISSUE, PULL = facts_mod.ISSUE, facts_mod.PULL
 
-# The checks that say what another part of the engine judged: red, they are
-# that part's answer, not the change's. The review and the decision are jobs of
-# a workflow that is called, so GitHub names them after who calls it
-# (`review / Claude review`); the verdict is dilux-gate's own check, by its
-# whole name. A job of the change's that is only named like one is not one.
-JUDGED = {"Claude review": "review", "Auto-merge decision": "decision", "Merge verdict": "decision"}
-CALLED = ("Claude review", "Auto-merge decision")
+# Which part of the engine a red check is the answer of (facts.py judged).
+JUDGED, judged = facts_mod.JUDGED, facts_mod.judged
+# What a step itself counts up: only whether one is left is in the digest, or
+# each round would make the next one look like the first.
+COUNTED = ("runs", "rounds", "drop_rounds")
 
 
 # --- what a value says ----------------------------------------------------------
@@ -82,12 +88,6 @@ CALLED = ("Claude review", "Auto-merge decision")
 
 def of_merge_state(state, value):
     return "" if state == "yes" else value if value in ("dirty", "behind") else None
-
-
-def judged(name):
-    """Which part of the engine the check NAME is the answer of, or `others`."""
-    caller, _, job = str(name).rpartition(" / ")
-    return JUDGED.get(job, "others") if bool(caller) == (job in CALLED) else "others"
 
 
 def of_checks(state, value):
@@ -115,7 +115,8 @@ def of_drop(state, value):
     if reason == "manual":
         by = value.get("by")
         return None if not by else "engine" if by in (facts_mod.org.APP, facts_mod.org.BOT) else "person"
-    return "check" if reason in ("failed_checks", "ci_failure") else "other"
+    # Whose check failed, once the engine has read it: until then its own.
+    return "check" if reason in ("failed_checks", "ci_failure") and value.get("check") != "other" else "other"
 
 
 def of_what_is(state, value):
@@ -123,7 +124,30 @@ def of_what_is(state, value):
     return "" if state == "yes" else None
 
 
-SAYS = {"merge_state": of_merge_state, "checks_green": of_checks, "spec": of_spec, "dropped": of_drop, "head": of_what_is, "checks_finished": of_what_is}
+def one_of(state, words, key=None):
+    """What says a value that is there with STATE: one of WORDS, itself or
+    under KEY."""
+    def of(now, value):
+        if now != state:
+            return ""
+        said = value.get(key) if key and isinstance(value, dict) else None if key else value
+        return said if isinstance(said, str) and said in words else None
+    return of
+
+
+def of_issue(state, value):
+    """An acceptance this pull request waited for, or one it had."""
+    if state == "no":
+        return ""
+    waited = value.get("waited") if isinstance(value, dict) else None
+    return None if not isinstance(waited, bool) else "waited" if waited else ""
+
+
+SAYS = {"merge_state": of_merge_state, "checks_green": of_checks, "spec": of_spec, "dropped": of_drop, "head": of_what_is, "checks_finished": of_what_is,
+        "stop_over": one_of("yes", ("older", "limit", "setup", "answered")), "complete": one_of("no", ("answered", "waiting")), "split": one_of("yes", ("open", "done")),
+        "dependabot": one_of("yes", ("open", "closed", "merged", "duplicate"), "now"), "named_by": one_of("yes", ("open", "merged"), "now"), "issue_accepted": of_issue,
+        "failure": one_of("yes", facts_mod.CAUSES, "why"), "verdict": one_of("no", ("fixable", "old", "person"), "why"),
+        "judged": one_of("no", ("range", "criteria", "second", "spec"))}
 
 
 def answer(facts, name):
@@ -152,7 +176,6 @@ def row(step, fact, says, when, why=None, then=()):
 
 # Of both kinds, first: it is over, or something has it already.
 HELD = (
-    ("needs_human", "a person has it"),
     ("claimed", "a person claimed it"),
     ("asked", "the autopilot asked a question, and its answer has not come"),
     ("round_running", "a round of the autopilot works on it"),
@@ -163,15 +186,46 @@ HELD = (
 FIRST = [
     row("none", "open", "it is closed", {"open": "no"}),
     row("wait", "board", "its board was edited by hand", {"open": "yes", "board": "no"}),
+    # A person's label, or a stop of the engine's that stands. The rows below
+    # do not ask for `needs_human` again: with one that is over, they answer.
+    row("wait", "needs_human", "a person has it", {"open": "yes", "board": "yes", "needs_human": "yes", "stop_over": "no"}),
 ] + [row("wait", name, says, {"open": "yes", "board": "yes", name: "yes"}) for name, says in HELD]
 # What every row after those depends on: nothing has the item.
 FREE = {"open": "yes", "board": "yes", **{name: "no" for name, _ in HELD}}
+ANSWERED = {"needs_human": "yes", "stop_over": "yes:answered"}
 
-TAKEN = {**FREE, "accepted": "yes", "accepted_by_decider": "yes", "prd_sealed": "yes"}
-WORKABLE = {**TAKEN, "held": "no", "blocked": "no", "parts_open": "no"}
-OURS = {**FREE, "autopilots": "yes", "draft": "no", "queued": "no", "head": "yes"}
-GOOD = {**OURS, "merge_state": "yes", "required_started": "yes", "dropped": "no", "checks_finished": "yes"}
-REVIEWED = {**GOOD, "review": "yes"}
+# An issue.
+SEALED = {**FREE, "accepted": "yes", "accepted_by_decider": "yes", "prd_sealed": "yes"}
+TAKEN = {**SEALED, "complete": "yes"}
+WHOLE = {**TAKEN, "held": "no", "blocked": "no", "parts_open": "no"}
+WORKABLE = {**WHOLE, "split": "no", "dependabot": ("no", "yes:open", "yes:closed"), "named_by": ("no", "yes:open")}
+
+# A pull request of the autopilot's, for an issue that is accepted.
+MINE = {**FREE, "autopilots": "yes", "names_issue": "yes", "issue_accepted": "yes"}
+OURS = {**MINE, "draft": "no", "queued": "no", "head": "yes"}
+MERGES = {**OURS, "merge_state": "yes", "required_started": "yes"}
+# The verdict before the checks: one that alone never ended is decided again.
+GOOD = {**MERGES, "dropped": "no", "verdict": ("yes", "no:fixable", "no:old", "no:person"), "checks_finished": "yes"}
+RED = {**GOOD, "checks_green": "no:others"}
+REVIEWED = {**GOOD, "checks_green": ("yes", "no:review", "no:decision"), "review": "yes"}
+JUDGED_ALL = {**REVIEWED, "judged": "yes"}
+DECIDED = {**JUDGED_ALL, "checks_green": ("yes", "no:decision")}
+
+
+def fixed(fact, says, when, why, then):
+    """A fix round for FACT, while the pull request has a run and a round
+    left; with none, a wait that ends in one question."""
+    return [row("wait", "runs", f"{says}, and its runs are spent", {**when, "runs": "no"}),
+            row("wait", "rounds", f"{says}, and its fix rounds are spent", {**when, "runs": "yes", "rounds": "no"}),
+            row("round", fact, says, {**when, "runs": "yes", "rounds": "yes"}, why=why, then=then)]
+
+
+def drafted(unfinished):
+    """A draft that is not finished: the run of its issue works on it, and
+    starts again when it stood still, while one is left."""
+    return [row("wait", "runs", "it is a draft, and its runs are spent", {**MINE, "draft": "yes", **unfinished, "runs": "no"}),
+            row("wait", "draft", "it is a draft: the run of its issue works on it", {**MINE, "draft": "yes", **unfinished, "runs": "yes"})]
+
 
 ROWS = {
     ISSUE: FIRST + [
@@ -179,45 +233,80 @@ ROWS = {
         row("unaccept", "accepted_by_decider", "who accepted it does not decide here", {**FREE, "accepted": "yes", "accepted_by_decider": "no"}),
         row("unaccept", "prd_sealed", "its PRD is not the one sealed when it was accepted",
             {**FREE, "accepted": "yes", "accepted_by_decider": "yes", "prd_sealed": "no"}),
+        row("seal", "complete", "it was incomplete, and somebody who decides answered what was missing", {**SEALED, "complete": "no:answered"}),
+        row("wait", "complete", "it is incomplete, and nobody who decides answered yet", {**SEALED, "complete": "no:waiting"}),
         row("wait", "held", "a person holds it", {**TAKEN, "held": "yes"}),
         row("wait", "blocked", "an issue it depends on is not done", {**TAKEN, "held": "no", "blocked": "yes"}),
         row("wait", "parts_open", "a part of it is open", {**TAKEN, "held": "no", "blocked": "no", "parts_open": "yes"}),
+        # Its parts did the work: it never starts whole again.
+        row("none", "split", "its parts are done, and its end closes it", {**WHOLE, "split": "yes:done"}),
+        row("wait", "split", "it was split, and a part of it is not done", {**WHOLE, "split": "yes:open"}),
+        row("none", "dependabot", "Dependabot's pull request merged, or an older issue is for the same group",
+            {**WHOLE, "split": "no", "dependabot": ("yes:merged", "yes:duplicate")}),
+        row("none", "named_by", "its pull request merged, and GitHub had not linked the two",
+            {**WHOLE, "split": "no", "dependabot": ("no", "yes:open", "yes:closed"), "named_by": "yes:merged"}),
         row("respec", "spec", "its Spec changed since it was sealed, with its pull request open",
             {**WORKABLE, "spec": "yes:changed", "pull_request": "yes"}),
         row("wait", "continue_asked", "the autopilot was asked to go on, and no run took it", {**WORKABLE, "continue_asked": "yes"}),
         row("none", "pull_request", "its pull request has its own next step", {**WORKABLE, "continue_asked": "no", "pull_request": "yes"}),
+        row("none", "named_by", "its pull request, which GitHub did not link, has its own next step",
+            {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "yes:open"}),
+        row("wait", "closed_by_person", "its pull request was closed unmerged, and nobody who decides said to go on since",
+            {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "yes"}),
+        row("wait", "core", "another item holds the engine's core",
+            {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "no", "core": "yes"}),
         row("start", "pull_request", "it is accepted, sealed and free, with no pull request",
-            {**WORKABLE, "continue_asked": "no", "pull_request": "no"}),
+            {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "no", "core": "no"}),
     ],
     PULL: FIRST + [
+        # Of anybody's pull request, before `autopilots`: with no push to a
+        # branch that is not the engine's, a person then finds why. A sync's
+        # own gets a new head first.
+        row("run-check", "required_started", "GitHub could not start a workflow its base requires",
+            {**FREE, "draft": "no", "head": "yes", "merge_state": ("yes", "no:behind"), "required_started": "no", "sync": "no"}),
+        row("run-check", "required_started", "GitHub could not start a workflow its base requires",
+            {**FREE, "draft": "no", "head": "yes", "merge_state": ("yes", "no:behind"), "required_started": "no", "sync": "yes"}, then=("update",)),
+        row("review", "judged", "its review judged an empty range", {**FREE, "autopilots": "no", "sync": "yes", "judged": "no:range"}),
+        row("none", "autopilots", "it is not the autopilot's", {**FREE, "autopilots": "no"}),
+        # Nothing is done on it before its issue is told and accepted.
+        row("wait", "names_issue", "no issue it is for can be told", {**FREE, "autopilots": "yes", "names_issue": "no"}),
+        row("wait", "issue_accepted", "its issue is not accepted", {**FREE, "autopilots": "yes", "names_issue": "yes", "issue_accepted": "no"}),
+        row("start", "issue_accepted", "it waited for its issue to be accepted, and it is", {**MINE, "issue_accepted": "yes:waited"}),
+        row("start", "stop_over", "somebody who decides answered its stop", {**MINE, **ANSWERED, "draft": "yes"}),
+        # The answer gives the round, whatever is spent.
+        row("round", "stop_over", "somebody who decides answered its stop", {**OURS, **ANSWERED}, why="answer", then=("start",)),
         # GitHub starts no run of a pull request in conflict: before its checks.
         row("round", "merge_state", "it conflicts with its base", {**OURS, "merge_state": "no:dirty"}, why="conflict", then=("start",)),
-        # Of anybody's pull request, before `autopilots`: with no push to a
-        # branch that is not the engine's, a person then finds why.
-        row("run-check", "required_started", "GitHub could not start a workflow its base requires",
-            {**FREE, "draft": "no", "head": "yes", "merge_state": ("yes", "no:behind"), "required_started": "no"}),
-        row("none", "autopilots", "it is not the autopilot's", {**FREE, "autopilots": "no"}),
         # A draft too, as today's sweep does (#563): GitHub merges the base in,
         # with no model. Never under a run: FREE asks that no round works on it.
-        row("update", "merge_state", "it is behind its base", {**FREE, "autopilots": "yes", "queued": "no", "head": "yes", "merge_state": "no:behind"}),
-        row("wait", "draft", "it is a draft: the run of its issue works on it", {**FREE, "autopilots": "yes", "draft": "yes"}),
-        row("wait", "queued", "it is in the merge queue", {**FREE, "autopilots": "yes", "draft": "no", "queued": "yes"}),
+        row("update", "merge_state", "it is behind its base", {**MINE, "queued": "no", "head": "yes", "merge_state": "no:behind"}),
+        # At the cap too: the checks and the finish are all that is left.
+        row("start", "draft", "it is a draft with every criterion met and nothing red", {**MINE, "draft": "yes", "criteria": "yes", "failure": "no"}),
+    ] + drafted({"criteria": "no"}) + drafted({"criteria": "yes", "failure": tuple(f"yes:{why}" for why in facts_mod.CAUSES)}) + [
+        row("wait", "queued", "it is in the merge queue", {**MINE, "draft": "no", "queued": "yes"}),
         # Before the checks at its head: the drop is of its merge group.
-        row("wait", "dropped", "a person took it out of the merge queue", {**OURS, "merge_state": "yes", "required_started": "yes", "dropped": "yes:person"}),
-        row("round", "dropped", "the merge queue dropped it for a check of its group",
-            {**OURS, "merge_state": "yes", "required_started": "yes", "dropped": "yes:check"}, why="drop", then=("start",)),
-        row("enqueue", "dropped", "the merge queue dropped it with no check of its own failed",
-            {**OURS, "merge_state": "yes", "required_started": "yes", "dropped": ("yes:other", "yes:engine")}),
-        row("round", "checks_green", "a check failed at its head", {**GOOD, "checks_green": "no:others"}, why="checks", then=("run-check",)),
-        row("round", "review", "the review blocks it at its head",
-            {**GOOD, "checks_green": ("yes", "no:review", "no:decision"), "review": "no"}, why="review", then=("review",)),
-        row("review", "checks_green", "the review's check is red, and its verdict does not block", {**REVIEWED, "checks_green": "no:review"}),
-        row("decide", "decision", "everything is green, and its merge decision asked a person or failed",
-            {**REVIEWED, "checks_green": ("yes", "no:decision"), "decision": "no"}),
+        row("wait", "dropped", "a person took it out of the merge queue", {**MERGES, "dropped": "yes:person"}),
+        row("wait", "drop_rounds", "the merge queue dropped it for a check of its group, and its rounds are spent",
+            {**MERGES, "dropped": "yes:check", "drop_rounds": "no"}),
+        row("round", "dropped", "the merge queue dropped it for a check of its group", {**MERGES, "dropped": "yes:check", "drop_rounds": "yes"},
+            why="drop", then=("start",)),
+        row("enqueue", "dropped", "the merge queue dropped it with no check of its own failed", {**MERGES, "dropped": ("yes:other", "yes:engine")}),
+        row("wait", "main_red", "its red checks are red on the default branch too", {**RED, "main_red": "yes"}),
+        row("update", "failure", "a check failed, in a run too old for GitHub to run again", {**RED, "main_red": "no", "failure": "yes:old"}, then=("start",)),
+        row("wait", "failure", "GitHub's API rate limit stopped a check", {**RED, "main_red": "no", "failure": "yes:limit"}),
+        row("run-check", "failure", "a check was cancelled, or its set-up failed", {**RED, "main_red": "no", "failure": ("yes:cancelled", "yes:setup")}, then=("start",)),
+    ] + fixed("checks_green", "a check failed at its head", {**RED, "main_red": "no", "failure": ("yes:own", "no")}, "checks", ("run-check",))
+    + fixed("review", "the review blocks it at its head", {**REVIEWED, "review": "no"}, "review", ("review",)) + [
+        row("review", "judged", "the review at its head did not judge all there is now",
+            {**REVIEWED, "judged": ("no:range", "no:criteria", "no:second", "no:spec")}, then=("decide",)),
+        row("review", "checks_green", "the review's check is red, and its verdict does not block", {**JUDGED_ALL, "checks_green": "no:review"}),
+    ] + fixed("verdict", "the merge verdict refuses what a round can fix", {**DECIDED, "verdict": "no:fixable"}, "review", ("decide",)) + [
+        row("decide", "verdict", "the merge verdict refuses it, and what it judged may have changed", {**DECIDED, "verdict": ("no:old", "no:person")}),
+        row("decide", "decision", "everything is green, and its merge decision asked a person or failed", {**DECIDED, "verdict": "yes", "decision": "no"}),
         row("decide", "checks_green", "its merge decision merges it, and what the engine judged at its head is red",
-            {**REVIEWED, "checks_green": "no:decision", "decision": "yes"}),
+            {**DECIDED, "verdict": "yes", "checks_green": "no:decision", "decision": "yes"}),
         row("enqueue", "decision", "everything is green, and its merge decision merges it",
-            {**REVIEWED, "checks_green": "yes", "decision": "yes"}, then=("decide",)),
+            {**DECIDED, "verdict": "yes", "checks_green": "yes", "decision": "yes"}, then=("decide",)),
     ],
 }
 
@@ -233,7 +322,10 @@ RUNGS = {
     "checks_finished": ("run-check",),
     "checks_green": ("run-check",),
     "required_started": ("run-check",),
+    "failure": ("run-check",),
+    "verdict": ("decide",),
     "review": ("review",),
+    "judged": ("review",),
     "decision": ("decide",),
 }
 # A limit's own: the step of the job it stopped; a round or a run, `start`.
@@ -263,12 +355,13 @@ def rungs(facts, kind, name):
 
 def digest(facts):
     """What the facts say, as one short text: names, states and values. Not
-    when each was read or became so, nor why one is `unknown`."""
+    when each was read or became so, nor why one is `unknown`, nor how many
+    of what a step counts up are done."""
     said = []
     for name in sorted(facts):
         fact = facts[name] if isinstance(facts[name], dict) else {}
         state = fact.get("state") if fact.get("state") in facts_mod.STATES else "unknown"
-        said.append([name, state, None if state == "unknown" else fact.get("value")])
+        said.append([name, state, None if state == "unknown" or name in COUNTED else fact.get("value")])
     return hashlib.sha256(json.dumps(said, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
@@ -289,9 +382,12 @@ def kind_of(facts):
     return PULL if any(facts_mod.FACTS[name].of == (PULL,) for name in facts if name in facts_mod.FACTS) else ISSUE
 
 
-def longest(waits, name):
+def longest(waits, name, tried=False):
     """(minutes, or None when it has no longest time; whether they count from
-    the limit's reset)."""
+    the limit's reset). TRIED: of a step tried for the fact, which may have
+    its own."""
+    if tried and name in (waits.get("tried") or {}):
+        return waits["tried"][name], False
     limit = (waits.get("facts") or {}).get(name, waits["default"])
     if limit == "none":
         return None, False
@@ -305,17 +401,20 @@ def words(value):
     return facts_mod.short(value if isinstance(value, str) else json.dumps(value, ensure_ascii=False), 160)
 
 
-def decide(facts, waits, steps, now):
-    """The one next step of the item whose FACTS these are."""
+def decide(facts, waits, steps, now, engine=None):
+    """The one next step of the item whose FACTS these are, as ENGINE, the
+    commit of the engine that asks, gives it."""
     asked_at, now = now, when_of(now)
     if now is None:
         raise ValueError(f"`now` is no time: {asked_at!r}")
     facts, steps = facts if isinstance(facts, dict) else {}, steps if isinstance(steps, dict) else {}
-    kind = kind_of(facts)
+    kind, answers = kind_of(facts), {}
     for one in ROWS[kind]:
         missing = None
         for name, asked in one.when.items():
-            said = answer(facts, name)
+            if name not in answers:
+                answers[name] = answer(facts, name)
+            said = answers[name]
             if said is None:
                 missing = missing or name
             elif not said & set(asked):
@@ -324,12 +423,12 @@ def decide(facts, waits, steps, now):
             if missing:
                 state = (facts.get(missing) or {}).get("state") if isinstance(facts.get(missing), dict) else None
                 says = f"`{missing}` is not there yet" if state == "pending" else f"`{missing}` could not be told"
-                return climbed(facts, waits, steps, now, missing, says, rungs(facts, kind, missing))
+                return climbed(facts, waits, steps, now, engine, missing, says, rungs(facts, kind, missing))
             if one.step == "none":
                 return given("none", one.says)
             if one.step == "wait":
-                return climbed(facts, waits, steps, now, one.fact, one.says, rungs(facts, kind, one.fact))
-            return climbed(facts, waits, steps, now, one.fact, one.says, (one.step, *one.then), one)
+                return climbed(facts, waits, steps, now, engine, one.fact, one.says, rungs(facts, kind, one.fact))
+            return climbed(facts, waits, steps, now, engine, one.fact, one.says, (one.step, *one.then), one)
     # ROWS leaves nothing out (the self-test holds it): with a table that
     # did, nothing is done and a person hears of it.
     return given("ask", "no row of the table answers for it", fact="open", since=facts_mod.stamp(now))
@@ -339,19 +438,21 @@ def given(step, reason, why=None, fact=None, since=None):
     return {"step": step, "why": why, "fact": fact, "since": since, "reason": reason}
 
 
-def climbed(facts, waits, steps, now, name, says, ladder, acts=None):
+def climbed(facts, waits, steps, now, engine, name, says, ladder, acts=None):
     """The step for the fact NAME: LADDER's first when a row ACTS; else a
     wait, then each one of LADDER once the fact, or the step tried before it,
-    had its longest time; then a person, once."""
+    had its longest time; then a person, once. What another ENGINE tried is
+    not tried."""
     fact = facts.get(name) if isinstance(facts.get(name), dict) else {}
     said_now = digest(facts)
     head = facts["head"].get("value") if isinstance(facts.get("head"), dict) else None
     same = (steps.get("head") or None) == (head or None) and steps.get("facts") == said_now
-    tried = ladder.index(steps["step"]) if same and steps.get("step") in ladder else -1
+    others = bool(engine and steps.get("engine")) and steps["engine"] != engine
+    tried = ladder.index(steps["step"]) if same and not others and steps.get("step") in ladder else -1
     asked = bool(steps.get("asked")) and steps["asked"] == said_now
     detail = words(fact.get("value"))
     says = f"{says} ({detail})" if detail else says
-    if acts and tried < 0 and not asked:
+    if acts and tried < 0 and (others or not asked):
         return given(acts.step, says, acts.why)
 
     written = when_of(steps.get("at"))
@@ -362,13 +463,13 @@ def climbed(facts, waits, steps, now, name, says, ladder, acts=None):
         # while the facts said the same: a step tried before they changed says
         # nothing of how long this one is missing.
         since = when_of(fact.get("since")) or (written if same else None) or now
-    minutes, from_reset = longest(waits, name)
+    minutes, from_reset = longest(waits, name, tried >= 0)
     count = since
     if from_reset and tried < 0 and isinstance(fact.get("value"), dict):
         count = when_of(fact["value"].get("reset")) or since
     stamp = facts_mod.stamp(since)
     waited = f"{says}; `{steps['step']}` was tried at {stamp}" if tried >= 0 else says
-    if asked:
+    if asked and not others:
         return given("wait", f"{waited}: a person was asked", fact=name, since=stamp)
     if minutes is None:
         return given("wait", f"{waited}: it has no longest time", fact=name, since=stamp)
@@ -376,6 +477,8 @@ def climbed(facts, waits, steps, now, name, says, ladder, acts=None):
         return given("wait", f"{waited}: until {facts_mod.stamp(count + datetime.timedelta(minutes=minutes))}", fact=name, since=stamp)
     if tried + 1 < len(ladder):
         return given(ladder[tried + 1], f"{waited}: past its {minutes} minutes")
+    if asked:
+        return given("wait", f"{waited}: a person was asked", fact=name, since=stamp)
     return given("ask", f"{waited}: past its {minutes} minutes, and the engine has nothing left to try", fact=name, since=stamp)
 
 
@@ -394,7 +497,7 @@ def decide_command(argv, now):
     where, options, rest = [], {}, list(argv)
     while rest:
         one = rest.pop(0)
-        if one in ("--steps", "--now") and rest:
+        if one in ("--steps", "--now", "--engine") and rest:
             options[one] = rest.pop(0)
         elif one.startswith("--"):
             return 2, f"{one} is no option, or lacks its value"
@@ -418,7 +521,8 @@ def decide_command(argv, now):
             return 2, f"{where[0]} has no item {where[1]}"
     if not set(item) & set(facts_mod.FACTS):
         return 2, f"{where[0]} holds no item's facts" + ("" if len(where) == 2 else ": a repository's needs the item's number")
-    return 0, json.dumps(decide(item, waits, steps, now), indent=2, ensure_ascii=False)
+    engine = options.get("--engine") or facts_mod.engine_commit() or None
+    return 0, json.dumps(decide(item, waits, steps, now, engine), indent=2, ensure_ascii=False)
 
 
 # --- the self-test ----------------------------------------------------------------------
@@ -427,7 +531,12 @@ def decide_command(argv, now):
 VALUES = {"merge_state": {"dirty": "dirty", "behind": "behind"}, "spec": {"match": "match", "changed": "changed", "unsealed": "unsealed"},
           "checks_green": {"others": ["unit"], "review": ["review / Claude review"], "decision": ["Merge verdict"]},
           "dropped": {"person": {"reason": "manual", "by": "ann"}, "check": {"reason": "failed_checks", "by": "q"},
-                      "other": {"reason": "queue_cleared", "by": "q"}, "engine": {"reason": "manual", "by": facts_mod.org.APP}}}
+                      "other": {"reason": "queue_cleared", "by": "q"}, "engine": {"reason": "manual", "by": facts_mod.org.APP}},
+          "stop_over": {said: said for said in ("older", "limit", "setup", "answered")}, "complete": {said: said for said in ("answered", "waiting")},
+          "split": {said: said for said in ("open", "done")}, "dependabot": {said: {"now": said, "item": 5} for said in ("open", "closed", "merged", "duplicate")},
+          "named_by": {said: {"now": said, "item": 8} for said in ("open", "merged")}, "issue_accepted": {"": {"item": 7, "waited": False}, "waited": {"item": 7, "waited": True}},
+          "failure": {said: {"why": said} for said in facts_mod.CAUSES}, "verdict": {said: {"why": said} for said in ("fixable", "old", "person")},
+          "judged": {said: said for said in ("range", "criteria", "second", "spec")}}
 
 
 def fact_that(name, asked, now):
@@ -477,7 +586,7 @@ def self_test():
         return [facts]
     check("every combination of answers has its row", [len(uncovered(kind, {})) for kind in ROWS], [0, 0])
 
-    free = {name: fact_that(name, asked[0], now) for name, asked in ROWS[ISSUE][-1].when.items()}
+    free = {name: fact_that(name, asked[0], now) for name, asked in {**ROWS[ISSUE][-1].when, "needs_human": ("no",)}.items()}
     check("an accepted issue with nothing in its way starts", decide(free, waits, {}, now)["step"], "start")
     check("nothing read: a wait, never a step", [decide(f, waits, {}, now)["step"] for f in ({}, {"open": 3}, None)], ["wait"] * 3)
     check("the digest is of what the facts say, not of when nor why",

@@ -38,18 +38,27 @@ raising RuntimeError when it gave nothing; `now` is the time, a datetime or
 ISO text. A repository with a list of items that cannot be read raises Unread:
 an item nobody knows of cannot be said `unknown`.
 
+Some facts are of another item this one names: the issue a pull request is
+for, who holds the engine's core, Dependabot's pull request. Where today's
+engine answers a fact's question with a pure function, the fact calls it
+(`engine()`), so the two cannot drift. What only a job's log tells is what the
+engine wrote on the board after it read that log.
+
 What it costs, in GraphQL points (GitHub counts the requests each list needs,
-over 100): one for an item; for a repository, up to 25 pull requests and 50
-issues a page, one query for each page of a kind, one for the seals and one
-for what a first page left short (checks past 100, a board that is not among
-the first or the last comments): 11 at most for 25 pull requests and 50
-issues (tests/workflows/test_facts_budget_repository.py). A page GitHub does
-not answer is asked for again in smaller ones, and a rate limit ends the read.
+over 100): one for an item, and one more when it names another; for a
+repository, up to 25 pull requests and 50 issues a page, one query for each
+page of a kind, one for the seals and one for what a first page left short
+(checks past 100, a board that is not among the first or the last comments)
+and the items named that are not among those read: 11 at most for 25 pull
+requests and 50 issues (tests/workflows/test_facts_budget_repository.py). A
+page GitHub does not answer is asked for again in smaller ones, and a rate
+limit ends the read.
 
 Environment: GH_TOKEN, for `read` alone.
 """
 import collections
 import datetime
+import functools
 import json
 import os
 import re
@@ -72,6 +81,7 @@ ITEMS_CAP, REST_ROUNDS = 5000, 10
 
 CLAIMED, FIRST_ISSUE, NEEDS_HUMAN = "claimed", "good first issue", "needs-human"
 CONTINUE, WAITING, AUTOPILOT, ACCEPTED = "autopilot:continue", "autopilot:waiting", "autopilot", "accepted"
+INCOMPLETE = "incomplete"
 GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")
 STARTUP_FAILURE = "STARTUP_FAILURE"
 REVIEW_MARK = "<!-- dx-review -->"
@@ -81,6 +91,20 @@ REVIEW_RECORD = re.compile(r"<!-- dx-review-record (.*?) -->", re.S)
 DECIDED_AT = (("decision_head", None), ("person_merges_head", "person"), ("merge_failed_head", "failed"),
               ("merge_held_head", "wait"), ("check_wait_head", "wait"))
 DECISIONS = {"merge": "yes", "person": "no", "failed": "no", "wait": "pending", "elsewhere": "pending"}
+# The checks that say what another part of the engine judged: red, they are
+# that part's answer, not the change's. The review and the decision are jobs of
+# a workflow that is called, so GitHub names them after who calls it
+# (`review / Claude review`); the verdict is dilux-gate's own check, by its
+# whole name. A job of the change's that is only named like one is not one.
+JUDGED = {"Claude review": "review", "Auto-merge decision": "decision", "Merge verdict": "decision"}
+CALLED = ("Claude review", "Auto-merge decision")
+# What is behind a red check, the one that says the step first: a run GitHub
+# no longer runs again asks for a new head, whatever else is red beside it.
+CAUSES = ("old", "own", "limit", "setup", "cancelled")
+# GitHub runs a run again for this long after it was created (#1549).
+RUN_AGAIN_DAYS = 30
+# The most items one query asks for by the numbers other items name.
+NAMED_CAP = 100
 
 
 class Unread(RuntimeError):
@@ -214,8 +238,9 @@ def ask(gh, query, variables):
 
 # --- what is asked ------------------------------------------------------------------
 
-COMMENT = "nodes { author { __typename login } body updatedAt }"
-CHECKS = ("pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt } "
+COMMENT = "nodes { author { __typename login } body createdAt updatedAt }"
+CHECKS = ("pageInfo { hasNextPage endCursor } nodes { __typename ... on CheckRun { name status conclusion startedAt completedAt "
+          "checkSuite { createdAt app { slug } workflowRun { runNumber event workflow { name } } } } "
           "... on StatusContext { context state createdAt } }")
 LABELLED = """events: timelineItems(last: 100, itemTypes: [LABELED_EVENT, UNLABELED_EVENT]) { pageInfo { hasPreviousPage } nodes { __typename
     ... on LabeledEvent { createdAt label { name } actor { __typename login } }
@@ -227,20 +252,30 @@ SHARED = """number createdAt closed closedAt author { __typename login }
   comments(first: %(comments)d) { totalCount pageInfo { hasNextPage endCursor } """ + COMMENT + """ }
   lastComments: comments(last: %(comments)d) { """ + COMMENT + """ }
   """ + LABELLED
+# Who names the issue without GitHub having linked the two, and when it was
+# opened again.
+MENTIONS = """mentions: timelineItems(last: 100, itemTypes: [CROSS_REFERENCED_EVENT, REOPENED_EVENT]) { pageInfo { hasPreviousPage } nodes { __typename
+    ... on ReopenedEvent { createdAt }
+    ... on CrossReferencedEvent { source { __typename ... on PullRequest { number createdAt body closed closedAt merged mergedAt baseRefName headRefName
+      isCrossRepository author { __typename login } repository { nameWithOwner } } } } } }"""
 CLOSING = "number createdAt isDraft author { __typename login } repository { nameWithOwner }"
+CLOSED_BY = "closedByPullRequestsReferences(first: 10, includeClosedPrs: false) { pageInfo { hasNextPage } nodes { " + CLOSING + " %(closing)s } }"
+BLOCKED_BY = "blockedBy(first: 50) { pageInfo { hasNextPage } nodes { number closed stateReason repository { nameWithOwner } } }"
 OF_ISSUE = SHARED + """
   body
   assignees(first: 20) { pageInfo { hasNextPage } nodes { login } }
-  closedByPullRequestsReferences(first: 10, includeClosedPrs: false) { pageInfo { hasNextPage } nodes { """ + CLOSING + """ %(closing)s } }
-  blockedBy(first: 50) { pageInfo { hasNextPage } nodes { number closed stateReason repository { nameWithOwner } } }
+  """ + CLOSED_BY + """
+  """ + BLOCKED_BY + """
+  """ + MENTIONS + """
   subIssues(first: 100) { pageInfo { hasNextPage } nodes { number closed repository { nameWithOwner } } }
   parent { number repository { nameWithOwner } }"""
 FILES = "files(first: 100) { pageInfo { hasNextPage } nodes { path } }"
-CLOSING_LISTS = "labels(first: 100) { pageInfo { hasNextPage } nodes { name } } " + FILES
+LABELS = "labels(first: 100) { pageInfo { hasNextPage } nodes { name } }"
+CLOSING_LISTS = LABELS + " " + FILES
 OF_PULL = SHARED + """
-  isDraft merged isCrossRepository headRefOid mergeStateStatus isInMergeQueue mergeQueueEntry { enqueuedAt }
+  body headRefName isDraft merged isCrossRepository headRefOid mergeStateStatus isInMergeQueue mergeQueueEntry { enqueuedAt }
   """ + FILES + """
-  closingIssuesReferences(first: 20) { pageInfo { hasNextPage } nodes { number repository { nameWithOwner } } }
+  closingIssuesReferences(first: 20) { pageInfo { hasNextPage } nodes { number closed repository { nameWithOwner } } }
   queue: timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, PULL_REQUEST_COMMIT, HEAD_REF_FORCE_PUSHED_EVENT]) {
     nodes { __typename ... on RemovedFromMergeQueueEvent { createdAt reason actor { __typename login } } } }
   baseRef { rules(first: 100) { pageInfo { hasNextPage } nodes { type parameters { __typename
@@ -251,7 +286,23 @@ OF_PULL = SHARED + """
 LAST_CHECKS = "lastContexts: contexts(last: 100) { " + CHECKS + " }"
 RECEIPT = "object(expression: %s) { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }"
 OWNERS = "\n".join(f'owners{i}: object(expression: "HEAD:{path}") {{ ... on Blob {{ text isTruncated }} }}' for i, path in enumerate(deciders.CODEOWNERS))
-AROUND = "collaborators(first: 100) { pageInfo { hasNextPage } edges { permission node { login } } }\n" + OWNERS
+AROUND = ("collaborators(first: 100) { pageInfo { hasNextPage } edges { permission node { login } } }\n"
+          "defaultBranchRef { name target { ... on Commit { statusCheckRollup { contexts(first: 100) { " + CHECKS + " } } } } }\n" + OWNERS)
+# An item another one names, read by its number. One whole, beside an item
+# read alone: what an acceptance is told from, or whether it holds the core.
+# Beside a repository's own, whose open items are all read, only whether it is
+# closed: the one named that is not among them is.
+NAMED_WHOLE = ("""number createdAt closed closedAt author { __typename login } body
+  """ + LABELS + "\n  " + LABELLED + "\n  " + CLOSED_BY % {"closing": CLOSING_LISTS} + "\n  " + BLOCKED_BY + """
+  parent { number repository { nameWithOwner } }""",
+               """number closed closedAt merged isDraft
+  """ + LABELS + """
+  closingIssuesReferences(first: 5) { pageInfo { hasNextPage } nodes { number closed repository { nameWithOwner } """ + LABELS + " " + BLOCKED_BY + " } }")
+NAMED_LEAN = ("number closed closedAt", "number closed closedAt merged")
+# The lane's issues, the oldest first: one of the same group may be older.
+LANE_LABEL = "lane:dependabot-red"
+LANE = 'lane: issues(first: 100, states: OPEN, labels: ["' + LANE_LABEL + '"], orderBy: {field: CREATED_AT, direction: ASC}) { nodes { number body author { __typename login } } }'
+RANGE = "object(expression: %s) { ... on Commit { changedFilesIfAvailable parents(first: 2) { totalCount } } }"
 
 WHERE = "query($owner: String!, $name: String!%s) { repository(owner: $owner, name: $name) { %s } }"
 ITEM = WHERE % (", $number: Int!, $receipts: String!", AROUND + """
@@ -349,11 +400,11 @@ def closing_pulls(node, repo, pulls=None):
 
 def shortfall(node, kind):
     """What a first page left short of an item: `comments` when its board, or
-    the review's verdict at its head, may be among those not read, and
-    `contexts` when its head has more checks than were read."""
+    an answer to its stop, may be among those not read, or a pull request's
+    reviews; and `contexts` when its head has more checks than were read."""
     out = []
     try:
-        if nodes(node, "comments")[1] and (board_text(node) is None or (kind == PULL and record_at(node)[0] is None)):
+        if nodes(node, "comments")[1] and (kind == PULL or board_text(node) is None or NEEDS_HUMAN in names_of(node)):
             out.append("comments")
     except (Unread, *STRANGE):
         pass
@@ -366,11 +417,77 @@ def shortfall(node, kind):
     return out
 
 
-def fill(gh, repo, items):
-    """Reads what the first pages left short, in one query for all of them,
-    again while something is. ITEMS: {number: (kind, node)}. What cannot be
-    read stays unread, with why."""
-    more = {}
+class Named:
+    """What the items read name and is not at hand, for the one query that
+    reads it: the NUMBERS of items, WHOLE or only whether each is closed; the
+    COMMITS whose own change says if a review read an empty range; and the
+    LANE's issues, when one of them was read alone."""
+
+    def __init__(self, whole):
+        self.whole, self.numbers, self.commits, self.lane = whole, set(), set(), False
+
+    def asked(self):
+        """The fields that ask for it all."""
+        issue, pull = NAMED_WHOLE if self.whole else NAMED_LEAN
+        out = []
+        for n in sorted(self.numbers)[:NAMED_CAP]:
+            out.append(f"named{n}: issueOrPullRequest(number: {n}) {{ __typename ... on Issue {{ {issue} }} ... on PullRequest {{ {pull} }} }}")
+            out.append(f"seals{n}: " + RECEIPT % json.dumps(f"{receipts.BRANCH}:issues/{n}"))
+        out += [f"commit{sha}: " + RANGE % json.dumps(sha) for sha in sorted(self.commits)[:NAMED_CAP]]
+        return out + ([LANE] if self.lane else [])
+
+    def given(self, repository, repo):
+        """{"others": {number: the item}, "commits": {sha: the commit},
+        "lane": the lane's issues} from what GitHub answered, or from the
+        Unread it did not; each one that was not read is one too."""
+        def taken(name):
+            try:
+                found = at(repository, name)
+                return found if found is not None else Unread(f"GitHub gave no `{name}`")
+            except Unread as why:
+                return why
+        others = {}
+        for n in self.numbers:
+            others[n] = taken(f"named{n}")
+            if n not in sorted(self.numbers)[:NAMED_CAP]:
+                others[n] = Unread(f"more than {NAMED_CAP} items are named: #{n} was not read")
+            put_seals(others[n], lambda n=n: at(repository, f"seals{n}"))
+            closing_pulls(others[n], repo)
+        return {"others": others, "commits": {sha: taken(f"commit{sha}") for sha in self.commits},
+                "lane": taken("lane") if self.lane else None}
+
+
+def named_by_items(items, repo, whole):
+    """What ITEMS ({number: (kind, node)}) name that is not among them."""
+    out = Named(whole)
+    for number, (kind, node) in items.items():
+        def put(read):
+            try:
+                n = read()
+            except (Unread, *STRANGE):
+                return None  # The fact that asks for it says why it is not told.
+            if isinstance(n, int) and not isinstance(n, bool) and 0 < n < 2 ** 31 and n not in items:
+                out.numbers.add(n)
+            return n
+        if kind == PULL:
+            put(lambda: issue_of(node, repo))
+            try:
+                if range_asked(node):
+                    out.commits.add(text(node, "headRefOid"))
+            except (Unread, *STRANGE):
+                pass
+        elif kind == ISSUE:
+            put(lambda: core_holder(node))
+            if put(lambda: dependabots(node)) and whole:
+                out.lane = True
+    return out
+
+
+def fill(gh, repo, items, named):
+    """Reads what the first pages left short, and what is NAMED, in one query
+    for all of them, again while a list is short. ITEMS: {number: (kind,
+    node)}. What cannot be read stays unread, with why. What NAMED gives."""
+    more, given = {}, named.given({}, repo)
     for number, (kind, node) in items.items():
         for what in shortfall(node, kind):
             conn = node["comments"] if what == "comments" else rollup_of(node)["contexts"]
@@ -380,10 +497,11 @@ def fill(gh, repo, items):
                 continue
             if cursor and total:
                 more[(number, what)] = {"conn": conn, "cursor": cursor, "node": node, "got": [], "left": total - len(conn["nodes"])}
+    asked_too = named.asked()
     for _ in range(REST_ROUNDS):
-        if not more:
-            return
-        asked, variables, types = [], {}, ""
+        if not more and not asked_too:
+            return given
+        asked, variables, types = list(asked_too), {}, ""
         for (number, what), one in more.items():
             key = f"{what}{int(number)}"
             variables[key], types = one["cursor"], types + f", ${key}: String"
@@ -393,13 +511,14 @@ def fill(gh, repo, items):
                              f"... on PullRequest {{ comments{page} {{ pageInfo {{ hasNextPage endCursor }} {COMMENT} }} }} }}")
             else:
                 asked.append(f"{key}: pullRequest(number: {int(number)}) {{ commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ contexts{page} {{ {CHECKS} }} }} }} }} }} }}")
-        owner, _, name = repo.partition("/")
         try:
-            data = ask(gh, WHERE % (types, "\n".join(asked)), {"owner": owner, "name": name, **variables})
+            data = ask(gh, WHERE % (types, "\n".join(asked)), {**owner_name(repo), **variables})
         except Unread as why:
             for one in more.values():
                 one["conn"]["unread"] = why
-            return
+            return named.given(why, repo) if asked_too else given
+        if asked_too:
+            given, asked_too = named.given(at_or_why(data, "repository"), repo), []
         for (number, what), one in list(more.items()):
             conn = one["conn"]
             try:
@@ -428,6 +547,14 @@ def fill(gh, repo, items):
             conn["unread"] = Unread("more of it exist than were read") if one["left"] > 0 else None
             conn["pageInfo"] = {}
             del more[(number, what)]
+    return given
+
+
+def at_or_why(node, key):
+    try:
+        return at(node, key)
+    except Unread as why:
+        return why
 
 
 # --- the repository's own -----------------------------------------------------------------
@@ -447,9 +574,70 @@ def test_identity(repo):
     return login if login and deciders.test_identity_refused(login, login, deciders.kinds_of(repo)) else ""
 
 
-def around_of(repository, repo):
+@functools.lru_cache(maxsize=1)
+def engine():
+    """scripts/autopilot.py, whose pure functions answer what today's engine
+    answers already; loaded once, and only when facts are read."""
+    return receipts._autopilot()
+
+
+@functools.lru_cache(maxsize=1)
+def engine_commit():
+    """The commit of the engine these scripts are of, "" when it cannot be
+    told: the one in force, as the boards name it."""
+    try:
+        out = subprocess.run(["git", "-C", HERE, "rev-parse", "HEAD"], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return out.stdout.strip() if out.returncode == 0 else ""
+
+
+@functools.lru_cache(maxsize=None)
+def policy_read(*_):
+    return engine().autonomy.policy_in_force()
+
+
+def policy_in_force():
+    """policy/autonomy.yml, with the repository's own where the caller gives
+    it (autonomy.py's REPO_AUTONOMY), or Unread."""
+    try:
+        return policy_read(*(os.environ.get(k) for k in ("ORG_AUTONOMY", "REPO_AUTONOMY", "GITHUB_REPOSITORY")))
+    except (Exception, SystemExit) as err:  # noqa: BLE001 — a policy that cannot be read is no policy
+        return Unread(f"policy/autonomy.yml could not be read: {short(err)}")
+
+
+@functools.lru_cache(maxsize=1)
+def gate():
+    """(check, app) of the engine's merge verdict (org.yml)."""
+    return engine().verdict_identity()
+
+
+def main_checks(repository):
+    """({key of a check: `red`, `green` or `runs`} at the default branch's
+    head, why there are more or None): the newest run of each, of that
+    branch's own events alone (MAIN_EVENTS): GitHub files a pull request's
+    `workflow_run` under that head too (#1827)."""
+    rollup = at(repository, "defaultBranchRef", "target", "statusCheckRollup")
+    if rollup is None:
+        if at(repository, "defaultBranchRef") is None:
+            raise Unread("the default branch could not be read")
+        return {}, None
+    found, more = nodes(rollup, "contexts")
+    newest = {}
+    for one in map(check_of, found):
+        if one["event"] is not None and one["event"] not in engine().MAIN_EVENTS:
+            continue
+        if one["key"] not in newest or (one["begun"] or "") >= (newest[one["key"]]["begun"] or ""):
+            newest[one["key"]] = one
+    # One cancelled there says nothing of the change.
+    return {key: "runs" if not one["done"] else "red" if one["red"] and one["how"] not in ("CANCELLED", "STALE") else "green" for key, one in newest.items()}, more
+
+
+def around_of(repository, repo, now):
     """What every fact of REPO may need beside the item: who decides there,
-    its CODEOWNERS and its collaborators, each Unread when it was not read."""
+    its CODEOWNERS and its collaborators, its default branch and what is red
+    there, the policy and the engine in force, each Unread when it was not
+    read; and NOW."""
     def tried(read):
         try:
             return read()
@@ -473,7 +661,18 @@ def around_of(repository, repo):
         for i in range(len(at(found, "edges") or [])):
             roles[(text(found, "edges", i, "node", "login") or "").lower()] = (text(found, "edges", i, "permission") or "").lower()
         return roles, bool((at(found, "pageInfo") or {}).get("hasNextPage"))
-    return {"repo": repo, "value": who_decides(repo), "owners": tried(owners), "roles": tried(roles), "test identity": tried(lambda: test_identity(repo))}
+    return {"repo": repo, "value": who_decides(repo), "owners": tried(owners), "roles": tried(roles), "test identity": tried(lambda: test_identity(repo)),
+            "default": tried(lambda: text(repository, "defaultBranchRef", "name")), "main": tried(lambda: main_checks(repository)),
+            "policy": policy_in_force(), "now": stamp(now), "others": {}, "commits": {}, "lane": None}
+
+
+def other(around, number):
+    """The item NUMBER, which the fact's own item names: among those read, or
+    read by its number. Raises when it was not read."""
+    found = at(around, "others").get(number)
+    if found is None:
+        raise Unread(f"#{number} was not read")
+    return at({"it": found}, "it")
 
 
 def whole_text(blob, what):
@@ -593,6 +792,10 @@ def ref(node, repo):
     return number if home.lower() == repo.lower() else f"{home}#{number}"
 
 
+def epoch(now):
+    return datetime.datetime.fromisoformat(re.sub(r"[zZ]$", "+00:00", stamp(now))).timestamp()
+
+
 def iso(seconds):
     return datetime.datetime.fromtimestamp(int(seconds), datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -611,6 +814,109 @@ def head_of(node):
     commits = every(node, "commits")
     committed = text(commits[-1], "commit", "committedDate") if commits and text(commits[-1], "commit", "oid") == head else None
     return head, committed
+
+
+def after(node, since):
+    """(the comments written after SINCE, why some of them may be among those
+    not read, or None)."""
+    found, more = nodes(node, "comments")
+    if more:
+        last = found[-(node["comments"].get("last") or 0):] if node["comments"].get("last") else []
+        # The last window reaches back past SINCE: the gap is all older.
+        if last and (text(last[0], "createdAt") or "") <= since:
+            more = None
+    return [c for c in found if (text(c, "createdAt") or "") > since], more
+
+
+def answered(node, around, since):
+    """When somebody who decides here answered on the item after SINCE, or
+    None. A command that asks for something else (`/coauthor`) is no answer.
+    Raises when that cannot be told."""
+    if since is None:
+        raise Unread("since when it waits for an answer could not be read")
+    found, more = after(node, since)
+    for one in reversed(found):
+        who, said = account(one, "author") or {}, (text(one, "body") or "").lstrip()
+        if who.get("__typename") != "User" or (said.startswith("/") and engine().more_hint(said) is None):
+            continue
+        if decides(node, around, who["login"], "answer"):
+            return text(one, "createdAt")
+    if more:
+        raise Unread(f"whether somebody answered could not be told: {more}")
+    return None
+
+
+def issue_of(node, repo):
+    """Which one issue a pull request is for: GitHub's link, else the one its
+    body and its branch both name (autopilot.py closing_refs); None with
+    none."""
+    found, more = nodes(node, "closingIssuesReferences")
+    refs = [ref(one, repo) for one in found]
+    if refs:
+        return next((n for n in refs if isinstance(n, int)), refs[0])
+    if more:
+        raise more
+    author = account(node, "author")
+    named = engine().closing_refs({"closingIssuesReferences": [], "author": author if is_bot(author) else None, "labels": names_of(node), "body": text(node, "body"),
+                                   "headRefName": text(node, "headRefName"), "isCrossRepository": flag(node, "isCrossRepository")})
+    return named[0]["number"] if named else None
+
+
+def core_holder(node):
+    """The item an issue's board says it waits for on the engine's core."""
+    waits = board(node).get("core_wait")
+    if not waits:
+        return None
+    if isinstance(waits, bool) or not re.fullmatch(r"[0-9]{1,9}", str(waits)):
+        raise Unread("its board does not say which item holds the core")
+    return int(waits)
+
+
+def dependabots(node):
+    """The pull request of Dependabot's a lane's issue is for: the mark
+    counts only in an issue the App opened."""
+    if not is_bot(account(node, "author")):
+        return None
+    found = engine().dependabot_of(text(node, "body"))
+    return found[0] if found else None
+
+
+def range_asked(node):
+    """Whether the review at the head may have judged an empty range, as the
+    board and the record say it: only then its commit is read."""
+    record, state = record_at(node)[0], board(node)
+    return bool(record) and engine().empty_range_verdict(state, record, None, text(node, "headRefOid")) == "unread" and record.get("mode") == "incremental"
+
+
+def check_of(one):
+    """A check of a rollup: its name, its key (the workflow or the App, and
+    the name), whether it ended and red, how, when, and its run."""
+    if text(one, "__typename") == "StatusContext":
+        name, state, when = text(one, "context"), text(one, "state"), text(one, "createdAt")
+        done = state not in ("PENDING", "EXPECTED")
+        return {"name": name, "key": ("", name), "done": done, "red": done and state != "SUCCESS", "how": state, "begun": when, "ended": when if done else None,
+                "run": None, "event": None, "created": None, "app": None}
+    name, done, how = text(one, "name"), text(one, "status") == "COMPLETED", text(one, "conclusion")
+    run, app = table(one, "checkSuite", "workflowRun"), text(one, "checkSuite", "app", "slug")
+    flow = text(run, "workflow", "name") if run else app or ""
+    return {"name": name, "key": (flow, name), "done": done, "red": done and how not in GREEN, "how": how, "begun": text(one, "startedAt"),
+            "ended": text(one, "completedAt") if done else None, "run": (flow, number_at(run, "runNumber")) if run else None,
+            "event": text(run, "event") if run else None, "created": text(one, "checkSuite", "createdAt"), "app": app}
+
+
+def judged(name):
+    """Which part of the engine the check NAME is the answer of, or `others`."""
+    caller, _, job = str(name).rpartition(" / ")
+    return JUDGED.get(job, "others") if bool(caller) == (job in CALLED) else "others"
+
+
+def own_red(node):
+    """(the red checks of the change's own at the head, why there are more
+    checks than were read, or None)."""
+    rollup = rollup_of(node)
+    found, more = ([], None) if rollup is None else nodes(rollup, "contexts")
+    red = [one for one in map(check_of, found) if one["red"]]
+    return [one for one in red if judged(one["name"]) == "others"], more
 
 
 # --- the facts ----------------------------------------------------------------------------------
@@ -735,30 +1041,51 @@ def fact_accepted_by_decider(node, around):
         raise Unread("who added `accepted` could not be read")
     if how == "label":
         return "no", {"how": how, "by": who}, since
+    return "yes" if decides(node, around, who, "accepted") else "no", {"how": how, "by": who}, since
+
+
+def decides(node, around, who, action):
+    """Whether WHO may do ACTION on the item, as deciders.py says: raises
+    when it cannot be told."""
     value, owners, files, more, acceptor = at(around, "value"), None, [], None, ""
     if value == "codeowners":
         owners = at(around, "owners")
         if owners is not None:
             files, more = touched(node)
     elif value == "acceptor":
-        acceptor = str((at(node, "seals")["prd"] or {}).get("accepted_by") or "")
+        acceptor = str((at(sealed_of(node, around), "seals")["prd"] or {}).get("accepted_by") or "")
         acceptor = "" if acceptor.startswith("policy") and " " in acceptor else acceptor
     if who.lower() == at(around, "test identity").lower():
-        return "no", {"how": how, "by": who}, since
+        return False
     roles, cut = at(around, "roles")
     role = roles.get(who.lower())
     if role is None and cut:
         raise Unread(f"@{who}'s permission was not among those read")
-    said = deciders.decide(value, "accepted", who, role or "none", owners, files, acceptor)
+    said = deciders.decide(value, action, who, role or "none", owners, files, acceptor)
     if not said["ok"] and more and role in deciders.WRITE:
         raise more
-    return "yes" if said["ok"] else "no", {"how": how, "by": who}, since
+    return said["ok"]
+
+
+def sealed_of(node, around):
+    """The issue whose seals are the item's: itself, or the one a pull
+    request is for."""
+    if "headRefOid" not in node:
+        return node
+    number = issue_of(node, around["repo"])
+    if not isinstance(number, int):
+        raise Unread("the issue it is for could not be told, nor who accepted it")
+    return other(around, number)
 
 
 def touched(node):
-    """(the files the issue's change touches, why there are more or None), as
-    deciders.py counts them: its open pull request's when the autopilot
-    opened it, else its Spec's while the Spec's seal covers it."""
+    """(the files the item's change touches, why there are more or None), as
+    deciders.py counts them: a pull request's own; an issue's open pull
+    request's when the autopilot opened it, else its Spec's while the Spec's
+    seal covers it."""
+    if "headRefOid" in node:
+        files, more = nodes(node, "files")
+        return [text(f, "path") for f in files], more
     pulls = every(node, "closedByPullRequestsReferences")
     if pulls and is_bot(account(pulls[-1], "author")):
         files, more = nodes(pulls[-1], "files")
@@ -842,7 +1169,7 @@ def fact_autopilots(node, around):
 
 
 def fact_draft(node, around):
-    return yes_no(flag(node, "isDraft"))
+    return yes_no(flag(node, "isDraft"), None, head_of(node)[1])
 
 
 def fact_fork(node, around):
@@ -996,7 +1323,397 @@ def fact_dropped(node, around):
     events = nodes(node, "queue")[0]
     if not events or text(events[-1], "__typename") != "RemovedFromMergeQueueEvent" or flag(node, "merged") or flag(node, "isInMergeQueue"):
         return "no", None, None
-    return "yes", {"reason": short(text(events[-1], "reason"), 80) or None, "by": (account(events[-1], "actor") or {}).get("login")}, text(events[-1], "createdAt")
+    since, head, state = text(events[-1], "createdAt"), text(node, "headRefOid"), board(node)
+    # What the engine wrote once it read the group's run: a round asked for
+    # (`queue_fix`), or put back as no check of its own failed (`queue_back`).
+    fix, back = (state.get(k) if isinstance(state.get(k), dict) else {} for k in ("queue_fix", "queue_back"))
+    whose = "own" if fix.get("head") == head and fix.get("at") == since else "other" if back.get("head") == head and str(back.get("at") or "") >= since else None
+    untaken = engine().drop_untaken(state.get("queue_answered"), fix, head, since, epoch(at(around, "now")))
+    return "yes", {"reason": short(text(events[-1], "reason"), 80) or None, "by": (account(events[-1], "actor") or {}).get("login"),
+                   "check": whose, "untaken": untaken}, since
+
+
+# --- what today's passes look for, one by one (#2059)
+
+def last_stop(node):
+    """The text of the engine's last stop on the item, "" with none."""
+    found, more = bot_comments(node, engine().STOP)
+    if more and not any(found[-1] is one for one in node["comments"]["nodes"][-(node["comments"].get("last") or 0):] if found):
+        raise Unread(f"its last stop was not found: {more}")
+    return text(found[-1], "body") if found else ""
+
+
+def fact_stop_over(node, around):
+    """Whether the engine's own stop no longer stands: a person's label is
+    theirs to take off, and is never over."""
+    on, actor, since = label(node, NEEDS_HUMAN)
+    if not on:
+        return "no", None, None
+    if actor is None:
+        raise Unread(f"who added `{NEEDS_HUMAN}` could not be read")
+    if not is_bot(actor):
+        return "no", "a person added it", since
+    state, head = board(node), text(node, "headRefOid") if "headRefOid" in node else None
+    if state.get("answered_stop"):
+        return "yes", "answered", state["answered_stop"] if isinstance(state["answered_stop"], str) else None
+    when = answered(node, around, since)
+    if when:
+        return "yes", "answered", when
+    here = {k: bool(head) and state.get(f"{k}_head") == head for k in ("setup_stop", "limit_rerun")}
+    setup = bool(state.get("setup_stop")) and here["setup_stop"]
+    by = state.get("setup_stop_ref") if setup else state.get("stop_ref") if state.get("stop_kind") in engine().ENGINE_STOPS else None
+    if by:
+        if not engine_commit():
+            raise Unread("the engine in force could not be told")
+        if by != engine_commit():
+            return "yes", "older", None
+    if setup or here["limit_rerun"]:
+        return "yes", "setup", None
+    if engine().stale_stop(last_stop(node)):
+        return "yes", "limit", None
+    return "no", "it stands", since
+
+
+def fact_complete(node, around):
+    on, _, since = label(node, INCOMPLETE)
+    if not on:
+        return "yes", None, None
+    when = answered(node, around, since)
+    return ("no", "answered", when) if when else ("no", "waiting", since)
+
+
+def fact_core(node, around):
+    number = core_holder(node)
+    if number is None or not holds_core(other(around, number), around):
+        return "no", None, None
+    return "yes", {"item": number}, None
+
+
+def holds_core(holder, around):
+    """Whether the item an issue waits for still holds the core, as
+    autopilot.py core_others weighs it: a pull request by core_can_move, an
+    issue that goes first while it is open and no person has it."""
+    if flag(holder, "closed"):
+        return False
+    labels = names_of(holder)
+    if NEEDS_HUMAN in labels:
+        return False
+    if "merged" not in holder:
+        return True
+    issues, more = nodes(holder, "closingIssuesReferences")
+    if not issues:
+        if more:
+            raise more
+        return True
+    issue, number = issues[0], ref(issues[0], around["repo"])
+    if flag(issue, "closed"):
+        return False
+    if "labels" not in issue:
+        if not isinstance(number, int):
+            return True  # Another repository's: nothing says it cannot move.
+        issue = other(around, number)
+    found, more = nodes(issue, "blockedBy")
+    blocked = any(not flag(b, "closed") for b in found)
+    if more and not blocked:
+        raise more
+    return engine().core_can_move(flag(holder, "isDraft"), names_of(issue), engine().policy_lane_labels(at(around, "policy")), blocked, labels)
+
+
+def fact_split(node, around):
+    split = board(node).get("split")
+    if not engine().split_has_parts(split):
+        return "no", None, None
+    parts = split.get("parts") or []
+    left = [p for p in parts if at(p, "state") not in ("merged", "dropped")]
+    if left and not split.get("private"):
+        # The board says it once its hourly pass has read the parts.
+        found, more = nodes(node, "subIssues")
+        closed = {str(ref(one, around["repo"])) for one in found if flag(one, "closed")}
+        home = around["repo"].lower()
+        left = [p for p in left if (str(p.get("number")) if str(p.get("repo") or "").lower() in ("", home) else f"{p.get('repo')}#{p.get('number')}") not in closed]
+    # Of parts in private repositories a public board does not say how many.
+    return "yes", "open" if left or split.get("private") or not parts else "done", None
+
+
+def own_named(node, around):
+    """(the autopilot's pull requests whose body and branch both name the
+    issue, open or not; when the issue was last opened again; why more may
+    exist, or None). Anybody can write `Closes #n`: only the App's, of this
+    repository, counts. An entry GitHub gives empty is of a repository that
+    cannot be seen, and never the autopilot's."""
+    number, conn, out, again = number_at(node, "number"), at(node, "mentions"), {}, ""
+    found = at(conn, "nodes")
+    if found is None:
+        raise Unread("who names it could not be read")
+    for i in range(len(found)):
+        one = at(found, i)
+        if one is None:
+            continue
+        if text(one, "__typename") == "ReopenedEvent":
+            again = max(again, text(one, "createdAt") or "")
+            continue
+        pull = table(one, "source")
+        if pull is None or text(pull, "__typename") != "PullRequest" or (text(pull, "repository", "nameWithOwner") or "").lower() != around["repo"].lower():
+            continue
+        author = account(pull, "author")
+        if is_bot(author) and engine().closing_refs({"closingIssuesReferences": [], "author": author, "labels": [AUTOPILOT], "body": text(pull, "body"),
+                                                     "headRefName": text(pull, "headRefName"), "isCrossRepository": flag(pull, "isCrossRepository")}) == [{"number": number}]:
+            out[number_at(pull, "number")] = pull
+    more = flag(conn, "pageInfo", "hasPreviousPage")
+    return [out[n] for n in sorted(out)], again, Unread("more items name it than were read") if more else None
+
+
+def fact_named_by(node, around):
+    found, again, more = own_named(node, around)
+    linked = {ref(p, around["repo"]) for p in nodes(node, "closedByPullRequestsReferences")[0]}
+    now = [p for p in found if not flag(p, "closed") and p["number"] not in linked]
+    if now:
+        return "yes", {"now": "open", "item": now[0]["number"]}, text(now[0], "createdAt")
+    # Merged into another branch, or before the issue was opened again, it
+    # did not end it (autopilot.py close_unlinked_step).
+    done = [p for p in found if flag(p, "merged") and (text(p, "mergedAt") or "") >= again and text(p, "baseRefName") == at(around, "default")]
+    if done:
+        return "yes", {"now": "merged", "item": done[-1]["number"]}, text(done[-1], "mergedAt")
+    if more:
+        raise more
+    return "no", None, None
+
+
+def fact_closed_by_person(node, around):
+    found, _, more = own_named(node, around)
+    if any(not flag(p, "closed") for p in found) or any(is_bot(account(p, "author")) for p in nodes(node, "closedByPullRequestsReferences")[0]):
+        return "no", None, None
+    number = number_at(node, "number")
+    pulls = [{"number": p["number"], "body": text(p, "body"), "state": "CLOSED", "mergedAt": text(p, "mergedAt"), "closedAt": text(p, "closedAt")} for p in found]
+    held = engine().closed_hold(pulls, number, [], (), ())
+    if held is None:
+        if more:
+            raise more
+        return "no", None, None
+    if held["at"]:
+        since = [e for e in nodes(node, "events")[0] if text(e, "__typename") == "LabeledEvent" and text(e, "label", "name") == ACCEPTED and (text(e, "createdAt") or "") > held["at"]]
+        for one in since:
+            who = account(one, "actor") or {}
+            if who.get("__typename") == "User" and decides(node, around, who["login"], "accepted"):
+                return "no", None, None
+        if answered(node, around, held["at"]):
+            return "no", None, None
+    return "yes", {"item": held["pr"]}, held["at"]
+
+
+def fact_dependabot(node, around):
+    number = dependabots(node)
+    if number is None:
+        return "no", None, None
+    pull = other(around, number)
+    if "merged" not in pull:
+        raise Unread(f"#{number} is no pull request")
+    if flag(pull, "merged"):
+        return "yes", {"now": "merged", "item": number}, text(pull, "closedAt")
+    group = lambda one: engine().dependabot_group_key(engine().dependabot_issue_branch(text(one, "body")))  # noqa: E731
+    mine = number_at(node, "number")
+    if group(node):
+        if at(around, "lane") is None:
+            raise Unread("the lane's other issues were not read")
+        older = [n for n in (number_at(one, "number") for one in every(around, "lane") if dependabots(one) and group(one) == group(node)) if n < mine]
+        if older:
+            return "yes", {"now": "duplicate", "item": min(older)}, None
+    return "yes", {"now": "closed" if flag(pull, "closed") else "open", "item": number}, None
+
+
+def fact_sync(node, around):
+    author = account(node, "author")
+    return yes_no(is_bot(author) and engine().sync_branch({"isCrossRepository": flag(node, "isCrossRepository"), "author": author, "headRefName": text(node, "headRefName")},
+                                                          at(around, "policy")))
+
+
+def fact_names_issue(node, around):
+    number = issue_of(node, around["repo"])
+    return yes_no(number is not None, number)
+
+
+def fact_issue_accepted(node, around):
+    number = issue_of(node, around["repo"])
+    if number is None:
+        return "no", {"item": None, "why": "it names no issue"}, None
+    if not isinstance(number, int):
+        raise Unread(f"{number} is another repository's: who accepted it is not read here")
+    issue = other(around, number)
+    if "merged" in issue:
+        raise Unread(f"#{number} is no issue")
+    if flag(issue, "closed"):
+        return "no", {"item": number, "why": "closed"}, text(issue, "closedAt")
+    state, how, since = fact_accepted_by_decider(issue, around)
+    if state != "yes":
+        return state, {"item": number, "why": "who accepted it does not decide here" if how and state == "no" else "not accepted"}, since
+    return "yes", {"item": number, "waited": engine().asks_accepted(board(node).get("waits"))}, since
+
+
+def fact_criteria(node, around):
+    done, total = engine().progress(text(node, "body") or "")
+    return "yes" if total and done == total else "no", {"done": done, "total": total}, None
+
+
+def counts(node, around):
+    """(the runs that count and their cap, the fix rounds and theirs, the
+    rounds for a drop and theirs, the board), from the board and the policy."""
+    state, policy, eng = board(node), at(around, "policy"), engine()
+    whole = lambda n: n if isinstance(n, int) and not isinstance(n, bool) else 0  # noqa: E731
+    return ((eng.run_numbers(state)[1], eng.runs_cap(policy.get("autopilot-runs", 5), state)), (whole(state.get("rounds")), int(policy.get("autopilot-rounds", 3))),
+            (whole(state.get("queue_rounds")), int(policy.get("autopilot-queue-rounds", 2))), state)
+
+
+def left(on, done, cap):
+    return "yes" if on else "no", {"done": done, "cap": cap}, None
+
+
+def fact_runs(node, around):
+    done, cap = counts(node, around)[0]
+    return left(done < cap, done, cap)
+
+
+def fact_rounds(node, around):
+    _, (done, cap), _, state = counts(node, around)
+    return left(engine().rounds_left(state, cap), done, cap)
+
+
+def fact_drop_rounds(node, around):
+    """A drop's round counts apart, then as a fix round (#1736)."""
+    (runs, most), (_, rounds), (done, cap), state = counts(node, around)
+    return left(engine().queue_round(state, rounds, cap, runs, most) is not None, done, cap)
+
+
+def fact_failure(node, around):
+    red, more = own_red(node)
+    if not red:
+        if more:
+            raise more
+        return "no", None, None
+    state, head = board(node), text(node, "headRefOid")
+    aged = iso(epoch(at(around, "now")) - RUN_AGAIN_DAYS * 86400)
+    refused = state.get("rerun_too_old") if isinstance(state.get("rerun_too_old"), dict) else {}
+    refused = (refused.get("checks") or []) if refused.get("head") == head else []
+    limited = (state.get("api_limit_checks") or []) if state.get("api_limit_head") == head else []
+    setup = (state.get("setup_stop") and state.get("setup_stop_head") == head) or state.get("limit_rerun_head") == head
+
+    def cause(one):
+        if (one["created"] and one["created"] <= aged) or one["name"] in refused:
+            return "old"
+        if one["name"] in limited:
+            return "limit"
+        if setup and one["name"].startswith(engine().TEST_FIRST_JOB):
+            return "setup"
+        if stopped(one) or any(stopped(c) and c["run"] == one["run"] and c["ended"] and one["begun"] and c["ended"] <= one["begun"] for c in red if one["run"]):
+            # Itself, or a job that gathers others and began once one of its
+            # run had been cancelled (#1448).
+            return "cancelled"
+        return "own"
+    why = min(map(cause, red), key=CAUSES.index)
+    if more and why not in CAUSES[:2]:
+        raise more
+    value = {"why": why, "checks": sorted({one["name"] for one in red})}
+    if why == "limit":
+        reset = state.get("api_limit_reset")
+        if isinstance(reset, bool) or not re.fullmatch(r"[0-9]{1,12}", str(reset or "")) or not int(reset):
+            raise Unread("the rate limit on its board has no reset")
+        value["reset"] = iso(reset)
+    return "yes", value, max([one["ended"] for one in red if one["ended"]], default=None)
+
+
+def stopped(one):
+    return str(one["how"] or "").lower() in (*engine().CANCELLED_CONCLUSIONS, "stale")
+
+
+def fact_main_red(node, around):
+    red, more = own_red(node)
+    if not red:
+        if more:
+            raise more
+        return "no", None, None
+    main, short_of = at(around, "main")
+    there = [main.get(one["key"]) for one in red]
+    if "green" in there or (None in there and not short_of):
+        return "no", None, None
+    if more or None in there:
+        raise more or short_of
+    names = sorted({one["name"] for one in red})
+    return "pending" if "runs" in there else "yes", names, None
+
+
+def fact_verdict(node, around):
+    """What the engine's merge verdict says at the head: dilux-gate's own
+    check, never a namesake's."""
+    name, app = gate()
+    rollup = rollup_of(node)
+    found, more = ([], None) if rollup is None else nodes(rollup, "contexts")
+    checks = [check_of(one) for one in found]
+    mine = [one for one in checks if name and one["name"] == name and one["app"] == app]
+    if not mine:
+        if more and name:
+            raise more
+        return "yes", "none", None
+    last = max(mine, key=lambda one: one["begun"] or "")
+    others = [one for one in checks if one not in mine]
+    if not last["done"]:
+        if any(not one["done"] for one in others):
+            return "yes", "it runs, and so do other checks", None
+        if more:
+            raise more
+        return "pending", None, last["begun"]
+    if not last["red"]:
+        return "yes", None, last["ended"]
+    state = board(node)
+    kind = engine().fixable_refusal(state.get("verdict_refused_why")) if state.get("verdict_refused_head") == text(node, "headRefOid") else ""
+    if kind:
+        return "no", {"why": "fixable", "kind": kind}, last["ended"]
+    if any((one["ended"] or "") > (last["ended"] or "") for one in others if judged(one["name"]) == "others"):
+        return "no", {"why": "old"}, last["ended"]
+    if more:
+        raise more
+    return "no", {"why": "person"}, last["ended"]
+
+
+def fact_judged(node, around):
+    """Whether the review at the head judged all there is now."""
+    record, comment, cut = record_at(node)
+    if record is None or cut:
+        more = nodes(node, "comments")[1]
+        if record is None and more:
+            raise Unread(f"the review's verdict was not found: {more}")
+        return "pending", None, head_of(node)[1]
+    eng, head, since = engine(), text(node, "headRefOid"), text(comment, "updatedAt")
+    if range_asked(node):
+        commit = at(at(around, "commits"), head)
+        changed, parents = number_at(commit, "changedFilesIfAvailable"), number_at(commit, "parents", "totalCount")
+        if changed is None or parents is None:
+            raise Unread("what its head commit changes could not be read")
+        if eng.empty_range_verdict(board(node), record, {"parents": [None] * parents, "files": [None] * changed}, head):
+            return "no", "range", since
+    done, total = eng.progress(text(node, "body") or "")
+    if record.get("criteria") == [] and total and done == total:
+        return "no", "criteria", since
+    # Written at this head, so after its commit.
+    said, more = after(node, head_of(node)[1] or "")
+    seconds = [json_of(raw) for one in said if is_bot(account(one, "author")) and (text(one, "body") or "").startswith(eng.SECOND_MARK)
+               for raw in eng.SECOND_RECORD.findall(text(one, "body"))]
+    seconds = [one for one in seconds if isinstance(one, dict) and one.get("sha") == head]
+    if seconds and all(eng.second_unanswered(one) for one in seconds):
+        return "no", "second", since
+    number = issue_of(node, around["repo"])
+    if isinstance(number, int):
+        seal = at(other(around, number), "seals")["spec"] or {}
+        if since and str(seal.get("at") or "") > since:
+            return "no", "spec", seal["at"]
+    if more:
+        raise Unread(f"whether a second review answered could not be told: {more}")
+    return "yes", None, since
+
+
+def json_of(raw):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
 
 
 Fact = collections.namedtuple("Fact", "of says read")
@@ -1006,6 +1723,7 @@ FACTS = collections.OrderedDict((
     ("open", Fact(BOTH, "it is open; else `closed` or `merged`", fact_open)),
     ("board", Fact(BOTH, "its board can be read (`intact`, or `none` yet); no: it was edited by hand", fact_board)),
     ("needs_human", Fact(BOTH, "a person has it (`needs-human`); value: who added the label", labelled(NEEDS_HUMAN))),
+    ("stop_over", Fact(BOTH, "the engine's own `needs-human` no longer stands; value: `older` (a rule or a set-up of an engine older than the one in force stopped it), `limit` (GitHub's API limit did), `setup` (a \"Test first\" that could not run) or `answered` (by somebody who decides, since); no: a person's label, a stop that stands, or no label", fact_stop_over)),
     ("claimed", Fact(BOTH, "a person claimed it (`claimed`); value: who added the label", labelled(CLAIMED))),
     ("asked", Fact(BOTH, "the autopilot asked a question on it and waits for the answer", fact_asked)),
     ("model_limited", Fact(BOTH, "a job of it waits for the model's usage limit; value: the reset, the job, its run", fact_model_limited)),
@@ -1015,25 +1733,42 @@ FACTS = collections.OrderedDict((
     ("accepted", Fact(ISSUES, "it is accepted; value: how (person, own-bug, lane, label) and by whom; pending: its lane did not answer yet", fact_accepted)),
     ("accepted_by_decider", Fact(ISSUES, "who accepted it decides here (who-decides), or a lane did by policy", fact_accepted_by_decider)),
     ("prd_sealed", Fact(ISSUES, "its PRD is the one sealed (`match`, `changed`, `unsealed`); pending: accepted, its seal not written yet", fact_prd_sealed)),
+    ("complete", Fact(ISSUES, "it is not labelled `incomplete`; no: `waiting`, or `answered` since by somebody who decides", fact_complete)),
     ("spec", Fact(ISSUES, "its Spec is there; value: against its seal (`match`, `changed`, `unsealed`)", fact_spec)),
     ("held", Fact(ISSUES, "a person holds it with no claim: kept for a newcomer, assigned, or their pull request; value: why, by whom", fact_held)),
     ("blocked", Fact(ISSUES, "an issue it depends on is open, or was closed as not planned; value: which", fact_blocked)),
     ("parts_open", Fact(ISSUES, "a sub-issue of it is open; value: which", fact_parts_open)),
+    ("split", Fact(ISSUES, "the engine split it into parts; value: `open`, or `done` once every part merged or was dropped", fact_split)),
+    ("core", Fact(ISSUES, "it waits for the engine's core, and the item its board names still holds it; value: which", fact_core)),
+    ("dependabot", Fact(ISSUES, "a lane's issue for a pull request of Dependabot's; value: `now`, which is `open`, `closed` or `merged`, or `duplicate` when an older issue is for the same group, and which item", fact_dependabot)),
     ("pull_request", Fact(ISSUES, "an open pull request closes it; value: which, the autopilot's or not, a draft or not", fact_pull_request)),
+    ("named_by", Fact(ISSUES, "a pull request of the autopilot's that GitHub did not link names it; value: `now` (`open` or `merged`), and which", fact_named_by)),
+    ("closed_by_person", Fact(ISSUES, "the autopilot's pull request was closed unmerged, and nobody who decides accepted or answered since; value: which", fact_closed_by_person)),
     ("continue_asked", Fact(ISSUES, "the autopilot was asked to go on (`autopilot:continue`); value: by whom", labelled(CONTINUE))),
     ("autopilots", Fact(PULLS, "it is the autopilot's own", fact_autopilots)),
-    ("draft", Fact(PULLS, "it is a draft", fact_draft)),
+    ("sync", Fact(PULLS, "it is a run's of the organisation's sync", fact_sync)),
+    ("draft", Fact(PULLS, "it is a draft; since: its head", fact_draft)),
     ("fork", Fact(PULLS, "its branch is in a fork", fact_fork)),
     ("closes", Fact(PULLS, "it closes an issue; value: which", fact_closes)),
+    ("names_issue", Fact(PULLS, "which one issue it is for: GitHub's link, else the one its body and its branch both name", fact_names_issue)),
+    ("issue_accepted", Fact(PULLS, "that issue is open, and accepted by somebody who decides; value: which, and `waited` when its board asked for that acceptance; no: why", fact_issue_accepted)),
+    ("criteria", Fact(PULLS, "every box of its description is ticked; value: how many are, of how many", fact_criteria)),
+    ("runs", Fact(PULLS, "a run of the autopilot is left; value: those done and the cap", fact_runs)),
+    ("rounds", Fact(PULLS, "a fix round is left; value: those done and the cap", fact_rounds)),
+    ("drop_rounds", Fact(PULLS, "a round for a drop of the merge queue is left; value: those done and the cap", fact_drop_rounds)),
     ("head", Fact(PULLS, "its head commit; value: the SHA", fact_head)),
     ("merge_state", Fact(PULLS, "nothing on its base stops it: neither a conflict nor being behind; value: GitHub's word", fact_merge_state)),
     ("checks_finished", Fact(PULLS, "every check at its head finished; value: those that run", fact_checks_finished)),
     ("checks_green", Fact(PULLS, "every check at its head passed; value: those that failed, or that run", fact_checks_green)),
+    ("failure", Fact(PULLS, "a check of its own is red; value: why (`old`, its run too old to run again; `own`; `limit`, GitHub's, with the reset; `setup`; `cancelled`) and which", fact_failure)),
+    ("main_red", Fact(PULLS, "every red check of its own is red at the default branch's head too, in that branch's own runs; pending: one still runs there", fact_main_red)),
+    ("verdict", Fact(PULLS, "the engine's merge verdict at its head refuses nothing; no: why (`fixable` by a round, `old` when another check ended after it, `person`); pending: it alone has not ended", fact_verdict)),
     ("required_started", Fact(PULLS, "every check and workflow its base requires has a run at its head; pending: one has none; no: GitHub could not start one", fact_required_started)),
     ("review", Fact(PULLS, "the review's verdict at its head does not block; value: its risk and complexity; pending: none there yet", fact_review)),
+    ("judged", Fact(PULLS, "the review at its head judged all there is now; no: `range` (an empty one), `criteria` (none), `second` (no answer of the second review), `spec` (sealed since); pending: no review there yet", fact_judged)),
     ("decision", Fact(PULLS, "the merge decision at its head: yes merges it, no leaves it to a person or failed; pending: none there yet, or it waits", fact_decision)),
     ("queued", Fact(PULLS, "it is in the merge queue", fact_queued)),
-    ("dropped", Fact(PULLS, "the merge queue dropped it and its head did not move since; value: the reason, by whom", fact_dropped)),
+    ("dropped", Fact(PULLS, "the merge queue dropped it and its head did not move since; value: the reason, by whom, whose check failed (`own`, `other`, null when the engine has not read it), and whether the round asked for it was lost (`untaken`)", fact_dropped)),
 ))
 
 
@@ -1080,8 +1815,9 @@ def put_seals(node, read):
 
 
 def read_item(repo, number, gh, now):
-    """The facts of one item, for 1 point. What lies between the first and the
-    last 100 of a long list is not read, and what needs it is unknown."""
+    """The facts of one item, for 1 point, and 1 more when it names another.
+    What lies between the first and the last 100 of a long list is not read,
+    and what needs it is unknown."""
     kind, node, around = None, None, {}
     try:
         data = ask(gh, ITEM, {**owner_name(repo), "number": int(number), "receipts": f"{receipts.BRANCH}:issues/{int(number)}"})
@@ -1089,10 +1825,12 @@ def read_item(repo, number, gh, now):
         if node is None:
             raise Unread(f"GitHub gave no item {int(number)}")
         kind = {"Issue": ISSUE, "PullRequest": PULL}.get(text(node, "__typename"))
-        around = around_of(data["repository"], repo)
+        around = around_of(data["repository"], repo, now)
         put_seals(node, lambda: at(data, "repository", "receipts"))
         closing_pulls(node, repo)
         prepared(node, kind)
+        around.update(fill(gh, repo, {}, named_by_items({int(number): (kind, node)}, repo, True)))
+        around["others"][int(number)] = node
     except Unread as why:
         node = why
     return facts_of(node, kind, around, now)
@@ -1135,7 +1873,7 @@ def read_repository(repo, gh, now):
     when the lists themselves cannot be read."""
     pulls, _ = read_list(gh, repo, PULL, PULLS_A_PAGE, False)
     issues, first = read_list(gh, repo, ISSUE, ISSUES_A_PAGE, True)
-    around = around_of(first, repo)
+    around = around_of(first, repo, now)
     sealed = {}
     if issues:
         # Folders of the `receipts` branch, no list GitHub counts: 1 point.
@@ -1149,11 +1887,30 @@ def read_repository(repo, gh, now):
         closing_pulls(node, repo, pulls)
     if isinstance(sealed, Limited):
         # Nothing more is asked: what was left short stays unknown.
-        gh = None
+        gh = spent
     items = {**{n: (ISSUE, prepared(node, ISSUE)) for n, node in issues.items()}, **{n: (PULL, prepared(node, PULL)) for n, node in pulls.items()}}
-    if gh is not None:
-        fill(gh, repo, items)
+    around.update(fill(gh, repo, items, named_by_items(items, repo, False)))
+    around["others"].update({n: node for n, (_, node) in items.items()})
+    around["lane"] = {"nodes": lane_of(issues)}
     return {n: facts_of(node, kind, around, now) for n, (kind, node) in sorted(items.items())}
+
+
+def spent(args, input=None):
+    """`gh` once GitHub's rate limit answered."""
+    raise RuntimeError("API rate limit exceeded")
+
+
+def lane_of(issues):
+    """The issues of the lane among ISSUES; one that could not be told stays
+    in the list as what was not read."""
+    out = []
+    for _, node in sorted(issues.items()):
+        try:
+            if LANE_LABEL in names_of(node):
+                out.append(node)
+        except (Unread, *STRANGE) as why:
+            out.append(why if isinstance(why, Unread) else Unread("an issue's labels could not be parsed"))
+    return out
 
 
 def read_head(repo, number, gh):
@@ -1170,14 +1927,21 @@ def read_head(repo, number, gh):
 
 def waits(path=WAITS):
     """policy/waits.yml: {"default": minutes, "facts": {name: minutes, `none`
-    or {"after-reset": minutes}}}. ValueError on one it does not know."""
+    or {"after-reset": minutes}}, "tried": {name: minutes}}, the last what a
+    step tried for that fact gets where it is not the fact's own time.
+    ValueError on one it does not know."""
     def minutes(value):
         return isinstance(value, int) and not isinstance(value, bool) and value > 0
     if not os.path.exists(path):
         raise ValueError(f"{path} is not there")
     conf = policy.load_yaml(path)
-    if not isinstance(conf, dict) or set(conf) != {"default", "facts"} or not minutes(conf["default"]) or not isinstance(conf["facts"], dict):
-        raise ValueError(f"{path}: `default` (minutes) and `facts` are what it holds")
+    if isinstance(conf, dict):
+        conf = {"tried": {}, **conf}
+    if not isinstance(conf, dict) or set(conf) != {"default", "facts", "tried"} or not minutes(conf["default"]) or not all(isinstance(conf[k], dict) for k in ("facts", "tried")):
+        raise ValueError(f"{path}: `default` (minutes), `facts` and `tried` are what it holds")
+    for name, value in conf["tried"].items():
+        if name not in FACTS or not minutes(value):
+            raise ValueError(f"{path}: tried: {name}: {value!r}: a fact and its minutes are what it holds")
     for name, value in conf["facts"].items():
         if name not in FACTS:
             raise ValueError(f"{path}: {name} is no fact")

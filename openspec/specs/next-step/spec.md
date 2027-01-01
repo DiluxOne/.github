@@ -10,7 +10,7 @@ What is to be done next for an issue or a pull request is one answer, read from 
 `decide(facts, waits, steps, now)` SHALL give the one next step of an item: the step of the first row of its kind in `ROWS` whose facts all answer as the row asks, and, for a round, why. It SHALL read nothing but what it is given, and write nothing.
 
 #### Scenario: The state of a known bug
-- **GIVEN** the state of a bug recorded in `tests/table/bugs.yml`, with no fact missing to tell it from another
+- **GIVEN** the state of a bug recorded in `tests/table/bugs.yml`, whose facts tell it from any other's
 - **WHEN** the table is asked
 - **THEN** it gives the step that bug's fix gives, or the one its report expected
 - **TEST** tests/workflows/test_table_bugs.py::test_c1_the_table_gives_the_step_the_bugs_fix_gives

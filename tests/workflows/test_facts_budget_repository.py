@@ -1,7 +1,9 @@
 """What reading a whole repository costs (#1984 C10, #2027): 25 open pull
 requests and 50 open issues take 11 GraphQL points at most (C10 asks for 20
 or fewer), and no REST read, for a pull request or for anything; one item
-takes 1. The facts are the same either way.
+takes 1, and 1 more when it names another (#2059): a pull request, whose
+issue's seals can only be asked for once its number is known. The facts are
+the same either way.
 
 The cost is what tests/workflows/fake_github.py adds up, as GitHub documents
 it, of the queries scripts/facts.py really sends."""
@@ -73,12 +75,12 @@ def test_c10_a_busy_repository_takes_eleven_points_and_no_rest():
 
 
 @pytest.mark.parametrize("number", [LATE_BOARD, CLOSED_BY_BOTH, 40, MANY_CHECKS, 1002])
-def test_c10_one_item_takes_one_point_and_says_the_same(number):
+def test_c10_one_item_takes_a_point_and_one_more_for_what_it_names(number):
     mod, world = facts(), busy()
     whole = mod.read_repository(REPO, world.gh, NOW)[number]
     world.points = 0
     assert mod.read_item(REPO, number, world.gh, NOW) == whole
-    assert world.points == 1 and world.rest == []
+    assert world.points == (2 if number > 1000 else 1) and world.rest == []
 
 
 def test_c10_more_items_cost_more_pages_not_a_read_each():
@@ -116,7 +118,7 @@ def test_c10_what_a_first_page_left_short_and_was_not_read_is_unknown():
     found = mod.read_repository(REPO, gh, NOW)
     changed = {(n, name): f["state"] for n, item in found.items() for name, f in item.items() if f != whole[n][name]}
     assert set(changed.values()) == {"unknown"} and {n for n, _ in changed} == {LATE_BOARD, MANY_CHECKS}
-    assert {name for n, name in changed if n == MANY_CHECKS} == {"checks_finished", "checks_green", "required_started"}
+    assert {name for n, name in changed if n == MANY_CHECKS} == {"checks_finished", "checks_green", "failure", "main_red", "required_started", "verdict"}
     # A rate limit ends the read: nothing is asked after it.
     def limited(args, input=None):
         limited.asked += 1

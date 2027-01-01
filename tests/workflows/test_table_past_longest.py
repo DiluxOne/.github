@@ -46,9 +46,12 @@ def fact(state, value=None, since=None):
     return {"state": state, "value": value, "at": stamp(NOW), "since": since and stamp(since)}
 
 
-def limit(name):
-    """(the minutes a wait on NAME may last, whether from a limit's reset)."""
+def limit(name, tried=False):
+    """(the minutes a wait on NAME may last, whether from a limit's reset);
+    TRIED: after a step tried for it, which may have a time of its own."""
     found = longest()["facts"].get(name, longest()["default"])
+    if tried and name in longest()["tried"]:
+        found = longest()["tried"][name]
     return (found["after-reset"], True) if isinstance(found, dict) else (found, False)
 
 
@@ -63,8 +66,9 @@ def written(mod, facts, step, at, was=None):
 def climb(mod, facts, name):
     """What the table says of FACTS as time goes by and nothing changes: each
     step, taken and written, then the fact's longest time and a minute."""
-    minutes, now, steps, said = limit(name)[0], NOW, {}, []
+    now, steps, said = NOW, {}, []
     for _ in range(8):
+        minutes = limit(name, tried=bool(steps) and steps["step"] not in ("wait", "ask"))[0]
         got = mod.decide(facts, longest(), steps, now)
         if got["step"] == "wait":
             # Not a minute before: the wait is the fact's, since the step.
@@ -77,7 +81,8 @@ def climb(mod, facts, name):
                 return said + [got]
         said.append(got)
         steps = written(mod, facts, got["step"], now, steps)
-        early = mod.decide(facts, longest(), steps, now + datetime.timedelta(minutes=minutes - 1))
+        after = limit(name, tried=got["step"] != "ask")[0]
+        early = mod.decide(facts, longest(), steps, now + datetime.timedelta(minutes=after - 1))
         assert (early["step"], early["fact"]) == ("wait", name), (got, early)
     raise AssertionError(f"it never ends: {[g['step'] for g in said]}")
 
@@ -124,7 +129,7 @@ def test_c9_each_step_of_the_engines_own_is_tried_once_then_a_person_is_asked_on
     # What is missing, and since when: the last step tried, or the first wait.
     # A row that acts takes its first step at once.
     acts = bool(steps) and mod.decide(facts, longest(), {}, NOW)["step"] == steps[0]
-    since = NOW + datetime.timedelta(minutes=limit(name)[0] * max(0, len(steps) - (1 if acts else 0)))
+    since = NOW + datetime.timedelta(minutes=(0 if acts or not steps else limit(name)[0]) + limit(name, tried=True)[0] * max(0, len(steps) - 1))
     assert (ask["fact"], ask["since"]) == (name, stamp(since)), ask
     assert "a person was asked" in said[-1]["reason"], said[-1]
 
