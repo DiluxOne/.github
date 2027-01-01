@@ -38,6 +38,12 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **THEN** it prints the step, or the wait and why, and exits 2 on a file or a call it does not know
 - **TEST** tests/workflows/test_table_bugs.py::test_c1_a_developer_passes_a_file_of_facts_and_sees_the_step
 
+#### Scenario: The issue of a pull request is not accepted
+- **GIVEN** a pull request of the autopilot's in any state, whose issue cannot be told, is closed or is not accepted by somebody who decides
+- **WHEN** the table is asked
+- **THEN** the step is a wait for that, and nothing is done on it
+- **TEST** tests/workflows/test_table_waits.py::test_c2_nothing_is_done_on_the_autopilots_own_before_its_issue_is_accepted
+
 #### Scenario: A split parent has every part closed
 - **GIVEN** an issue the engine split into parts, with none of them open
 - **WHEN** the table is asked

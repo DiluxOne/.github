@@ -53,7 +53,7 @@ facts:
   merge_state: 15
   # The merge verdict ends within the hour of the last check it waits for.
   verdict: 60
-  # Spent, nothing gives another by itself: a person is asked at once.
+  # Spent, nothing gives another by itself: a person hears of it soon.
   runs: 15
   rounds: 15
   drop_rounds: 15
@@ -67,6 +67,8 @@ tried:
   # A round for a conflict, or a merge of the base, works as long as any
   # round: not the minutes GitHub has to work the state out.
   merge_state: 180
+  # A round for what the merge verdict refuses, too.
+  verdict: 180
   # What the engine does once a person answered or accepted.
   complete: 120
   issue_accepted: 180

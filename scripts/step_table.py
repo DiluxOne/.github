@@ -259,19 +259,18 @@ ROWS = {
             {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "no", "core": "no"}),
     ],
     PULL: FIRST + [
-        # Of anybody's pull request, before `autopilots`: with no push to a
-        # branch that is not the engine's, a person then finds why. A sync's
-        # own gets a new head first.
+        # Nothing is done on the autopilot's own before its issue is told and accepted.
+        row("wait", "names_issue", "no issue it is for can be told", {**FREE, "autopilots": "yes", "names_issue": "no"}),
+        row("wait", "issue_accepted", "its issue is not accepted", {**FREE, "autopilots": "yes", "names_issue": "yes", "issue_accepted": "no"}),
+        row("start", "issue_accepted", "it waited for its issue to be accepted, and it is", {**MINE, "issue_accepted": "yes:waited"}),
+        # Of anybody's pull request: with no push to a branch that is not the
+        # engine's, a person then finds why. A sync's own gets a new head first.
         row("run-check", "required_started", "GitHub could not start a workflow its base requires",
             {**FREE, "draft": "no", "head": "yes", "merge_state": ("yes", "no:behind"), "required_started": "no", "sync": "no"}),
         row("run-check", "required_started", "GitHub could not start a workflow its base requires",
             {**FREE, "draft": "no", "head": "yes", "merge_state": ("yes", "no:behind"), "required_started": "no", "sync": "yes"}, then=("update",)),
         row("review", "judged", "its review judged an empty range", {**FREE, "autopilots": "no", "sync": "yes", "judged": "no:range"}),
         row("none", "autopilots", "it is not the autopilot's", {**FREE, "autopilots": "no"}),
-        # Nothing is done on it before its issue is told and accepted.
-        row("wait", "names_issue", "no issue it is for can be told", {**FREE, "autopilots": "yes", "names_issue": "no"}),
-        row("wait", "issue_accepted", "its issue is not accepted", {**FREE, "autopilots": "yes", "names_issue": "yes", "issue_accepted": "no"}),
-        row("start", "issue_accepted", "it waited for its issue to be accepted, and it is", {**MINE, "issue_accepted": "yes:waited"}),
         row("start", "stop_over", "somebody who decides answered its stop", {**MINE, **ANSWERED, "draft": "yes"}),
         # The answer gives the round, whatever is spent.
         row("round", "stop_over", "somebody who decides answered its stop", {**OURS, **ANSWERED}, why="answer", then=("start",)),

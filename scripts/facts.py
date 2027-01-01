@@ -624,14 +624,14 @@ def main_checks(repository):
             raise Unread("the default branch could not be read")
         return {}, None
     found, more = nodes(rollup, "contexts")
-    newest = {}
+    last = {}
     for one in map(check_of, found):
         if one["event"] is not None and one["event"] not in engine().MAIN_EVENTS:
             continue
-        if one["key"] not in newest or (one["begun"] or "") >= (newest[one["key"]]["begun"] or ""):
-            newest[one["key"]] = one
+        if one["key"] not in last or (one["begun"] or "") >= (last[one["key"]]["begun"] or ""):
+            last[one["key"]] = one
     # One cancelled there says nothing of the change.
-    return {key: "runs" if not one["done"] else "red" if one["red"] and one["how"] not in ("CANCELLED", "STALE") else "green" for key, one in newest.items()}, more
+    return {key: "runs" if not one["done"] else "red" if one["red"] and one["how"] not in ("CANCELLED", "STALE") else "green" for key, one in last.items()}, more
 
 
 def around_of(repository, repo, now):
@@ -817,15 +817,19 @@ def head_of(node):
     return head, committed
 
 
+def newest(node):
+    """The comments of the last window: those with none unread among them."""
+    last = node["comments"].get("last") or 0
+    return node["comments"]["nodes"][-last:] if last else []
+
+
 def after(node, since):
     """(the comments written after SINCE, why some of them may be among those
     not read, or None)."""
     found, more = nodes(node, "comments")
-    if more:
-        last = found[-(node["comments"].get("last") or 0):] if node["comments"].get("last") else []
-        # The last window reaches back past SINCE: the gap is all older.
-        if last and (text(last[0], "createdAt") or "") <= since:
-            more = None
+    # When the last window reaches back past SINCE, what was not read is older.
+    if more and newest(node) and (text(newest(node)[0], "createdAt") or "") <= since:
+        more = None
     return [c for c in found if (text(c, "createdAt") or "") > since], more
 
 
@@ -1170,7 +1174,8 @@ def fact_autopilots(node, around):
 
 
 def fact_draft(node, around):
-    return yes_no(flag(node, "isDraft"), None, head_of(node)[1])
+    on = flag(node, "isDraft")
+    return yes_no(on, None, head_of(node)[1] if on else None)
 
 
 def fact_fork(node, around):
@@ -1339,7 +1344,7 @@ def fact_dropped(node, around):
 def last_stop(node):
     """The text of the engine's last stop on the item, "" with none."""
     found, more = bot_comments(node, engine().STOP)
-    if more and not any(found[-1] is one for one in node["comments"]["nodes"][-(node["comments"].get("last") or 0):] if found):
+    if more and not (found and any(found[-1] is one for one in newest(node))):
         raise Unread(f"its last stop was not found: {more}")
     return text(found[-1], "body") if found else ""
 
@@ -1409,9 +1414,9 @@ def holds_core(holder, around):
     issue, number = issues[0], ref(issues[0], around["repo"])
     if flag(issue, "closed"):
         return False
+    if not isinstance(number, int):
+        return True  # Another repository's: nothing says it cannot move.
     if "labels" not in issue:
-        if not isinstance(number, int):
-            return True  # Another repository's: nothing says it cannot move.
         issue = other(around, number)
     found, more = nodes(issue, "blockedBy")
     blocked = any(not flag(b, "closed") for b in found)
@@ -1492,8 +1497,9 @@ def fact_closed_by_person(node, around):
             raise more
         return "no", None, None
     if held["at"]:
-        since = [e for e in nodes(node, "events")[0] if text(e, "__typename") == "LabeledEvent" and text(e, "label", "name") == ACCEPTED and (text(e, "createdAt") or "") > held["at"]]
-        for one in since:
+        for one in nodes(node, "events")[0]:
+            if text(one, "__typename") != "LabeledEvent" or text(one, "label", "name") != ACCEPTED or (text(one, "createdAt") or "") <= held["at"]:
+                continue
             who = account(one, "actor") or {}
             if who.get("__typename") == "User" and decides(node, around, who["login"], "accepted"):
                 return "no", None, None

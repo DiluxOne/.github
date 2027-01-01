@@ -151,6 +151,17 @@ def test_c2_no_row_asks_for_an_answer_that_did_not_come():
             assert row.when and all(re.fullmatch("(yes|no)(:[a-z]+)?", asked) for name in row.when for asked in row.when[name]), row
 
 
+@pytest.mark.parametrize("name,value", [("merge_state", ("no", "dirty")), ("merge_state", ("no", "behind")), ("draft", ("yes", None)), ("checks_green", ("no", ["unit"])),
+                                        ("required_started", ("no", ["a.yml"])), ("review", ("no", {"risk": "low"})), ("decision", ("no", "person")),
+                                        ("dropped", ("yes", {"reason": "failed_checks", "by": "q"}))])
+def test_c2_nothing_is_done_on_the_autopilots_own_before_its_issue_is_accepted(name, value):
+    mod = table()
+    for gate in ("issue_accepted", "names_issue"):
+        for state in ("no", *OPEN):
+            facts = item(mod, "pull request", {name: dict(zip(("state", "value"), value)), gate: {"state": state}})
+            assert (ask(mod, facts)["step"], ask(mod, facts)["fact"]) == ("wait", gate), (name, value, state, ask(mod, facts))
+
+
 def test_c6_a_split_parent_never_starts_whole_again():
     """Its parts are its work. All of them closed looks like an issue with
     none, which starts: the board's split tells the two apart."""
