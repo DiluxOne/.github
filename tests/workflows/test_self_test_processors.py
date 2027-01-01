@@ -110,3 +110,13 @@ def test_c2_a_shard_runs_the_same_tests_as_in_one_process(job, tmp_path):
     every = sorted(f"{file}::{name}" for file in over.files for name in TESTS)
     assert sorted(t for t, _ in alone.ran) == sorted(t for t, _ in over.ran) == every
     assert [re.findall(r"^(\d+) passed in", shard.log, re.M) for shard in (alone, over)] == [[str(len(every))]] * 2, over.log
+
+
+@pytest.mark.parametrize("job", JOBS)
+def test_c3_a_file_runs_whole_in_one_process_in_its_order(job, tmp_path):
+    shard = Shard(job, tmp_path)
+    assert (shard.code, len(shard.processes)) == (0, 2), shard.log
+    for file in shard.files:
+        mine = [(test, process) for test, process in shard.ran if test.startswith(f"{file}::")]
+        assert [test for test, _ in mine] == [f"{file}::{name}" for name in TESTS], shard.ran
+        assert len({process for _, process in mine}) == 1, f"{file} ran in more than one process: {mine}"
