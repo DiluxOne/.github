@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2075,
+  "prd_sha256": "af34931d898ae58a94e94319b0ae8d6698ca4ccf06f9fce5c75e0e4f329febe0",
+  "prd": "### Problem\n\nTwo defects meet here. `decide` hides what blocks behind the checks that are still running. Then `person` cuts the reason to 300 characters, and `pending_names` needs every part of it whole, so a reason with four or more criteria, each naming a full commit SHA, is never recognised as a wait. Either one leaves a pull request waiting for a person who has nothing to decide, until a new commit or a newer release.\n\n### Scope\n\n- `decide` in `scripts/autopilot.py`: a refusal that mixes pending checks with missing evidence names the missing evidence.\n- `person` in `scripts/merge-method.py` and `check_wait_names` in `scripts/autopilot.py`: a pending check is recognised however long the reason is.\n- Their tests.\n\n### Out of scope\n\n- The second review, its model and what it blocks for.\n- The number of fix rounds.\n- The table of the next step (#1984).\n\n### Acceptance criteria\n\nC1: Given a product's pull request whose criteria miss only a pending required check and whose second review at the head blocks, when it is decided, then the reason starts with `evidence missing: ` and names the second review's block, and `fixable_refusal` answers `evidence`.\nC2: Given a pull request whose only missing piece is a pending required check, when it is decided, then it waits for that check as today, with no person and no round.\nC3: Given a decision that asked a person with six criteria pending on one check, each part naming a 40-character SHA, when every check of that head is green, then the sweep decides it again once at that head.\nC4: Given a decision that asked a person for a reason that is not a pending check, whatever its length, when the sweep reads it, then it is not decided again under the same release.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-01T18:35:16Z",
+  "policy": "DiluxOne/.github@bc66ec1e4c88",
+  "blocked_by": []
+}
