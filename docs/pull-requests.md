@@ -421,13 +421,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    once) stays a type that cannot be read. When it names an npm dependency
    only the lock holds (`dependency-type: indirect`) and no update type
    (#1963), and the pull request changes nothing but `package-lock.json` and
-   `package.json` files, the type is the new version against the copies of
-   it installed in each changed `package-lock.json` at the base commit
-   (11.0.12 to 11.0.31 is a patch, 10.2.0 to 11.0.31 a major); with copies at
-   several versions, the highest type among them. A lock that cannot be read
-   or has no `packages` (lockfileVersion 1), a dependency it does not hold, a
-   version that is not `X.Y.Z` (a prerelease too) and no copy below the new
-   version stay a type that cannot be read, and the reason names the
+   `package.json` files, the type is the new version against the one
+   installed in the changed `package-lock.json` files at the base commit
+   (11.0.12 to 11.0.31 is a patch, 10.2.0 to 11.0.31 a major). Copies of it at
+   two different versions, a lock that cannot be read or has no `packages`
+   (lockfileVersion 1), a dependency it does not hold, a version that is not
+   `X.Y.Z` (a prerelease too) and an installed version that is not below the
+   new one stay a type that cannot be read, and the reason names the
    dependency. A person merges a major version (one in a
    group is enough), a type that cannot be read, a commit or a push
    that is not Dependabot's, a change to a workflow, `.github/autonomy.yml`,

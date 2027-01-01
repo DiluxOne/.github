@@ -11019,10 +11019,11 @@ def dependabot_lock_type(name, version, locks):
     says, against every copy of NAME installed in LOCKS, the package-lock.json
     files of the base commit, parsed. A copy is an entry of `packages` under
     a `node_modules/`, by its own `name` (an alias) or else its folder's.
-    Copies at several versions: the highest type among them, so a doubt goes
-    to a person. "" when it cannot be told: no lock or one not read or with
-    no `packages` (lockfileVersion 1), NAME in none, VERSION or a copy's that
-    is not X.Y.Z (a prerelease, a link), or no copy below VERSION. Pure."""
+    "" when it cannot be told, so a doubt goes to a person: copies at two
+    different versions, in one lock or across LOCKS (the lock does not say
+    which of them moves), no lock or one not read or with no `packages`
+    (lockfileVersion 1), NAME in none, VERSION or a copy's that is not X.Y.Z
+    (a prerelease, a link), or a copy that is not below VERSION. Pure."""
     numbers = lambda v: [int(n) for n in v.split(".")] if isinstance(v, str) and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", v) else None
     new, copies = numbers(version), []
     if not isinstance(name, str) or not name or not new:
@@ -11036,9 +11037,9 @@ def dependabot_lock_type(name, version, locks):
             entry = entry if isinstance(entry, dict) else {}
             if folder[1] and (entry.get("name") or folder[2]) == name:
                 copies.append(numbers(entry.get("version")))
-    if None in copies or not any(old < new for old in copies):
+    if not copies or None in copies or any(old != copies[0] for old in copies) or copies[0] >= new:
         return ""
-    return min((bump_type(old, new) for old in copies if old != new), key=UPDATE_TYPES.index)
+    return bump_type(copies[0], new)
 
 
 def dependabot_update(commits, head, pushes, manifest=None, files=()):
@@ -15953,10 +15954,10 @@ Clamp the value in Sum::add.
           [dependabot_update([dbare], dhead, [dpush()], m)[0] for m in (lambda path: '{"require": {"a/b": "^7.53.0"}}', lambda path: {}[path], None)], [minor, "", ""])
     # #1963: an npm dependency only the lock names, from the base's lock.
     dlock = lambda *versions: {"packages": {"": {"version": "1.0.0"}, **{f"{'node_modules/x/' * i}node_modules/a": {"version": v} for i, v in enumerate(versions)}}}
-    check("#1963 C1 dependabot_lock_type: against the installed copies, the highest type of them; unknown when one cannot be compared",
+    check("#1963 C1 dependabot_lock_type: against the one installed version; unknown with two different ones, or one that cannot be compared",
           [dependabot_lock_type("a", "11.0.31", locks) for locks in ([dlock("11.0.12")], [dlock("10.2.0")], [dlock("11.0.12", "3.1.2")], [dlock("11.0.31")],
                                                                       [dlock("11.0.12", "11.0.13-rc.1")], [dlock("11.0.12"), None], [dlock()], [])],
-          [patch, major, major, "", "", "", "", ""])
+          [patch, major, "", "", "", "", "", ""])
     dind = dcommit(minor)
     dind["commit"]["message"] = drow(minor).replace(f"update-type: {minor}", "dependency-version: 11.0.31\n  dependency-type: indirect")
     check("#1963 C1 dependabot_update: an indirect npm bump is read from the base's lock, only when it changes npm's files alone",

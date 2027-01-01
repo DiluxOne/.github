@@ -508,15 +508,18 @@ def test_1963_the_type_is_told_from_the_installed_version(old, new, want):
     assert locked(new, lock(minimatch=old)) == want
 
 
-def test_1963_the_highest_type_of_every_installed_copy_decides():
+def test_1963_two_different_installed_versions_are_unknown():
     nested = lambda v: {"node_modules/glob/node_modules/minimatch": {"version": v}}
-    assert locked("11.0.31", lock(nested("11.0.12"), minimatch="11.0.13")) == PATCH
-    assert locked("11.0.31", lock(nested("3.1.2"), minimatch="11.0.12")) == MAJOR
-    # One already there says nothing; one above is still a copy of another major.
-    assert locked("11.0.31", lock(nested("11.0.31"), minimatch="11.0.12")) == PATCH
-    assert locked("11.0.31", lock(nested("12.0.0"), minimatch="11.0.12")) == MAJOR
-    # In another changed lock, and under a workspace.
-    assert locked("11.0.31", lock(minimatch="11.0.12"), lock(minimatch="10.0.0")) == MAJOR
+    # The lock does not say which copy moves: of the same major, of another, already there or above.
+    for other in ("11.0.13", "11.1.0", "3.1.2", "11.0.31", "12.0.0"):
+        assert locked("11.0.31", lock(nested(other), minimatch="11.0.12")) == "", other
+        assert locked("11.0.31", lock(nested("11.0.12"), minimatch=other)) == "", other
+        # In another changed lock too.
+        assert locked("11.0.31", lock(minimatch="11.0.12"), lock(minimatch=other)) == "", other
+    # Several copies at one version are one version, in one lock, in two, or under a workspace.
+    assert locked("11.0.31", lock(nested("11.0.12"), minimatch="11.0.12")) == PATCH
+    assert locked("11.0.31", lock(nested("10.2.0"), minimatch="10.2.0")) == MAJOR
+    assert locked("11.0.31", lock(minimatch="11.0.12"), lock(minimatch="11.0.12")) == PATCH
     assert locked("11.0.31", lock(minimatch="11.0.12"), lock(glob="10.0.0")) == PATCH
     assert locked("11.0.31", lock({"packages/a/node_modules/minimatch": {"version": "11.0.12"}})) == PATCH
 
@@ -527,7 +530,9 @@ def test_1963_a_copy_is_told_by_its_whole_name():
     assert locked("11.0.31", scoped, name="@scope/minimatch") == MAJOR
     # An alias is the package it installs, not its folder.
     alias = lock({"node_modules/old": {"name": "minimatch", "version": "3.1.2"}}, minimatch="11.0.12")
-    assert locked("11.0.31", alias) == MAJOR and locked("11.0.31", alias, name="old") == ""
+    assert locked("11.0.31", alias) == "" and locked("11.0.31", alias, name="old") == ""
+    alone = lock({"node_modules/old": {"name": "minimatch", "version": "3.1.2"}})
+    assert locked("11.0.31", alone) == MAJOR and locked("11.0.31", alone, name="old") == ""
     # A workspace's own folder is not an installed copy.
     assert locked("11.0.31", lock({"minimatch": {"version": "11.0.12"}, "packages/minimatch": {"name": "minimatch", "version": "11.0.12"}})) == ""
 
@@ -605,6 +610,11 @@ def test_1963_the_step_reads_each_lock_at_the_base(tmp_path):
     assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
     ran = decision(tmp_path / "major", commits=bump, files=one, locks={"package-lock.json": at("10.2.0")})
     assert merged(ran) == [] and "major version" in person_for(ran)[0]
+    # Two different versions installed there: unknown, a person's, even with both of the same major.
+    for other in ("11.0.13", "3.1.2"):
+        two = json.dumps(lock({"node_modules/glob/node_modules/minimatch": {"version": other}}, minimatch="11.0.12"))
+        ran = decision(tmp_path / f"two-{other}", commits=bump, files=one, locks={"package-lock.json": two})
+        assert merged(ran) == [] and "could not be read" in person_for(ran)[0] and "`minimatch`" in person_for(ran)[0], other
     # A path is quoted: what it holds never moves the read off the base.
     ran = decision(tmp_path / "quoted", commits=bump, files=["a b?ref=x/package-lock.json"], locks={"a%20b%3Fref%3Dx/package-lock.json": at("11.0.12")})
     assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
