@@ -1,8 +1,9 @@
 """#2028 C1: the table of the next step (scripts/step_table.py) gives, for
 the state of each of the 80 bugs it comes from, the step that bug's fix gives
-today, or the one its report expected. tests/table/bugs.yml has each one once;
-one whose state the facts cannot tell from another's names the fact it lacks
-in `missing`, and does not count as covered."""
+today, or the one its report expected, and for each bug reported since (LATER).
+tests/table/bugs.yml has each one once; one whose state the facts cannot tell
+from another's names the fact it lacks in `missing`, and does not count as
+covered."""
 import collections
 import functools
 import importlib.util
@@ -20,7 +21,9 @@ UNTAKEN = [1426, 1438, 1448, 1457, 1459, 1477, 1515, 1519, 1530, 1538, 1539, 154
            1651, 1660, 1663, 1670, 1672, 1680, 1684, 1689, 1706, 1708, 1718, 1729, 1736, 1738, 1740, 1745, 1749, 1770, 1782, 1784, 1812, 1819, 1831, 1855, 1868,
            1884, 1886, 1920, 1922, 1934, 1949]
 MISSING_ANSWER = [1437, 1440, 1461, 1500, 1521, 1533, 1588, 1615, 1623, 1624, 1640, 1653, 1676, 1692, 1705, 1827, 1862, 1873, 1894, 1958, 1968, 1972, 1977, 1980]
-BUGS = UNTAKEN + MISSING_ANSWER
+# Reported since the table was there.
+LATER = [2075]
+BUGS = UNTAKEN + MISSING_ANSWER + LATER
 
 
 @functools.lru_cache(maxsize=1)
@@ -100,7 +103,7 @@ def test_c1_a_wait_names_the_check_or_the_read_it_waits_for(number, named):
 def test_c1_each_of_the_80_has_one_entry():
     table()
     numbers = [bug["number"] for bug in data()["bugs"]]
-    assert len(BUGS) == 80 and [n for n, times in collections.Counter(numbers).items() if times > 1] == []
+    assert len(UNTAKEN + MISSING_ANSWER) == 80 and [n for n, times in collections.Counter(numbers).items() if times > 1] == []
     assert sorted(numbers) == sorted(BUGS)
 
 

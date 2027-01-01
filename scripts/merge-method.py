@@ -400,8 +400,12 @@ def person(repo, pr, head, why):
     = why at `person_merges_head` = head on the pull request's board, which
     the waiting view reads (waiting.py blocker). A write that fails only
     warns: the decision stands. Exit 0. Under the rate limit (#1533,
-    rate_held) nothing is written, and exit 1."""
-    why = first_line(why, 300) or "the decision gave no reason"
+    rate_held) nothing is written, and exit 1. The reason is one line, cut at
+    300 characters, but one made only of required checks still pending or
+    that did not run (#2075), which the sweep reads back whole
+    (autopilot.py check_wait_names)."""
+    whole = first_line(why, len(why or ""))
+    why = (whole if pending_names(whole, not_run=True) else first_line(why, 300)) or "the decision gave no reason"
     if rate_held(pr):
         return 1
     # #1377: nobody is asked to merge it while a round works on it, or a
@@ -557,6 +561,12 @@ def self_test():
     check("#1282 person writes why at the head", (person("o/r", 8, "abc", "risk is high\nmore"), said),
           (0, [('person_merges="risk is high"', 'person_merges_head="abc"', "description_mismatch_head=", f"person_merges_policy={json.dumps(policy_digest())}", *decision_pairs("person", "abc"),
                 *(f"{k}=" for k in RATE_KEYS))]))
+    said.clear()
+    waits = "; ".join(f"C{i}: `checks / unit` is pending at {'a' * 40}" for i in range(1, 9)) + " (G6)"
+    person("o/r", 8, "abc", waits + "\nmore")
+    person("o/r", 8, "abc", waits.replace("is pending", "concluded failure"))
+    check("#2075 a reason made only of check waits is kept whole, any other is cut at 300",
+          [json.loads(pairs[0].partition("=")[2]) for pairs in said], [waits, waits.replace("is pending", "concluded failure")[:299] + "…"])
     said.clear()
     os.environ["DESCRIPTION_MISMATCH"] = "true"
     try:
