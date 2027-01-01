@@ -22240,6 +22240,25 @@ def dependabot_red_apply(repo, apply=False, read=None):
     return failed
 
 
+def retired_pass(repo, argv):
+    """The exit code of a pass of the sweep the table took the place of
+    (#2030, tests/table/retired.yml), in a REPO where it decides: refused,
+    with nothing read nor written; 1 when what is retired could not be read.
+    None for anything else. It answers as `rate-limited` does, whose caller
+    reads a word, a tab and why: no word."""
+    if argv[:1] != ["sweep"] or len(argv) != 2:
+        return None
+    try:
+        gone = _load("receipts_retired", "receipts.py").retired_among(repo, "passes", argv[1:])
+    except ValueError as err:
+        print(f"::error::sweep {argv[1]}: {err}.", file=sys.stderr)
+        return 1
+    if not gone:
+        return None
+    print(f"\tsweep {argv[1]} is refused in {repo}: the table of the next step decides there (`decision-engine: table`)")
+    return 0
+
+
 def main(argv):
     if argv[:1] == ["--test"]:
         return self_test()
@@ -23410,6 +23429,9 @@ def main(argv):
         entries += [f.strip() for f in os.environ.get("FILES", "").splitlines() if f.strip()]
         print(json.dumps([e for e in dict.fromkeys(entries) if org.core_key(core_entry(e)[0], core) is not None]))
         return 0
+    refused = retired_pass(repo, argv)
+    if refused is not None:
+        return refused
     if argv[:2] == ["sweep", "infra-rerun"]:
         # #1062 C4: issue NUMBER's run that the infrastructure failed
         # (`infra_rerun` on its board): once it completed, its failed jobs

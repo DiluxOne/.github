@@ -495,6 +495,63 @@ def test_an_issue_github_had_not_linked_is_still_its_own(monkeypatch):
     assert item.run()["done"] is True and item.asked == [(1, {"catchup": True})]
 
 
+# --- what would be taken for ever (#2030) ------------------------------------------------------
+
+def test_a_second_empty_commit_is_never_pushed(monkeypatch):
+    """`run-check` pushed one, the head moved, and the workflow has no run at
+    the new one either: no board key says so but `steps`."""
+    started = []
+    item = theirs(monkeypatch, merge_state="CLEAN", suites=[])
+    item.fake.world[REPO]["rules"] = [{"workflows": ["a.yml"]}]
+    item.ap.read_head_checks, item.ap.head_check_steps = lambda *args, **more: ([], [], []), lambda *args, **more: []
+    item.ap.sweep_required_start = lambda repo, only: started.append(only) or []
+    said = item.run()
+    assert (said["step"], said["done"]) == ("run-check", True) and started == [2]
+    item.fake.item(REPO, 2)["head"] = sha(9)
+    monkeypatch.setattr(item.fake, "_commit", lambda obj: {**FakeGitHub._commit(obj), "committedDate": "2026-12-31T12:01:00Z"})
+    for after in (30, 50):
+        assert item.run(after)["step"] == "wait" and item.key["head"] == sha(2), "the key still says it of the last head"
+    said = item.run(after=90)
+    assert (said["step"], said["done"]) == ("ask", True) and "empty commit" in said["reason"] and started == [2], said
+    assert item.run(after=2000)["step"] == "wait" and len(item.questions) == 1
+    # A head that came of anything else has its own.
+    item.fake.set_label(REPO, 2, "needs-human", on=False)
+    item.fake.item(REPO, 2)["head"] = sha(8)
+    assert item.run(after=3000)["done"] is True and started == [2, 2]
+
+
+@pytest.mark.parametrize("kept", [{"infra_rerun": 55, "infra_shutdown": True}, {"infra_retry": {"run": "55", "at": "2026-12-31T12:00:00Z", "why": "x"}}])
+def test_a_run_the_infrastructure_failed_starts_again_a_few_times_then_a_person_is_asked(monkeypatch, kept):
+    item = accepted(monkeypatch, board={"rounds": 1, **kept})
+    assert item.run()["step"] == "wait" and item.asked == []
+    for n in (1, 2, 3):
+        assert item.run(after=200 * n)["done"] is True and len(item.asked) == n
+        left = item.fake.board(REPO, 1)
+        assert left["infra_retries"] == n and not set(kept) & set(left) and left["rounds"] == 1
+        # Its run fails the same way again.
+        item.fake.set_label(REPO, 1, item.mod.facts_mod.CONTINUE, on=False)
+        item.fake.set_board(REPO, 1, **{**kept, next(iter(kept)): 55 + n if "infra_rerun" in kept else {"run": str(55 + n), "at": item.mod.facts_mod.stamp(START + datetime.timedelta(minutes=200 * n))}})
+        item.run(after=200 * n + 1)
+    said = item.run(after=900)
+    assert (said["step"], said["done"]) == ("ask", True) and len(item.asked) == 3 and len(item.questions) == 1, said
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_step_that_answers_a_limit_takes_it_off_the_board(monkeypatch, fails):
+    limit = {"model_limited": {"reset": 1798718400, "job": "review"}, "waits": {"role": autopilot().MODEL_WHO}}  # at 12:00
+    item = theirs(monkeypatch, merge_state="CLEAN", comments=[board_comment({"rounds": 1, **limit}, "PullRequest")])
+    assert item.run(after=30)["step"] == "wait"
+
+    def refused(*args, **more):
+        raise RuntimeError("HTTP 502")
+    if fails:
+        item.ap.rereview_apply = refused
+    said = item.run(after=90)
+    assert (said["step"], said["done"]) == ("review", not fails)
+    board = item.fake.board(REPO, 2)
+    assert {k: board.get(k) for k in limit} == (limit if fails else dict.fromkeys(limit)) and board["rounds"] == 1
+
+
 # --- called from a job of its own pipeline ------------------------------------------------------
 
 def running(*names, **done):

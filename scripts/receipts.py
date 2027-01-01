@@ -100,7 +100,10 @@ signed by GitHub and show as Verified.
   receipts.py state set KEY=JSON...
                            those keys set in the board's state (KEY= removes
                            one), the board rewritten; refused (exit 3) on a
-                           block edited by hand. ITEM=pr for a pull
+                           block edited by hand. In a repository at
+                           `decision-engine: table` (#2030) a key by which
+                           a retired pass remembers a try (retired()) is
+                           not given a value, and it says so. ITEM=pr for a pull
                            request's board; with no BODY, an issue's body is
                            read from GitHub
                            The write is a compare-and-swap (#1441,
@@ -1413,6 +1416,37 @@ def post_comment(repo, number, text):
     gh("-X", "POST", f"repos/{repo}/issues/{number}/comments", "-f", f"body={text}")
 
 
+# --- what the table took the place of (#2030) ------------------------------------
+
+TABLE_RETIRED = os.path.join(os.path.dirname(HERE), "tests", "table", "retired.yml")
+
+
+def retired(path=TABLE_RETIRED):
+    """What the table of the next step takes the place of: {"passes": the
+    commands of `autopilot.py sweep`, "fields": the board keys by which they
+    remember a try}. ValueError on a list that cannot be read, which never
+    counts as an empty one."""
+    import policy  # its YAML reader
+    try:
+        found = policy.load_yaml(path)
+        said = {"passes": [one["sweep"] for one in found["passes"]], "fields": list(found["fields"])}
+    except Exception as err:  # noqa: BLE001  whatever the file is, nothing is known to be retired
+        raise ValueError(f"tests/table/retired.yml could not be read ({type(err).__name__}): what the table retired is not known") from None
+    if not said["passes"] or not said["fields"] or not all(isinstance(one, str) for names in said.values() for one in names):
+        raise ValueError("tests/table/retired.yml names no pass, or no field: what the table retired is not known")
+    return said
+
+
+def retired_among(repo, what, names):
+    """Those of NAMES that are retired (WHAT: `passes` or `fields`) in REPO: none
+    where today's code decides, whose list is not read."""
+    import settings
+    if settings.decision_engine(repo) != "table":
+        return []
+    gone = retired()[what]
+    return [one for one in names if one in gone]
+
+
 def _autopilot():
     spec = importlib.util.spec_from_file_location("autopilot", os.path.join(HERE, "autopilot.py"))
     mod = importlib.util.module_from_spec(spec)
@@ -2547,6 +2581,18 @@ def _main(argv):
             for pair in argv[2:]:
                 key, _, value = pair.partition("=")
                 changes[key] = json.loads(value) if value else None
+            # #2030: one may still come off; given a value, it is left out.
+            try:
+                gone = retired_among(repo, "fields", [key for key, value in changes.items() if value is not None])
+            except ValueError as err:
+                print(f"::error::#{number}'s board was not written: {err}.", file=sys.stderr)
+                return 1
+            for key in gone:
+                del changes[key]
+            if gone:
+                print(f"#{number}'s board: {', '.join(gone)} not written: the table of the next step decides in {repo}, and remembers what it tried itself.", file=sys.stderr)
+            if not changes:
+                return 0
             put(changes)
             print(f"#{number}'s board: " + json.dumps(changes, sort_keys=True))
             return 0

@@ -196,11 +196,10 @@ def test_c4_the_setting_is_today_unless_the_entry_says(tmp_path, monkeypatch, ca
     assert mod.decision_engine("o/of-no-entry") == "today"
 
 
-def test_c4_the_check_takes_today_and_compare_and_refuses_table_until_the_switch():
+def test_c4_the_check_takes_the_three_values_and_no_other():
     config = load("repos_config_2029", "scripts/repos-config.py")
     said = lambda value: config.problems({"repos": {"r": {"kinds": [], "decision-engine": value}}}, set(), set())
-    assert said("today") == said("compare") == []
-    assert len(said("table")) == 1 and "the switch" in said("table")[0]
+    assert said("today") == said("compare") == said("table") == []
     for wrong in ("on", "", None, True, ["compare"]):
         assert len(said(wrong)) == 1 and said(wrong)[0].startswith("repos.r.decision-engine"), wrong
 

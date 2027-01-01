@@ -832,11 +832,27 @@ jobs:
           # its merge on only once these rules of the base branch require
           # that check by dilux-gate's id (main's org.yml), and otherwise
           # waits "decided from main".
+          # #2030: at `decision-engine: table` the decision judges, and the
+          # table's own step merges. On a yes its outcome goes on the board
+          # (merge-method.py decided) and the step is carried out at once, if
+          # all it lacked was this job (step_run.py --at merge-decision); the
+          # hourly sweep has it otherwise. On a no what waits, and what is
+          # asked in words, stays as it is below, but no review is asked
+          # again (`rereview`): the board says `person`, and the table goes
+          # on from that.
+          at_table() { [ "$(python3 "$RUNNER_TEMP/central/scripts/settings.py" decision-engine "$GITHUB_REPOSITORY")" = table ]; }
           if why=$(python3 "$RUNNER_TEMP/central/scripts/autopilot.py" decide); then
             LANE=$DECIDED_LANE # #1763: the lane whose rule it was decided by
             # The decision on the receipts first (#804): a write that fails
             # enables nothing.
             DECIDED=policy HEAD="$HEAD" RULE="policy/autonomy.yml#lanes.$LANE.merge" python3 "$RUNNER_TEMP/central/scripts/receipts.py" merge-decision >/dev/null
+            if at_table; then
+              PR="$PR" HEAD="$HEAD" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" decided
+              python3 "$RUNNER_TEMP/central/scripts/step_run.py" run "$GITHUB_REPOSITORY" "$PR" --at merge-decision \
+                || echo "::warning::#$PR: its next step could not be carried out here; the hourly sweep takes it."
+              echo "Decided by policy: $why. The table's step merges it."
+              exit 0
+            fi
             body=$(python3 "$RUNNER_TEMP/central/scripts/credits.py" body "$GITHUB_REPOSITORY" "$PR")
             # Tied to the head decided on: a later push merges nothing until it is decided again.
             PR="$PR" HEAD="$HEAD" BODY="$body" python3 "$RUNNER_TEMP/central/scripts/merge-method.py" merge
@@ -895,12 +911,13 @@ jobs:
               "decided from main: "*)
                 echo "Not merged: $why."; exit 0 ;;
               "second review missing: "*)
+                ! at_table || person "$why"
                 if [ -n "${ROUND_TOKEN:-}" ]; then GH_TOKEN="$ROUND_TOKEN" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" rereview || true; fi
                 echo "Not merged: $why."; exit 0 ;;
             esac
             # #1345 C5: a description changed after the review asks for a
             # full review of it, once per change (review:full, then an edit).
-            if [ "$why" = "the description changed after the review" ] && [ -n "${ROUND_TOKEN:-}" ] \
+            if [ "$why" = "the description changed after the review" ] && [ -n "${ROUND_TOKEN:-}" ] && ! at_table \
               && GH_TOKEN="$ROUND_TOKEN" python3 "$RUNNER_TEMP/central/scripts/autopilot.py" rereview; then exit 0; fi
             person "$why"
           fi

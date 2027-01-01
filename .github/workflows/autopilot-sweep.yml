@@ -322,6 +322,16 @@ name: Autopilot in step with main
 # a run of the infrastructure re-run) is not compared: these two passes say
 # of that item that they do nothing.
 #
+# In one at `decision-engine: table` (#2030) the table decides: "Carry out the
+# table's step" (scripts/step_run.py sweep) reads every open item once and
+# carries out the one next step of each. "Bring each one in step" then takes
+# up no pull request, "Start a missed one" only orders the splits and guards
+# the dependencies' seal, and the ten passes of tests/table/retired.yml are
+# refused by the scripts themselves, which also write none of the keys by
+# which those remember a try. What is no step of an item stays as it is: the
+# core's queue, the reproduced reports, Dependabot, the splits, the releases,
+# an issue its merge left open.
+#
 # It runs none of the caller's code: the engine's scripts, cloned at the
 # commit this workflow runs from (job.workflow_sha) into .dx-central.
 
@@ -691,9 +701,16 @@ jobs:
           # (#802), never in a label (#805).
           if [ -n "$REPO" ]; then where=(--repo "$REPO"); else where=(--owner "$OWNER"); fi
           # Search gives 1000 at most (#1440): a list that reaches it is
-          # said, and the rest wait for the next sweep.
-          gh search prs "${where[@]}" --state open --label autopilot --limit 1000 --json repository,number \
-            --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/prs.txt"
+          # said, and the rest wait for the next sweep. At `decision-engine:
+          # table` (#2030) the list is empty: the table's step of each pull
+          # request is carried out below ("Carry out the table's step").
+          if [ "$(python3 .dx-central/scripts/settings.py decision-engine "$REPO")" = table ]; then
+            echo "$REPO: the table decides its pull requests' steps: none is taken up here."
+            : > "$RUNNER_TEMP/prs.txt"
+          else
+            gh search prs "${where[@]}" --state open --label autopilot --limit 1000 --json repository,number \
+              --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/prs.txt"
+          fi
           [ "$(wc -l < "$RUNNER_TEMP/prs.txt")" -lt 1000 ] || echo "::warning::the open autopilot pull requests: the search gave its 1000 at most; the rest wait for the next sweep."
           # #2029: in a repository at `decision-engine: compare` (settings.py,
           # read once), the table's step for the item is asked beside this
@@ -1088,7 +1105,7 @@ jobs:
             # limit reset, dilux-bot asks the continue, whose run clears it.
             if [ "$(jq -c '.rate_limited // null' <<<"$st")" != null ]; then
               labels=$(gh issue view "$n" --repo "$repo" --json labels --jq '[.labels[].name] | join(",")') || labels=""
-              rl=$(LABELS="$labels" python3 .dx-central/scripts/autopilot.py sweep rate-limited <<<"$st") || rl=""
+              rl=$(GITHUB_REPOSITORY="$repo" LABELS="$labels" python3 .dx-central/scripts/autopilot.py sweep rate-limited <<<"$st") || rl=""
               echo "$repo#$n: ${rl#*$'\t'}"
               if [ "${rl%%$'\t'*}" = continue ]; then
                 beside continue "${rl#*$'\t'}"
@@ -1746,6 +1763,28 @@ jobs:
               grep -q "HTTP 404" "$conf/$f.err" || echo "$f" >> "$conf/unreadable"
             done
           }
+          # #1363 C7: the issue's relation (`on`, its environment) against the
+          # one sealed at its acceptance. GitHub starts no workflow when it
+          # changes: a change by someone `who-decides` allows is sealed, any
+          # other (or one whose actor cannot be read) undone, said in a
+          # warning. C9: a #1347 `dx-depends` mark in its G1 comment becomes
+          # the relation first, sealed, and comes off the comment. When it
+          # cannot, 1, and the issue is not started: nothing else reads marks.
+          relation() {
+            local g1
+            [ -f .dx-central/scripts/depends.py ] || return 0
+            g1=$(gh api "repos/$repo/issues/$n/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | {id, body}' 2>/dev/null | jq -s 'last // empty' 2>/dev/null) || g1=""
+            if [ -n "$g1" ] && grep -q '^<!-- dx-depends: #[0-9]* -->$' <<<"$(jq -r .body <<<"$g1")"; then
+              "${on[@]}" COMMENT_ID="$(jq -r .id <<<"$g1")" COMMENT_BODY="$(jq -r .body <<<"$g1")" python3 .dx-central/scripts/depends.py migrate \
+                || { echo "::warning::$repo#$n: its #1347 marks could not be written as its relation; it is not started, and the next sweep tries again."; return 1; }
+            fi
+            "${on[@]}" python3 .dx-central/scripts/depends.py guard || echo "::warning::$repo#$n: its relation could not be guarded; its start waits."
+          }
+          # #2030: where the table decides, the policy is read all the same,
+          # for the capacity of the starts of the next step.
+          table=false
+          # shellcheck disable=SC2153 # the step's own repository, not the loop's.
+          if [ "$(python3 .dx-central/scripts/settings.py decision-engine "$REPO")" = table ]; then table=true; repo_conf "$REPO"; fi
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
             board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; beside "" "its board could not be read"; continue; }
@@ -1766,6 +1805,13 @@ jobs:
               beside "" "it is split: its parts have their own starts"
               GH_TOKEN="$tok" GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/split.py end \
                 || { echo "::warning::$repo#$n: its parts could not be ordered; the next sweep asks again."; failed="$failed $repo#$n"; }
+              continue
+            fi
+            # #2030: at `decision-engine: table` the next step starts it, when
+            # its facts say so. What no fact says is done here: its parts,
+            # above, and the relation its acceptance sealed (#1363).
+            if [ "$table" = true ]; then
+              on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n"); relation || true
               continue
             fi
             # The cheap ones first: the passes above have it, or its lost
@@ -1872,21 +1918,7 @@ jobs:
             # The state next-step reads, gathered as the edit-start job of
             # issue-triage.yml gathers it, with the real start's inputs.
             on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$conf/autonomy.yml")
-            # #1363 C7: its relation against the one sealed at its
-            # acceptance. GitHub starts no workflow when it changes: a
-            # change by someone `who-decides` allows is sealed, any other
-            # (or one whose actor cannot be read) undone, said in a warning.
-            # C9: a #1347 `dx-depends` mark in its G1 comment becomes the
-            # relation first, sealed, and comes off the comment. When it
-            # cannot, the issue is not started: nothing else reads marks.
-            if [ -f .dx-central/scripts/depends.py ]; then
-              g1=$(gh api "repos/$repo/issues/$n/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | {id, body}' 2>/dev/null | jq -s 'last // empty' 2>/dev/null) || g1=""
-              if [ -n "$g1" ] && grep -q '^<!-- dx-depends: #[0-9]* -->$' <<<"$(jq -r .body <<<"$g1")"; then
-                "${on[@]}" COMMENT_ID="$(jq -r .id <<<"$g1")" COMMENT_BODY="$(jq -r .body <<<"$g1")" python3 .dx-central/scripts/depends.py migrate \
-                  || { echo "::warning::$repo#$n: its #1347 marks could not be written as its relation; it is not started, and the next sweep tries again."; beside "" "its old marks could not be written as its relation"; continue; }
-              fi
-              "${on[@]}" python3 .dx-central/scripts/depends.py guard || echo "::warning::$repo#$n: its relation could not be guarded; its start waits."
-            fi
+            relation || { beside "" "its old marks could not be written as its relation"; continue; }
             lane=""; if LANE=$("${on[@]}" python3 .dx-central/scripts/autopilot.py lane 2>/dev/null); then lane=$LANE; fi
             holder=""; rc=0; why=$("${on[@]}" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
             [ "$rc" -eq 0 ] || holder=$why
@@ -1995,6 +2027,29 @@ jobs:
           [ -z "$failed" ] || echo "::error::the missed start could not be asked for, or its loss said, on$failed."
           [ -z "$short" ] || echo "::error::${short#; }."
           [ -z "$failed$short" ] || exit 1
+
+      # #2030: at `decision-engine: table`, the one next step of each open item,
+      # from its facts alone (scripts/step_run.py sweep), in the place of the
+      # passes above: a round, a start or a seal, an update, a check, a review
+      # or the decision run again, the merge, or one question to a person. A
+      # start counts against `autopilot-capacity`, with the policy the step
+      # above read. In any other repository it reads and does nothing.
+      - name: Carry out the table's step
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          REPO: ${{ matrix.repo }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
+          ORG_IN_USE: ${{ needs.pool.outputs.in-use }}
+        run: |
+          set -euo pipefail
+          conf="$RUNNER_TEMP/conf/${REPO//\//_}"
+          [ ! -f "$conf/autonomy.yml" ] || export REPO_AUTONOMY="$conf/autonomy.yml"
+          if [ "$(python3 .dx-central/scripts/settings.py decision-engine "$REPO")" = table ] && { [ ! -f "$conf/autonomy.yml" ] || [ -f "$conf/unreadable" ]; }; then
+            echo "::error::$REPO: its policy could not be read, so no step is carried out; the next sweep tries again."; exit 1
+          fi
+          python3 .dx-central/scripts/step_run.py sweep "$REPO" \
+            || { echo "::error::$REPO: the table's steps could not be carried out; the next sweep tries again."; exit 1; }
 
       # #2029: what the two passes above wrote where the table's step differs
       # from theirs, in a repository at `decision-engine: compare`: how many

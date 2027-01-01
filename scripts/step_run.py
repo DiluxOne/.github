@@ -72,6 +72,12 @@ characters. It goes to the file TABLE_DIFFERENCES names, else to
 table-differences.jsonl in the working directory. Its `gh` lets GraphQL
 queries through and refuses anything else.
 
+A step that changes the facts it is for would be a first try each time, so a
+person is asked in its place (`once`): a second empty commit, when the key
+says the last head had `run-check` and the workflow still has no run; and a
+start after the infrastructure failed INFRA_RETRIES of them. The step that
+answers a limit, or such a failure, takes its keys off the board.
+
 Environment: GH_TOKEN; TABLE_DIFFERENCES; for a start, DX_AUTOPILOT,
 REPO_AUTONOMY (the repository's .github/autonomy.yml, a file) and ORG_IN_USE
 (the autopilot runs in use in the organisation; empty: unread); GITHUB_RUN_ID,
@@ -637,6 +643,61 @@ def not_now(item, board, waits, now, at, use):
     return (seal_to_come(item, waits, now, at) or elsewhere(item, board) or over_capacity(item, use) or unaccepted(item, now) or busy(item))
 
 
+# --- what would be taken for ever ------------------------------------------------------------
+
+# The board's keys of each limit or failure that holds an item, which its run
+# reads: off as the step for it is taken, so that the job runs again once.
+LIMITS = {"model_limited": ("model_limited",), "rate_limited": ("rate_limited", "rate_limited_head", "rate_limited_job"),
+          "infra_failed": ("infra_rerun", "infra_shutdown", "infra_retry")}
+REQUIRED = "required_started"
+
+
+def moved_by_us(was, facts):
+    """Whether the key WAS says that the head before this one had `run-check`,
+    which may have pushed an empty commit, and nothing was tried since."""
+    return was.get("step") == "run-check" and bool(was.get("head")) and was["head"] != head_of(facts)
+
+
+def once(said, was, facts, board):
+    """SAID, or a person asked in the place of a step that changes the facts
+    it is for, and so would be a first try each time."""
+    fact = lambda name: facts.get(name) if isinstance(facts.get(name), dict) else {}  # noqa: E731
+    if said["step"] == "run-check" and moved_by_us(was, facts) and fact(REQUIRED).get("state") == "pending":
+        # No board key says it was pushed: `required_push_head` is retired.
+        return step_table.given("ask", "the last head already had its empty commit, and a workflow its base requires has no run at this one either",
+                                fact=REQUIRED, since=fact(REQUIRED).get("since"))
+    if said["step"] == "start" and fact("infra_failed").get("state") == "yes" and autopilot().infra_retries_of(board) >= autopilot().INFRA_RETRIES:
+        return step_table.given("ask", f"the infrastructure failed its run again after {autopilot().INFRA_RETRIES} retries", fact="infra_failed", since=fact("infra_failed").get("since"))
+    return said
+
+
+def over(item, board):
+    """What goes off the item's BOARD with the step: the limit, or the failure
+    of the infrastructure, that the step answers. Such a retry is counted."""
+    name = next((one for one in LIMITS if state_of(item, one) == "yes"), None) if item.said["step"] in ("start", "review", "decide") else None
+    keys = {key: None for key in LIMITS.get(name, ()) if key in board}
+    if name == "infra_failed":
+        keys["infra_retries"] = autopilot().infra_retries_of(board) + 1
+    waits = board.get("waits")
+    if name == "model_limited" and isinstance(waits, dict) and waits.get("role") == autopilot().MODEL_WHO:
+        keys["waits"] = None
+    return keys
+
+
+def carry_out(item, board):
+    """The step's carrier, with what it answers off the board first, as the
+    run it asks for reads it; back on when the carrier failed."""
+    keys, kind = over(item, board), "pr" if item.kind == step_table.PULL else "issue"
+    if keys:
+        autopilot().set_board(item.repo, item.number, kind, **keys)
+    try:
+        CARRIERS[item.said["step"]](item)
+    except Exception:
+        if keys:
+            autopilot().set_board(item.repo, item.number, kind, **{key: board.get(key) for key in keys})
+        raise
+
+
 # --- the step, carried out -----------------------------------------------------------
 
 SETTLE = 5  # seconds: a claim written at the same moment is read by then
@@ -662,7 +723,7 @@ def run_item(repo, number, gh, now, engine, nap=None, at=None, use=None):
     try:
         state = board.state()
         was = steps_in(state)
-        said = next_step(facts, waits, was, engine, now)
+        said = once(next_step(facts, waits, was, engine, now), was, facts, state)
         step, reason, me = said["step"], said["reason"], uuid.uuid4().hex
         key = {"step": step, "head": head, "engine": engine, "facts": step_table.digest(facts), "times": 1, "at": facts_mod.stamp(now), "by": me,
                "asked": was.get("asked")}
@@ -671,8 +732,10 @@ def run_item(repo, number, gh, now, engine, nap=None, at=None, use=None):
         if at and step not in PLACES[at]:
             return answered(step, False, f"{reason}: left to the sweep")
         if step == "wait":
-            # Never in the place of a step that was tried for these facts.
-            if not of_these(was, facts):
+            # Never in the place of a step that was tried for these facts; nor of
+            # the last head's `run-check` (`once`), where the fact itself says
+            # since when it is waited for.
+            if not of_these(was, facts) and not (moved_by_us(was, facts) and (facts.get(said["fact"]) or {}).get("since")):
                 board.change(lambda there: there == was, key)
             return answered(step, False, reason)
         if kind == step_table.PULL and facts["head"]["state"] != "yes":
@@ -718,7 +781,7 @@ def run_item(repo, number, gh, now, engine, nap=None, at=None, use=None):
             if step == "ask":
                 ask_person(item, tried(facts, waits, was, now))
             else:
-                CARRIERS[step](item)
+                carry_out(item, state)
     except Exception as err:  # noqa: BLE001  whatever stopped it, it was not carried out
         # A step is taken again by the next call, up to LIMIT; a question that
         # was not written was not asked.
