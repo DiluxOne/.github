@@ -7,7 +7,7 @@ When the list of checks a repository's default branch requires (`required-checks
 ## Requirements
 
 ### Requirement: A list a push adds or changes is applied by that push
-On a push to `main`, the job SHALL run `sync-repos.py own-checks --repo NAME` once, and no other part of an adoption, for each repository whose `required-checks` in `repos.yml` is not the one it had at the push's `before` commit. One that fails SHALL NOT stop the next, and SHALL leave the run red.
+On a push to `main`, the job SHALL run `sync-repos.py own-checks --repo NAME` once, and no other part of an adoption, for each repository listed before whose `required-checks` in `repos.yml` the push adds or changes, against the file at its `before` commit. One that fails SHALL NOT stop the next, and SHALL leave the run red.
 
 #### Scenario: A list changed
 - **GIVEN** a repository both commits list, adopted already

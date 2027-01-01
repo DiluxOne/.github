@@ -9,6 +9,7 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -132,11 +133,13 @@ def test_c2_a_failed_adoption_does_not_lose_the_changed_list(tmp_path):
     assert failed == ["Adopt"]
 
 
-def test_c2_a_repos_yml_that_cannot_be_read_fails_the_step(tmp_path):
-    (tmp_path / "old.yml").write_text("repos: {a: [", encoding="utf-8")
+@pytest.mark.parametrize("broken", ["before", "pushed"])
+def test_c2_a_repos_yml_that_cannot_be_read_fails_the_step(tmp_path, broken):
+    good, bad = json.dumps({"repos": repos(a=["x"])}), "repos: {a: ["
+    (tmp_path / "old.yml").write_text(bad if broken == "before" else good, encoding="utf-8")
     ran = run(step("org-adopt.yml", "new"), tmp_path, exprs={"github.event.before": "before-sha"},
               env={"DX_BEFORE": str(tmp_path / "old.yml"), "DX_PENDING": "", "DX_FAILS": ""},
-              stubs={"git": GIT, "python3": PYTHON}, files={"repos.yml": json.dumps({"repos": repos(a=["x"])})})
+              stubs={"git": GIT, "python3": PYTHON}, files={"repos.yml": bad if broken == "pushed" else good})
     assert ran.code != 0
     assert "checks" not in ran.output
 
