@@ -45,7 +45,8 @@ The board's key `steps`, which step_run.py writes and nothing else does:
               and engine
   at          when it was written the first of those times: a repeat raises
               `times` and leaves `at`
-  by          the claim's random id
+  by          the claim's random id; null once the step failed, so that the
+              next call of step_run.py takes it again
   asked       the digest a person was asked about; it stays while `step` moves
 
 A wait is written only where the key holds nothing of this head and digest, so

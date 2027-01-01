@@ -10,6 +10,7 @@ import inspect
 import json
 import sys
 import threading
+import time
 import types
 from pathlib import Path
 
@@ -71,7 +72,7 @@ class Item:
         return self.mod.run_item(REPO, self.number, self.gh, START + datetime.timedelta(minutes=after), engine, nap=nap)
 
     def facts(self, after=0):
-        return self.mod.with_board(self.mod.facts_mod.read_item(REPO, self.number, self.gh, START + datetime.timedelta(minutes=after)))
+        return self.mod.as_the_key(self.mod.facts_mod.read_item(REPO, self.number, self.gh, START + datetime.timedelta(minutes=after)))
 
     @property
     def key(self):
@@ -249,6 +250,138 @@ def test_c7_the_command_prints_its_answer_alone(monkeypatch, capsys):
     said = json.loads(out.out)
     assert set(said) == {"step", "done", "reason"} and (said["step"], said["done"]) == ("ask", True) and "a line of the log" in out.err
     assert item.mod.main(["run", REPO]) == item.mod.main(["run", REPO, "x"]) == 2
+
+
+# --- C13 ------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("before", [None, "a step that failed", "a wait"])
+def test_c13_two_that_read_before_either_claims_carry_out_one_step(monkeypatch, before):
+    item = behind(monkeypatch, comments=[board_comment({"rounds": 1}, "PullRequest")])
+    if before:
+        item.put("wait" if before == "a wait" else "update", times=1, by="another run" if before == "a wait" else None)
+    real, both, said = item.mod.next_step, threading.Barrier(2, timeout=30), []
+
+    def decided(*args):
+        got = real(*args)
+        both.wait()
+        return got
+    monkeypatch.setattr(item.mod, "next_step", decided)
+    runs = [threading.Thread(target=lambda: said.append(item.run(after=1, nap=lambda seconds: time.sleep(0.3)))) for _ in range(2)]
+    for run in runs:
+        run.start()
+    for run in runs:
+        run.join(timeout=60)
+    assert sorted(s["done"] for s in said) == [False, True], said
+    assert item.acts == [TIED] and {s["step"] for s in said} == {"update"}
+    assert "another run" in next(s["reason"] for s in said if not s["done"])
+    assert item.fake.board(REPO, 2)["rounds"] == 1 and item.key["times"] == (2 if before == "a step that failed" else 1)
+
+
+def at_the_settling(item, does):
+    """What `nap` does: DOES, once, while the first claim settles."""
+    left = [does]
+
+    def nap(seconds):
+        if left:
+            left.pop()()
+    return nap
+
+
+def test_c13_one_that_starts_after_the_claim_carries_out_none(monkeypatch):
+    item, other = behind(monkeypatch), []
+    said = item.run(nap=at_the_settling(item, lambda: other.append(item.run(after=1))))
+    assert said["done"] is True and (other[0]["step"], other[0]["done"]) == ("wait", False) and item.acts == [TIED]
+
+
+def test_c13_one_whose_decision_is_older_than_a_whole_run_carries_out_none(monkeypatch):
+    item, other = behind(monkeypatch), []
+    real = item.mod.next_step
+
+    def decided(*args):
+        got = real(*args)
+        if not other:
+            other.append(None)
+            other.append(item.run(after=1))
+        return got
+    monkeypatch.setattr(item.mod, "next_step", decided)
+    said = item.run()
+    assert other[1]["done"] is True and (said["step"], said["done"]) == ("update", False) and item.acts == [TIED]
+
+
+def test_c13_a_claim_written_over_while_it_settles_is_lost(monkeypatch):
+    item = behind(monkeypatch)
+    said = item.run(nap=at_the_settling(item, lambda: item.fake.set_board(REPO, 2, steps={**item.key, "by": "another run"})))
+    assert said["done"] is False and "another run" in said["reason"] and item.acts == [] and item.key["by"] == "another run"
+
+
+def test_c13_it_waits_long_enough_for_another_claim_to_be_read(monkeypatch):
+    item, waited = behind(monkeypatch), []
+    item.run(nap=waited.append)
+    assert waited == [5]
+
+
+@pytest.mark.parametrize("before", [None, 2])
+@pytest.mark.parametrize("what", ["moved", "not read"])
+def test_c13_a_head_that_moved_or_was_not_read_carries_out_none(monkeypatch, what, before):
+    item = behind(monkeypatch)
+    was = item.put(times=before) if before else {}
+
+    def moves():
+        if what == "moved":
+            item.fake.item(REPO, 2)["head"] = sha(9)
+        else:
+            item.fake.fail("graphql", "failed")
+    said = item.run(after=1, nap=at_the_settling(item, moves))
+    assert (said["step"], said["done"]) == ("update", False) and "head" in said["reason"] and item.acts == []
+    # It does not count as taken.
+    assert item.key == was
+    if what == "moved":
+        assert item.run(after=2)["done"] is True and item.acts == [f"expected_head_sha={sha(9)}"] and item.key["times"] == 1
+
+
+def test_c13_nobody_is_asked_of_a_head_that_moved(monkeypatch):
+    item = behind(monkeypatch)
+    was = item.put()
+    said = item.run(after=1, nap=at_the_settling(item, lambda: item.fake.item(REPO, 2).update(head=sha(9))))
+    assert (said["step"], said["done"]) == ("ask", False) and item.questions == [] and item.key == was
+
+
+def test_c13_an_item_that_was_never_read_waits_and_carries_out_none(monkeypatch):
+    item = behind(monkeypatch)
+    for after, how in ((0, "failed"), (100, "refused"), (179, "failed")):
+        item.fake.fail("graphql", how)
+        assert item.run(after=after)["step"] == "wait"
+        # The reason of a failed read is no head, and starts no wait again.
+        assert (item.key["head"], item.key["at"]) == (None, "2026-12-31T12:00:00Z")
+    said = item.run(after=200)
+    assert said["done"] is False and "head could not be read" in said["reason"] and item.acts == item.questions == []
+
+
+def edited(item):
+    found = item.fake.item(REPO, 2)["comments"][0]
+    found["body"] = found["body"].replace('"rounds":1', '"rounds":0')
+    return found["body"]
+
+
+@pytest.mark.parametrize("when", ["before", "while it settles"])
+def test_c13_a_board_edited_by_hand_is_left_alone(monkeypatch, when):
+    item, body = behind(monkeypatch, comments=[board_comment({"rounds": 1}, "PullRequest")]), []
+    if when == "before":
+        body.append(edited(item))
+        said = item.run()
+    else:
+        said = item.run(nap=at_the_settling(item, lambda: body.append(edited(item))))
+    assert said["done"] is False and item.acts == [] and item.fake.item(REPO, 2)["comments"][0]["body"] == body[0]
+
+
+def test_c13_a_board_that_cannot_be_written_carries_out_none(monkeypatch):
+    item = behind(monkeypatch)
+
+    def refused(*args):
+        raise RuntimeError("HTTP 403")
+    monkeypatch.setattr(item.mod.receipts, "put_board", refused)
+    said = item.run()
+    assert said["done"] is False and "403" in said["reason"] and item.acts == []
 
 
 # --- what carries each step ---------------------------------------------------------------

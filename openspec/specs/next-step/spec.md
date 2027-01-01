@@ -180,6 +180,30 @@ In a repository whose `decision-engine` is `table`, a step the table gives SHALL
 - **THEN** the question names each one, in order
 - **TEST** tests/workflows/test_table_one_step.py::test_c7_the_question_names_every_step_of_the_tables_own
 
+### Requirement: One step for an item at a time, at the head it was decided for
+Before it carries out a step, `step_run.py run` SHALL claim it on the item's board, let the claim settle and read it back, and read the head again. It SHALL carry out nothing when another run wrote the key since the step was decided, when the claim is no longer its own, or when the head is another one or cannot be read; then the board SHALL say what it said before the claim. A board edited by hand SHALL be left as it is, with no step carried out.
+
+#### Scenario: Two events of the same item at once
+- **WHEN** two runs decide on the same step before either has claimed it
+- **THEN** one carries it out, and the other says that another run has it
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_two_that_read_before_either_claims_carry_out_one_step
+
+#### Scenario: The claim is written over
+- **WHEN** another run's claim takes its place while it settles
+- **THEN** the first one carries out nothing
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_a_claim_written_over_while_it_settles_is_lost
+
+#### Scenario: The head moved
+- **WHEN** the head moves after the step was decided, or cannot be read again
+- **THEN** nothing is carried out, nobody is asked, and it does not count as a try
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_a_head_that_moved_or_was_not_read_carries_out_none
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_nobody_is_asked_of_a_head_that_moved
+
+#### Scenario: A person edited the board
+- **WHEN** the board's state was changed by hand, before the run or during it
+- **THEN** nothing is written on it and nothing is carried out
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_a_board_edited_by_hand_is_left_alone
+
 ### Requirement: The table is one of the engine's controls
 A change to the table, to the script that carries its step out, to the facts, to their boundary or to the longest times SHALL be judged at its merge as a change to the engine's controls: the second review is asked for it by name.
 

@@ -20,8 +20,10 @@ decides; this is the only one of the three that acts.
 
 run: the facts and the board's key `steps` (step_table.py describes it) are
 read, the table gives the step, the step is claimed, and its carrier
-(CARRIERS) acts. The claim is the key itself, with a random id, written only over
-the key as it was when the step was decided.
+(CARRIERS) acts. The claim is the key itself, with a random id: it is
+written only over the key as it was when the step was decided, and after
+SETTLE seconds only the run whose id is still there goes on. Then the head is
+read again: moved, or not read, nothing is carried out and the key goes back.
 A wait writes the key only where it holds nothing of this head and these
 facts; `none` writes nothing. A step that failed keeps its key with `by` null,
 so the next call takes it again, `times` one more; at LIMIT for the same
@@ -208,11 +210,18 @@ def head_of(facts):
     return (facts["head"].get("value") if isinstance(facts.get("head"), dict) else None) or None
 
 
-def with_board(facts):
-    """FACTS, with a board that is not there yet as it will be once the key is
-    on it: writing the key must not make the facts another's."""
-    board = facts.get("board")
-    return {**facts, "board": {**board, "value": "intact"}} if isinstance(board, dict) and board.get("state") == "yes" else facts
+def as_the_key(facts):
+    """FACTS as the key is compared with them. A board that is not there yet
+    is as it will be once the key is on it: writing the key must not make the
+    facts another's. A head that was not read is none, whatever the reason:
+    the reason changes with each failure, and a wait would never grow old."""
+    board, head = facts.get("board"), facts.get("head")
+    out = dict(facts)
+    if isinstance(board, dict) and board.get("state") == "yes":
+        out["board"] = {**board, "value": "intact"}
+    if isinstance(head, dict) and head.get("state") != "yes":
+        out["head"] = {**head, "value": None}
+    return out
 
 
 def of_these(key, facts):
@@ -475,6 +484,8 @@ def ask_person(item, done):
 
 # --- the step, carried out -----------------------------------------------------------
 
+SETTLE = 5  # seconds: a claim written at the same moment is read by then
+
 
 # What a read or a write of a board raises.
 FAULTS = (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError)
@@ -487,7 +498,7 @@ def answered(step, done, reason):
 def run_item(repo, number, gh, now, engine, nap=None):
     """The item's one next step, carried out or not: {step, done, reason}."""
     nap, waits, number = nap or time.sleep, facts_mod.waits(), int(number)
-    facts = with_board(facts_mod.read_item(repo, number, gh, now))
+    facts = as_the_key(facts_mod.read_item(repo, number, gh, now))
     kind, head = step_table.kind_of(facts), head_of(facts)
     board = Board(repo, number, kind, nap)
     try:
@@ -503,6 +514,8 @@ def run_item(repo, number, gh, now, engine, nap=None):
             if not of_these(was, facts):
                 board.change(lambda there: there == was, key)
             return answered(step, False, reason)
+        if kind == step_table.PULL and facts["head"]["state"] != "yes":
+            return answered(step, False, "its head could not be read: nothing is carried out on it")
         if of_these(was, facts) and (was.get("step"), was.get("engine")) == (step, engine) and isinstance(was.get("times"), int):
             key.update(times=was["times"] + 1, at=was.get("at"))
         if step == "ask":
@@ -521,6 +534,14 @@ def run_item(repo, number, gh, now, engine, nap=None):
             return ""
         except FAULTS as err:
             return f"; its board still says it was taken ({facts_mod.short(err)})"
+    try:
+        nap(SETTLE)
+        if board.steps().get("by") != me:
+            return answered(step, False, "another run of the same item has this step")
+    except FAULTS as err:
+        return answered(step, False, f"its claim could not be read back ({facts_mod.short(err)}){leave(was)}")
+    if kind == step_table.PULL and facts_mod.read_head(repo, number, gh) != head:
+        return answered(step, False, f"its head is no longer {str(head)[:12]}, or could not be read again: nothing is carried out on it{leave(was)}")
     item = Item(repo, number, kind, head, facts, said, gh)
     try:
         # What the carriers print is the run's log; the answer is alone on stdout.
