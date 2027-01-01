@@ -164,9 +164,12 @@ jobs:
   # This repository's tests in five shards at once (#1509: in one job they
   # took 15 to 21 minutes, on the pull request and again in the queue): the
   # scripts' own `--test`, and tests/ in four
-  # (scripts/self-test-shards.py files). "Scripts (self-tests)", the
-  # required check, gathers them. Each shard's limit is at least 15 and
-  # below the queue's 60 (tests/workflows/test_scripts_job_timeout.py).
+  # (scripts/self-test-shards.py files), each over the runner's processors
+  # (#2088: pytest-xdist, `-n auto`), a file whole in one process and in its
+  # order (`--dist loadfile`): a test may not count on another file's state,
+  # nor on running alone. "Scripts (self-tests)", the required check, gathers
+  # them. Each shard's limit is at least 15 and below the queue's 60
+  # (tests/workflows/test_scripts_job_timeout.py).
   scripts-1:
     name: Scripts (self-tests) / shard 1 of 5
     runs-on: ubuntu-latest
@@ -385,9 +388,9 @@ jobs:
       # with the pytest the ways install (.github/review-policy.yml).
       - name: tests/ (pytest), part 1 of 4
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3 pytest-xdist==3.9.0
           python3 scripts/self-test-shards.py files --shard 1 --of 4 > "$RUNNER_TEMP/files.txt"
-          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q -n auto --dist loadfile
 
   scripts-3:
     name: Scripts (self-tests) / shard 3 of 5
@@ -399,9 +402,9 @@ jobs:
           persist-credentials: false
       - name: tests/ (pytest), part 2 of 4
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3 pytest-xdist==3.9.0
           python3 scripts/self-test-shards.py files --shard 2 --of 4 > "$RUNNER_TEMP/files.txt"
-          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q -n auto --dist loadfile
 
   scripts-4:
     name: Scripts (self-tests) / shard 4 of 5
@@ -413,9 +416,9 @@ jobs:
           persist-credentials: false
       - name: tests/ (pytest), part 3 of 4
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3 pytest-xdist==3.9.0
           python3 scripts/self-test-shards.py files --shard 3 --of 4 > "$RUNNER_TEMP/files.txt"
-          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q -n auto --dist loadfile
 
   scripts-5:
     name: Scripts (self-tests) / shard 5 of 5
@@ -427,9 +430,9 @@ jobs:
           persist-credentials: false
       - name: tests/ (pytest), part 4 of 4
         run: |
-          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3
+          python3 -m pip install --quiet --disable-pip-version-check --target "$RUNNER_TEMP/dx-pytest" pytest==9.1.1 PyYAML==6.0.3 pytest-xdist==3.9.0
           python3 scripts/self-test-shards.py files --shard 4 --of 4 > "$RUNNER_TEMP/files.txt"
-          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q
+          PYTHONPATH="$RUNNER_TEMP/dx-pytest" PYTHONDONTWRITEBYTECODE=1 xargs -a "$RUNNER_TEMP/files.txt" python3 -m pytest -p no:cacheprovider --rootdir=. -q -n auto --dist loadfile
 
   # The required check: red, naming each shard, when one failed, was
   # cancelled or did not run. `always()`: a skipped required check counts as
