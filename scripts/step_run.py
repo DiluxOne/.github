@@ -30,7 +30,8 @@ so the next call takes it again, `times` one more; at LIMIT for the same
 head, facts and engine, whoever wrote it, a person is asked: one comment with
 what was tried and what is missing, and `needs-human`. `asked` goes with that
 claim, and is taken back when the comment could not be written. A board
-edited by hand is left alone.
+edited by hand is left alone. The table is told which engine asks: a step an
+older one carried out is taken once more by a newer one.
 
 beside: JSON is {by, what, why}: the pass that decided, its own word for what
 it does, and its reason. TODAY says which of the table's steps each word is; a
@@ -246,14 +247,15 @@ def ladder(facts, waits, now):
 
 
 def next_step(facts, waits, key, engine, now):
-    """decide()'s answer, with what only the key tells: a step that failed is
-    taken again, and one taken LIMIT times is a person's to look at."""
-    got = step_table.decide(facts, waits, key, now)
+    """decide()'s answer, as ENGINE gives it, with what only the key tells: a
+    step that failed is taken again, and one taken LIMIT times is a person's
+    to look at."""
+    got = step_table.decide(facts, waits, key, now, engine)
     if not of_these(key, facts) or key.get("step") in (*IDLE, "ask", None) or key.get("asked") == key["facts"]:
         return got
     if key.get("engine") == engine and isinstance(key.get("times"), int) and key["times"] >= LIMIT:
         # What the step was to change, as the table says it right after.
-        after = step_table.decide(facts, waits, {**key, "at": facts_mod.stamp(now)}, now)
+        after = step_table.decide(facts, waits, {**key, "at": facts_mod.stamp(now)}, now, engine)
         return step_table.given("ask", f"`{key['step']}` was taken {key['times']} times for the same facts, and nothing changed", fact=after["fact"], since=key.get("at"))
     if key.get("by") is None:
         return next((one for one in ladder(facts, waits, now) if one["step"] == key["step"]), got)
@@ -308,13 +310,13 @@ def state_of(item, name):
 
 
 def issue_of(item):
-    """The issue the work is of: the item, or the one it closes."""
+    """The issue the work is of: the item, or the one it is for, as the table
+    asks (`names_issue`): GitHub does not link every one."""
     if item.kind == step_table.ISSUE:
         return item.number
-    closes = value_of(item, "closes")
-    found = next((n for n in closes if isinstance(n, int)), None) if isinstance(closes, list) else None
-    if found is None:
-        raise NotDone("it closes no issue of its repository, so no run can be asked for")
+    found = value_of(item, "names_issue")
+    if not isinstance(found, int):
+        raise NotDone("it is for no issue of its repository that can be told, so no run can be asked for")
     return found
 
 
@@ -583,7 +585,7 @@ def self_test():
     check("every step but the ones that do nothing, and the question, has its carrier", sorted(set(step_table.STEPS) - set(CARRIERS)), ["ask", "none", "wait"])
     now, waits = "2026-01-02T03:04:05Z", facts_mod.waits()
     # An issue whose own row starts it, then its continue that nothing took.
-    free = {name: step_table.fact_that(name, asked[0], now) for name, asked in step_table.ROWS[step_table.ISSUE][-1].when.items()}
+    free = {name: step_table.fact_that(name, asked[0], now) for name, asked in {**step_table.ROWS[step_table.ISSUE][-1].when, "needs_human": ("no",)}.items()}
     taken = {**free, "continue_asked": facts_mod.said("yes", "ann", now, now)}
     held = {**free, "held": facts_mod.said("yes", "ann", now, now)}
     check("the table's own steps, in order, for the same facts", [[one["step"] for one in ladder(f, waits, now)] for f in (free, taken, held, {})], [["start"], ["start"], [], []])
@@ -592,7 +594,8 @@ def self_test():
         return {"step": "start", "head": None, "engine": "e", "facts": step_table.digest(free), "times": 1, "at": now, "by": "x", "asked": None, **more}
     check("a step carried out is waited for, one that failed is taken again, at three a person is asked, and asked once",
           [next_step(free, waits, k, "e", now)["step"] for k in (key(), key(by=None, times=2), key(times=3), key(times=3, asked=step_table.digest(free)))], ["wait", "start", "ask", "wait"])
-    check("another engine counts from one again", next_step(free, waits, key(by=None, times=3), "f", now)["step"], "start")
+    check("another engine counts from one again, for a step that failed and for one carried out",
+          [next_step(free, waits, k, "f", now)["step"] for k in (key(by=None, times=3), key())], ["start", "start"])
     print("step_run self-test:", "FAIL" if failed else "ok")
     return 1 if failed else 0
 
