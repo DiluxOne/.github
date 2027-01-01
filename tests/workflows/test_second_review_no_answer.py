@@ -4,6 +4,7 @@ counts as missing when the job runs again (C2) and in the merge decision
 (C3); a second review that answered and blocks still blocks (C4)."""
 import importlib.util
 import os
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -60,6 +61,19 @@ def test_c1_the_workflow_fails_the_record_step_on_no_answer(tmp_path):
     ran = record_step(tmp_path / "answered", __import__("json").dumps(answer))
     assert ran.code == 0, ran.stdout + ran.stderr
     assert any(c[:2] == ["pr", "comment"] for c in ran.of("gh")), ran.calls
+
+
+def test_no_limit_of_turns_can_lose_its_answer():
+    """#2090: the action drops the answer of a run that finished in more
+    turns than --max-turns; money, minutes and read-only tools bound it."""
+    for name in ("second-model", "second-model-next"):
+        model = step("claude-review.yml", name)
+        args = shlex.split(model["with"]["claude_args"])
+        assert not [a for a in args if a.startswith("--max-turns")], name
+        assert args[args.index("--max-budget-usd") + 1] == "3", name
+        assert args[args.index("--allowedTools") + 1] == "Read,Glob,Grep", name
+        assert args[args.index("--permission-mode") + 1] == "dontAsk", name
+        assert model.get("timeout-minutes"), name
 
 
 # Today's engine wrote this record for a missing answer.
