@@ -345,7 +345,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    the one the engine printed for the stop) and names one action
    (`**Next:**`), #1062. A job of the autopilot's run that the
    infrastructure failed is re-run first, twice at most, by the hourly
-   sweep. A round GitHub's network kept from starting (its checkout could
+   sweep. So is one whose Spec step reached its time limit, read only from
+   the runner's own line in that job's log, and a person who gets it past
+   the re-runs and the retries is told that the Spec's step ran out of its
+   time (#2095). A round GitHub's network kept from starting (its checkout could
    not reach github.com, so the agent never ran) is re-run once, and its
    run does not count towards the cap; a second such failure gets
    `needs-human` with a stop that names the network, not the agent
