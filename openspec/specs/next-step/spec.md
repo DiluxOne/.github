@@ -275,7 +275,7 @@ Where the table decides and the engine's own stop no longer stands, the step car
 - **TEST** tests/workflows/test_table_flow.py::test_c6_a_question_over_a_stop_that_is_over_is_asked_once
 
 ### Requirement: A step waits for what no fact says
-Where the table decides, a step SHALL not be carried out, SHALL not count as a try and SHALL ask nobody while the pull request's issue is not accepted by who decides, or that could not be read; while a person claimed that issue or was asked there; while a run of that issue is queued or in progress; while no place is left to start one; or while another pass has the issue's start. Bringing a branch up to date SHALL wait for the acceptance as the table asks for it, and for no claim nor question of the issue.
+Where the table decides, a step SHALL not be carried out, SHALL not count as a try and SHALL ask nobody while the pull request's issue is not accepted by who decides, or that could not be read; while a person claimed that issue or was asked there; while a run of that issue is queued or in progress; while no place is left to start one; or while another pass has the issue's start. Bringing a branch up to date SHALL wait for the acceptance as the table asks, and for no claim nor question there.
 
 #### Scenario: Who accepted the issue could not be read
 - **WHEN** an `accepted` was added and who added it could not be read

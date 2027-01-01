@@ -322,7 +322,7 @@ def test_c6_an_edit_starts_an_issue_when_its_facts_do(monkeypatch, capsys):
 def test_c6_an_edit_starts_nothing_whose_pull_request_was_closed_unmerged(monkeypatch, capsys):
     item = sealed(monkeypatch, pull(2, labels=["autopilot"], closes=[1], closed="2026-12-31T00:00:00Z"))
     said = next_step(monkeypatch, capsys, item, edit_state(), number=1)
-    assert (said["action"], said["for"]) == ("wait", "closed_by_person")
+    assert (said["action"], said.get("for")) == ("wait", "closed_by_person")
 
 
 def test_c6_an_edit_starts_nothing_over_a_dependency_no_fact_says(monkeypatch, capsys):
@@ -331,7 +331,7 @@ def test_c6_an_edit_starts_nothing_over_a_dependency_no_fact_says(monkeypatch, c
     state = edit_state()
     state["issue"]["blocked_by"] = [{"ref": "", "why": "changed", "name": "its dependencies"}]
     said = next_step(monkeypatch, capsys, item, state, number=1)
-    assert (said["action"], said["for"]) == ("wait", "dependency")
+    assert (said["action"], said.get("for")) == ("wait", "dependency")
 
 
 def test_c6_a_run_that_a_start_asked_for_does_what_today_says(monkeypatch, capsys):

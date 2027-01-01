@@ -60,6 +60,8 @@ class Item:
         monkeypatch.setattr(self.mod.receipts, "bot_comments", lambda repo, n: [
             (c["id"], c["body"]) for c in json.loads(self.gh(["api", f"repos/{repo}/issues/{n}/comments"])) if c["user"]["type"] == "Bot"])
         monkeypatch.setattr(self.mod.receipts, "item_labels", lambda repo, n: self.fake.labels(repo, n))
+        # Not the checkout's: a tree with no git, as Test first's, has none.
+        monkeypatch.setattr(self.mod.facts_mod, "engine_commit", lambda: ENGINE)
         monkeypatch.setattr(self.mod, "script", lambda name, args, env: self.done.append((name, args[0], env["PR"])) or "a body")
         for name in ("DX_AUTOPILOT", "ORG_IN_USE", "GITHUB_RUN_ID", "REPO_AUTONOMY", "ORG_AUTONOMY"):
             monkeypatch.delenv(name, raising=False)
@@ -102,11 +104,13 @@ class Item:
     def run(self, after=0, engine=ENGINE, nap=lambda seconds: None, number=None, **more):
         """The command, AFTER so many minutes."""
         self.now = START + datetime.timedelta(minutes=after)
+        assert set(more) <= set(inspect.signature(self.mod.run_item).parameters), f"run_item() takes no {sorted(more)}"
         return self.mod.run_item(REPO, number or self.number, self.gh, self.now, engine, nap=nap, **more)
 
     def sweep(self, after=0):
         """(exit code of the hourly sweep, AFTER so many minutes.)"""
         self.now = START + datetime.timedelta(minutes=after)
+        assert hasattr(self.mod, "sweep"), "step_run.py has no sweep(): the hourly sweep carries out nothing"
         return self.mod.sweep(REPO, self.gh, lambda: self.now, ENGINE, nap=lambda seconds: None)
 
     def facts(self, after=0):
@@ -633,7 +637,7 @@ def test_a_run_the_infrastructure_failed_starts_again_a_few_times_then_a_person_
     for n in (1, 2, 3):
         assert item.run(after=200 * n)["done"] is True and len(item.asked) == n
         left = item.fake.board(REPO, 1)
-        assert left["infra_retries"] == n and not set(kept) & set(left) and left["rounds"] == 1
+        assert left.get("infra_retries") == n and not set(kept) & set(left) and left["rounds"] == 1
         # Its run fails the same way again.
         item.fake.set_label(REPO, 1, item.mod.facts_mod.CONTINUE, on=False)
         item.fake.set_board(REPO, 1, **{**kept, next(iter(kept)): 55 + n if "infra_rerun" in kept else {"run": str(55 + n), "at": item.mod.facts_mod.stamp(START + datetime.timedelta(minutes=200 * n))}})
@@ -703,6 +707,7 @@ def test_a_red_one_always_counts(monkeypatch):
 def test_every_name_of_the_pipelines_jobs_is_one():
     import yaml
     names = [str(job["name"]) for path in (ROOT / ".github/workflows").glob("*.yml") for job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values() if job.get("name")]
+    assert hasattr(step_run(), "PIPELINE"), "step_run.py does not say which checks are the pipeline's own"
     asked = re.search(r"\(\?:(.*)\)$", step_run().PIPELINE.pattern).group(1)
     for one in re.split(r"\|(?![^(]*\))", asked):
         plain = "Autopilot (${{ inputs.mode }}) · may it run · #${{ inputs.issue || inputs.pr }}" if "may it run" in one else one
@@ -752,10 +757,10 @@ def test_the_sweep_carries_out_nothing_where_the_table_does_not_decide(monkeypat
 
 # --- what carries each step ---------------------------------------------------------------
 
-def called(monkeypatch, step, kind="pull request", why=None, facts=None, **gives):
+def called(monkeypatch, step, kind="pull request", why=None, facts=None, refused=False, **gives):
     """The calls of autopilot.py, and of the engine's scripts, that carry
     STEP: [(name, positional, named)]. GIVES says what a function answers.
-    Each call is one its function takes."""
+    Each call is one its function takes. REFUSED: NotDone is let through."""
     mod, real, calls = step_run(), autopilot(), []
     answers = {"board_state": ({"b": 1}, True), "pr_json": {"body": "text", "baseRefName": "main"}, "rereview_apply": True, "respec_apply": True, "decision_redo": ("rerun", "7"),
                "queue_answer": (True, "done"), "seal_recover": (True, "sealed"), "sweep_required_start": [], "head_checks_apply": [],
@@ -778,7 +783,12 @@ def called(monkeypatch, step, kind="pull request", why=None, facts=None, **gives
     monkeypatch.setattr(mod, "engine_ref", lambda: ENGINE)
     head = sha(2) if kind == "pull request" else None
     facts = {"names_issue": {"state": "yes", "value": 7}, "merge_state": {"state": "yes", "value": "clean"}, "fork": {"state": "no", "value": None}, "required_started": {"state": "yes", "value": None}, **(facts or {})}
-    mod.CARRIERS[step](mod.Item(REPO, 2, kind, head, facts, {"step": step, "why": why, "reason": "why it is"}, None))
+    try:
+        mod.CARRIERS[step](mod.Item(REPO, 2, kind, head, facts, {"step": step, "why": why, "reason": "why it is"}, None))
+    except mod.NotDone as why_not:
+        if refused:
+            raise
+        raise AssertionError(f"{step} was not carried out: {why_not}") from None
     return calls
 
 
@@ -875,7 +885,7 @@ def test_a_workflow_that_did_not_start_is_started_for_that_pull_request_alone(mo
     ("update", {"facts": {"required_started": {"state": "no", "value": ["a.yml"]}}, "sweep_required_start": [2]})])
 def test_what_was_not_carried_out_says_so(monkeypatch, step, gives):
     with pytest.raises(step_run().NotDone) as why:
-        called(monkeypatch, step, **gives)
+        called(monkeypatch, step, refused=True, **gives)
     assert str(why.value)
 
 
