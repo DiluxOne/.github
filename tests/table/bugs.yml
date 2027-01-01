@@ -20,8 +20,9 @@
 #                    unless they are given: words for the facts as they were
 #                    when that step was tried
 #           expect   the step; with the fact of a wait, the why of a round
-#           missing  with `gives`: a job's own retry inside a run, which no
-#                    fact of an item tells, and what the table gives meanwhile
+#           job      in the place of item, facts and step: why its state is a
+#                    job's own, inside a run, and no item's. Four are, and the
+#                    test holds that no other says so.
 #
 # A new bug of the next step: docs/testing-and-quality.md. States are quoted:
 # a bare yes or no is not text in YAML.
@@ -423,12 +424,7 @@ bugs:
 
   - number: 1740
     says: a label put on it replaced the run its required review was published in, with every check green
-    item: pull request
-    facts:
-      merge_state: {state: "yes", value: blocked}
-    expect: {step: enqueue}
-    missing: job
-    gives: {step: enqueue}
+    job: the check was lost with the run of the job that published it, which a label no longer starts again; the item is one with every check green
 
   - number: 1745
     says: CodeQL's check is red, with alerts no round has seen
@@ -617,10 +613,7 @@ bugs:
 
   - number: 1588
     says: a short API limit cut the job that writes who claimed it
-    item: issue
-    expect: {step: wait, fact: job}
-    missing: job
-    gives: {step: start}
+    job: the job waits a short limit out inside its own run, and the item is the same before and after
 
   - number: 1615
     says: its only red check is a job of the engine that GitHub's API limit stopped
@@ -664,10 +657,7 @@ bugs:
 
   - number: 1676
     says: the API limit stopped a job of the sweep, and the release was moved back for the items it left unread
-    item: issue
-    expect: {step: wait, fact: job}
-    missing: job
-    gives: {step: start}
+    job: the job goes on with the items it could not read at its next pass, and no item says it was left unread
 
   - number: 1692
     says: a lane's issue the autopilot stopped on, answered since by somebody who decides
@@ -679,10 +669,7 @@ bugs:
 
   - number: 1705
     says: GitHub did not see yet the tree a push had just made, and the push was lost
-    item: pull request
-    expect: {step: wait, fact: job}
-    missing: job
-    gives: {step: enqueue}
+    job: the job sends the push again inside its own run, and the item has the head it had until it goes through
 
   - number: 1827
     says: its own red check, filed by GitHub under main's head, was taken for main's

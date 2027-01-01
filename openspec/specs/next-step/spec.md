@@ -15,11 +15,11 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **THEN** it gives the step that bug's fix gives, or the one its report expected
 - **TEST** tests/workflows/test_table_bugs.py::test_c1_the_table_gives_the_step_the_bugs_fix_gives
 
-#### Scenario: The facts cannot tell a known bug from another
-- **GIVEN** a bug of `tests/table/bugs.yml` that names in `missing` the fact its state lacks
-- **WHEN** the table is asked with what can be said of it
-- **THEN** it gives the step the entry records in `gives`, and the bug does not count as covered
-- **TEST** tests/workflows/test_table_bugs.py::test_c1_the_table_gives_the_step_the_bugs_fix_gives
+#### Scenario: A bug is a job's own
+- **GIVEN** a bug of `tests/table/bugs.yml` about what a job tries again inside its run
+- **WHEN** the file is read
+- **THEN** the entry says in `job` why its state is no item's, with neither facts nor a step, and no entry but the four that are may say so
+- **TEST** tests/workflows/test_table_bugs.py::test_c2_a_jobs_own_retry_says_it_is_no_items_state
 
 #### Scenario: A wait is read by a person
 - **GIVEN** a required check with no run, or a read of GitHub that failed

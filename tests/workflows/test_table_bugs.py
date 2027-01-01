@@ -1,11 +1,14 @@
 """#2028 C1: the table of the next step (scripts/step_table.py) gives, for
 the state of each of the 80 bugs it comes from, the step that bug's fix gives
 today, or the one its report expected. tests/table/bugs.yml has each one once,
-with the facts that tell its state from any other's (#2059): none lacks one."""
+with the facts that tell its state from any other's (#2059): none lacks one.
+Four are about a job's own retry inside a run, which is no item's state: they
+say so in `job`, and only they do (C2)."""
 import collections
 import functools
 import importlib.util
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -92,6 +95,18 @@ def test_c1_a_wait_names_the_check_or_the_read_it_waits_for(number, named):
     got = asked(table(), entry(number))
     assert got["step"] == "wait" and got["fact"] == entry(number)["expect"]["fact"] and got["since"], got
     assert named in got["reason"] and f"`{got['fact']}`" in got["reason"], got
+
+
+def test_c2_a_jobs_own_retry_says_it_is_no_items_state():
+    """What a job retries inside its run is over before any item is asked of:
+    the four say why, with neither facts nor a step, and no other may."""
+    found = {bug["number"]: bug for bug in data()["bugs"] if "job" in bug}
+    assert sorted(found) == JOBS
+    for number, bug in found.items():
+        assert set(bug) == {"number", "says", "job"}, f"#{number}: a job's own state has no facts and no step"
+        assert re.search(r"\bjob\b.*\bitem\b", bug["job"]), f"#{number} does not say what the job does, and what the item is meanwhile: {bug['job']}"
+    for bug in data()["bugs"]:
+        assert "job" in bug or {"item", "expect"} <= set(bug), f"#{bug['number']} has neither a step nor why it has none"
 
 
 def test_c1_each_of_the_80_has_one_entry():
