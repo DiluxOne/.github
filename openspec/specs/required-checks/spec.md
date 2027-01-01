@@ -27,3 +27,17 @@ On a push to `main`, the job SHALL run `sync-repos.py own-checks --repo NAME` on
 - **WHEN** `repos.yml` cannot be read at either commit
 - **THEN** the step fails, and no list is taken as changed
 - **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c2_a_repos_yml_that_cannot_be_read_fails_the_step
+
+### Requirement: Nothing else is a changed list
+The job SHALL run `own-checks` for no repository already listed whose `required-checks` the push leaves as it was, whatever else of `repos.yml` it changes, nor for one whose list it takes out or empties: that ruleset stays as it is.
+
+#### Scenario: Another attribute changes
+- **WHEN** the push changes another attribute of an entry, or the order of the entries
+- **THEN** `own-checks` runs for none of them
+- **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c3_a_change_of_another_attribute_applies_no_list
+
+#### Scenario: A list is taken out
+- **WHEN** the push takes a `required-checks` out, or the whole entry
+- **THEN** `own-checks` does not run for that repository
+- **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c3_a_list_taken_out_or_emptied_applies_nothing
+- **TEST** tests/workflows/test_org_adopt_own_checks.py::test_c3_a_repository_taken_out_or_added_without_a_list_applies_nothing

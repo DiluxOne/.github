@@ -138,3 +138,23 @@ def test_c2_a_repos_yml_that_cannot_be_read_fails_the_step(tmp_path):
               stubs={"git": GIT, "python3": PYTHON}, files={"repos.yml": json.dumps({"repos": repos(a=["x"])})})
     assert ran.code != 0
     assert "checks" not in ran.output
+
+
+def test_c3_a_change_of_another_attribute_applies_no_list(tmp_path):
+    before = repos(a=["x / one"], b=None, c=["z"])
+    after = repos(a=["x / one"], b=None, c=["z"])
+    after["a"]["project"] = 3
+    after["b"]["merge-queue"] = "on"
+    after = {"c": after["c"], "b": after["b"], "a": after["a"]}   # and in another order
+    assert step("org-adopt.yml", "Own checks"), "no step applies a list"
+    assert push(tmp_path, before, after) == ([], [])
+
+
+def test_c3_a_list_taken_out_or_emptied_applies_nothing(tmp_path):
+    assert step("org-adopt.yml", "Own checks"), "no step applies a list"
+    assert push(tmp_path, repos(a=["x"], b=["y"], c=["z"]), repos(a=None, b=[], c=["z"])) == ([], [])
+
+
+def test_c3_a_repository_taken_out_or_added_without_a_list_applies_nothing(tmp_path):
+    assert step("org-adopt.yml", "Own checks"), "no step applies a list"
+    assert push(tmp_path, repos(a=["x"], b=["y"]), repos(b=["y"], d=None)) == (["adopt --repo d"], [])
