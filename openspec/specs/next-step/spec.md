@@ -94,6 +94,18 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **THEN** it waits, and nobody is asked
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_what_has_no_longest_time_is_waited_for_and_asked_of_nobody
 
+#### Scenario: A round for a conflict works on it
+- **GIVEN** a round started for a conflict less than three hours ago (`tried:` in `policy/waits.yml`)
+- **WHEN** the table is asked
+- **THEN** it waits, and asks no person, while a merge state GitHub does not give has only its 15 minutes
+- **TEST** tests/workflows/test_table_past_longest.py::test_c7_a_round_for_a_conflict_has_the_time_a_round_takes
+
+#### Scenario: The engine's own stop no longer stands
+- **GIVEN** `needs-human` that the engine added, for a rule of an older engine, GitHub's API limit or a set-up, or that somebody who decides answered since
+- **WHEN** the table is asked
+- **THEN** the item's other facts give the step, while a label a person added, or a stop that stands or could not be told, is a wait
+- **TEST** tests/workflows/test_table_past_longest.py::test_c9_a_stop_holds_the_item_only_while_it_stands
+
 #### Scenario: A limit stopped a job
 - **WHEN** the model's or GitHub's limit has reset for the longest time of that fact
 - **THEN** the step is the one of the job it stopped

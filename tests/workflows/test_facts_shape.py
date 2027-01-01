@@ -287,9 +287,13 @@ def test_waits_names_only_facts(tmp_path):
     conf = mod.waits()
     assert conf["default"] == 180 and conf["facts"], conf
     assert set(conf["facts"]) <= set(mod.FACTS)
+    assert set(conf["tried"]) <= set(mod.FACTS) and conf["tried"]["merge_state"] > conf["facts"]["merge_state"]
+    (tmp_path / "waits.yml").write_text("default: 180\nfacts: {}\n", encoding="utf-8")
+    assert mod.waits(str(tmp_path / "waits.yml"))["tried"] == {}, "a policy with no `tried` says none"
     assert conf["facts"]["blocked"] == "none" and set(conf["facts"]["model_limited"]) == {"after-reset"}
     for wrong in ("default: 180\nfacts: {nothing_of_it: 5}\n", "default: 180\nfacts: {open: soon}\n", "default: 180\nfacts: {open: {after: 5}}\n",
-                  "default: none\nfacts: {}\n", "facts: {}\n", "default: 180\nfacts: {open: 0}\n"):
+                  "default: none\nfacts: {}\n", "facts: {}\n", "default: 180\nfacts: {open: 0}\n",
+                  "default: 180\nfacts: {}\ntried: {nothing_of_it: 5}\n", "default: 180\nfacts: {}\ntried: {open: none}\n", "default: 180\nfacts: {}\nother: {}\n"):
         (tmp_path / "waits.yml").write_text(wrong, encoding="utf-8")
         with pytest.raises(ValueError):
             mod.waits(str(tmp_path / "waits.yml"))
