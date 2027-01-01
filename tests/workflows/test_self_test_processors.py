@@ -120,3 +120,17 @@ def test_c3_a_file_runs_whole_in_one_process_in_its_order(job, tmp_path):
         mine = [(test, process) for test, process in shard.ran if test.startswith(f"{file}::")]
         assert [test for test, _ in mine] == [f"{file}::{name}" for name in TESTS], shard.ran
         assert len({process for _, process in mine}) == 1, f"{file} ran in more than one process: {mine}"
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+@pytest.mark.parametrize("job", JOBS)
+def test_c4_a_failing_test_in_any_process_is_red_and_named(job, failing, tmp_path):
+    # The first two files of a shard go to different processes: one test
+    # that fails, then one in each of the two processes.
+    broken = [f"{file}::test_first" for file in FILES[JOBS[job] - 1::4][:failing]]
+    shard = Shard(job, tmp_path, broken=broken)
+    assert shard.code != 0, shard.log
+    assert sorted(re.findall(r"^FAILED (\S+)", shard.log, re.M)) == broken, shard.log
+    assert len({process for test, process in shard.ran if test in broken}) == failing, shard.ran
+    # The others still ran.
+    assert len(shard.ran) == len(shard.files) * len(TESTS), shard.ran
