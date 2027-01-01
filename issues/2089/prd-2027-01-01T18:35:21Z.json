@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2089,
+  "prd_sha256": "4f003278d571d1ac95a271a468f0b8006a0c0d273cf9bbe57fc7c7d8d369e7a4",
+  "prd": "### Problem\n\nA large pull request can go round without end: its second review answers, the answer is dropped, a round of the autopilot runs, and the new head asks for the same review.\n\n### Scope\n\n- The `--max-turns` of the steps `second-model`, `second-model-next`, `verify` and `verify-next` of `.github/workflows/claude-review.yml`, `second` of `.github/workflows/merge-verdict.yml`, and `model` (\"The second review of the patch\") of `.github/workflows/autopilot.yml`.\n- A test of the wiring in `tests/workflows/` that reads the six steps.\n- The comments of those workflows and the docs that name this limit, if any do.\n\n### Out of scope\n\n- The turns of the first review, whose continuations count them, and of every other step that runs a model.\n- The budget, the minutes, the model and the tools of the six steps.\n- What the engine does when a second review really gives no answer.\n\n### Acceptance criteria\n\n- C1: Given the six steps of the scope, when a test reads their `claude_args`, then none has `--max-turns`.\n- C2: Given the same six steps, when a test reads them, then each keeps its `--max-budget-usd`, its `timeout-minutes` and its `--allowedTools`, as they were.\n- C3: Given the steps of the first review and its continuations, when a test reads them, then their `--max-turns` is the one they had.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-01T18:35:21Z",
+  "policy": "DiluxOne/.github@bc66ec1e4c88",
+  "blocked_by": []
+}
