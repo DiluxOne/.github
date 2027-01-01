@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2085,
+  "prd_sha256": "d5560a877ff207181d55f5e0c671587f992bc3cc1466c9b4e238f8e875ee30c9",
+  "prd": "### Problem\n\nThe setting `table` is how the single decision place of #1984 takes over, repository by repository. With this, no repository that splits its PRDs can be switched: every part would stop and ask a person.\n\n### Scope\n\n- `acceptance` in `scripts/facts.py`, which `accepted`, `accepted_by_decider`, `prd_sealed` and `issue_accepted` are told from: the acceptance of the delegated lane, read from the PRD's seal.\n- The tests of these facts and a case for it in `tests/table/`, the ten parts' state among them.\n\n### Out of scope\n\n- What the delegated lane accepts, and the receipts it writes.\n- The setting `decision-engine` of any repository.\n- The other differences of the first comparison.\n\n### Acceptance criteria\n\n- C1: Given an open sub-issue with no `accepted` and no `lane:` label, whose newest PRD seal says `accepted_by: policy (lane delegated)`, when its facts are read, then `accepted` and `accepted_by_decider` are `yes`, with the lane `delegated` and the seal's `at`.\n- C2: Given that sub-issue, free and with no pull request, when the table decides, then the step is `start`, and with an open dependency it is a wait on that dependency, never `ask` for `accepted`.\n- C3: Given an open pull request of the autopilot's for that sub-issue, when its facts are read, then `issue_accepted` is `yes`.\n- C4: Given a sub-issue with no PRD seal, when its facts are read, then `accepted` stays `pending`, as today.\n- C5: Given an issue with no parent whose seal says `policy (lane delegated)`, or a sub-issue whose text is not the one sealed, when the table decides, then it does not start it.\n- C6: Given the facts of an issue read before and after this change, when the queries are counted, then the number is the same.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-01T18:35:16Z",
+  "policy": "DiluxOne/.github@bc66ec1e4c88",
+  "blocked_by": []
+}
