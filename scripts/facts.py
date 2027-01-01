@@ -1616,6 +1616,8 @@ def fact_failure(node, around):
             return "cancelled"
         return "own"
     why = min(map(cause, red), key=CAUSES.index)
+    # With checks left unread, `own` stands: its round gives a new head, where
+    # a check too old to run again is no more. The rest is told from them all.
     if more and why not in CAUSES[:2]:
         raise more
     value = {"why": why, "checks": sorted({one["name"] for one in red})}

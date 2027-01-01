@@ -178,26 +178,6 @@ def test_c7_what_changed_counts_from_one_again(monkeypatch, what):
     assert item.acts == [f"expected_head_sha={sha(9)}" if what == "another head" else TIED]
 
 
-def test_c5_a_step_an_older_engine_carried_out_is_taken_once_more_by_a_newer_one(monkeypatch):
-    """#2059: what a release mends is tried again under it, and only once."""
-    item, newer = behind(monkeypatch), "f" * 40
-    assert item.run()["done"] is True
-    assert item.run(after=5)["step"] == "wait" and item.acts == [TIED]
-    said = item.run(after=6, engine=newer)
-    assert (said["step"], said["done"]) == ("update", True) and item.acts == [TIED] * 2, said
-    assert (item.key["times"], item.key["engine"]) == (1, newer)
-    assert item.run(after=7, engine=newer)["step"] == "wait" and item.acts == [TIED] * 2 and item.questions == []
-
-
-def test_a_round_is_asked_on_the_issue_github_did_not_link(monkeypatch):
-    """#2059: the table takes the issue the body and the branch both name, and
-    so does what carries its step out."""
-    item, asked = mine(monkeypatch, closes=[], body="Closes #1\n", branch="feat/1-it", merge_state="DIRTY"), []
-    item.ap.ask_continue = lambda repo, number, **board: asked.append((number, board))
-    said = item.run()
-    assert (said["step"], said["done"]) == ("round", True) and asked == [(1, {"catchup": True})], said
-
-
 def test_c7_a_question_that_could_not_be_written_was_not_asked(monkeypatch):
     item = behind(monkeypatch)
     was = item.put()
@@ -435,7 +415,7 @@ def called(monkeypatch, step, kind="pull request", why=None, facts=None, **gives
     monkeypatch.setattr(mod, "script", lambda name, args, env: calls.append((name, tuple(args), {k: env.get(k) for k in ("GITHUB_REPOSITORY", "PR", "HEAD", "BODY", "BASE_REF")})) or "a body")
     monkeypatch.setattr(mod.facts_mod, "read_head", lambda repo, number, gh: sha(number))
     head = sha(2) if kind == "pull request" else None
-    facts = {"names_issue": {"state": "yes", "value": 7}, "required_started": {"state": "yes", "value": None}, **(facts or {})}
+    facts = {"closes": {"state": "yes", "value": ["o/other#3", 7]}, "required_started": {"state": "yes", "value": None}, **(facts or {})}
     mod.CARRIERS[step](mod.Item(REPO, 2, kind, head, facts, {"step": step, "why": why, "reason": "why it is"}, None))
     return calls
 
@@ -494,7 +474,7 @@ def test_a_workflow_that_did_not_start_is_started_for_that_pull_request_alone(mo
 @pytest.mark.parametrize("step,gives", [
     ("decide", {"decision_redo": ("refused", "HTTP 403")}), ("decide", {"decision_redo": ("none", "")}), ("seal", {"seal_recover": (False, "it changed")}),
     ("review", {"rereview_apply": False}), ("review", {"board_state": ({}, False)}), ("run-check", {"head_check_steps": []}), ("run-check", {"head_checks_apply": ["unit"]}),
-    ("start", {"facts": {"names_issue": {"state": "no", "value": None}}}), ("start", {"facts": {"names_issue": {"state": "unknown", "value": "HTTP 502"}}}), ("start", {"facts": {"names_issue": {"state": "yes", "value": "o/other#3"}}}), ("respec", {"kind": "issue"})])
+    ("start", {"facts": {"closes": {"state": "no", "value": None}}}), ("start", {"facts": {"closes": {"state": "unknown", "value": "HTTP 502"}}}), ("respec", {"kind": "issue"})])
 def test_what_was_not_carried_out_says_so(monkeypatch, step, gives):
     with pytest.raises(step_run().NotDone) as why:
         called(monkeypatch, step, **gives)

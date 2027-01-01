@@ -39,7 +39,8 @@ where the policy has one.
 `engine` is the commit of the engine that asks. A step the board says another
 engine wrote is not one tried: what a newer release may mend is tried again
 under it. A person asked about the same facts is not asked again for a
-release: the new engine's step is tried, and then it waits.
+release: the new engine's step is tried, and then it waits. With none given,
+as step_run.py asks today, a step is one tried whichever engine wrote it.
 
 The board's key `steps`, which step_run.py writes and nothing else does:
 
@@ -145,8 +146,10 @@ def of_issue(state, value):
     return None if not isinstance(waited, bool) else "waited" if waited else ""
 
 
+# Why a stop of the engine's own is over.
+STOPS = ("older", "limit", "setup", "answered")
 SAYS = {"merge_state": of_merge_state, "checks_green": of_checks, "spec": of_spec, "dropped": of_drop, "head": of_what_is, "checks_finished": of_what_is,
-        "stop_over": one_of("yes", ("older", "limit", "setup", "answered")), "complete": one_of("no", ("answered", "waiting")), "split": one_of("yes", ("open", "done")),
+        "stop_over": one_of("yes", STOPS), "complete": one_of("no", ("answered", "waiting")), "split": one_of("yes", ("open", "done")),
         "dependabot": one_of("yes", ("open", "closed", "merged", "duplicate"), "now"), "named_by": one_of("yes", ("open", "merged"), "now"), "issue_accepted": of_issue,
         "failure": one_of("yes", facts_mod.CAUSES, "why"), "verdict": one_of("no", ("fixable", "old", "person"), "why"),
         "judged": one_of("no", ("range", "criteria", "second", "spec"))}
@@ -201,6 +204,7 @@ SEALED = {**FREE, "accepted": "yes", "accepted_by_decider": "yes", "prd_sealed":
 TAKEN = {**SEALED, "complete": "yes"}
 WHOLE = {**TAKEN, "held": "no", "blocked": "no", "parts_open": "no"}
 WORKABLE = {**WHOLE, "split": "no", "dependabot": ("no", "yes:open", "yes:closed"), "named_by": ("no", "yes:open")}
+STARTS = {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "no", "core": "no"}
 
 # A pull request of the autopilot's, for an issue that is accepted.
 MINE = {**FREE, "autopilots": "yes", "names_issue": "yes", "issue_accepted": "yes"}
@@ -257,8 +261,10 @@ ROWS = {
             {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "yes"}),
         row("wait", "core", "another item holds the engine's core",
             {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "no", "core": "yes"}),
-        row("start", "pull_request", "it is accepted, sealed and free, with no pull request",
-            {**WORKABLE, "continue_asked": "no", "pull_request": "no", "named_by": "no", "closed_by_person": "no", "core": "no"}),
+        row("start", "pull_request", "it is accepted and sealed, with no pull request, and the engine's stop of it is over",
+            {**STARTS, "needs_human": "yes", "stop_over": tuple(f"yes:{why}" for why in STOPS)}),
+        # The last one: what an issue nothing stops answers, whole.
+        row("start", "pull_request", "it is accepted, sealed and free, with no pull request", {**STARTS, "needs_human": "no"}),
     ],
     PULL: FIRST + [
         # Nothing is done on the autopilot's own before its issue is told and accepted.
@@ -533,7 +539,7 @@ VALUES = {"merge_state": {"dirty": "dirty", "behind": "behind"}, "spec": {"match
           "checks_green": {"others": ["unit"], "review": ["review / Claude review"], "decision": ["Merge verdict"]},
           "dropped": {"person": {"reason": "manual", "by": "ann"}, "check": {"reason": "failed_checks", "by": "q"},
                       "other": {"reason": "queue_cleared", "by": "q"}, "engine": {"reason": "manual", "by": facts_mod.org.APP}},
-          "stop_over": {said: said for said in ("older", "limit", "setup", "answered")}, "complete": {said: said for said in ("answered", "waiting")},
+          "stop_over": {said: said for said in STOPS}, "complete": {said: said for said in ("answered", "waiting")},
           "split": {said: said for said in ("open", "done")}, "dependabot": {said: {"now": said, "item": 5} for said in ("open", "closed", "merged", "duplicate")},
           "named_by": {said: {"now": said, "item": 8} for said in ("open", "merged")}, "issue_accepted": {"": {"item": 7, "waited": False}, "waited": {"item": 7, "waited": True}},
           "failure": {said: {"why": said} for said in facts_mod.CAUSES}, "verdict": {said: {"why": said} for said in ("fixable", "old", "person")},
@@ -587,7 +593,7 @@ def self_test():
         return [facts]
     check("every combination of answers has its row", [len(uncovered(kind, {})) for kind in ROWS], [0, 0])
 
-    free = {name: fact_that(name, asked[0], now) for name, asked in {**ROWS[ISSUE][-1].when, "needs_human": ("no",)}.items()}
+    free = {name: fact_that(name, asked[0], now) for name, asked in ROWS[ISSUE][-1].when.items()}
     check("an accepted issue with nothing in its way starts", decide(free, waits, {}, now)["step"], "start")
     check("nothing read: a wait, never a step", [decide(f, waits, {}, now)["step"] for f in ({}, {"open": 3}, None)], ["wait"] * 3)
     check("the digest is of what the facts say, not of when nor why",
