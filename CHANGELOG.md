@@ -2,6 +2,21 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.80.0](https://github.com/DiluxOne/.github/releases/tag/v7.80.0) · 2027-01-01
+
+### Features
+
+- a repository's list of required checks applies when it changes ([#2094](https://github.com/DiluxOne/.github/pull/2094))
+
+### Fixes
+
+- the bug reproduced from #2089 ([#2091](https://github.com/DiluxOne/.github/pull/2091))
+- the bug reproduced from #2075 ([#2077](https://github.com/DiluxOne/.github/pull/2077))
+
+### Maintenance
+
+- release v7.79.1 ([#2099](https://github.com/DiluxOne/.github/pull/2099))
+
 ## [7.79.1](https://github.com/DiluxOne/.github/releases/tag/v7.79.1) · 2027-01-01
 
 ### Fixes
