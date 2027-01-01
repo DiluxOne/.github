@@ -284,6 +284,14 @@ files:
       read-by: [scripts/repos_conf.py, scripts/openspec.py]
       issue: "#2039"
       says: A repository's exception to org.yml `behaviour-description`.
+    - key: repos.*.decision-engine
+      default: today
+      org: any
+      repo: never
+      limit: "`today` or `compare`; `table` is refused until the switch that carries out its steps is there"
+      read-by: [scripts/repos_conf.py, scripts/settings.py, scripts/repos-config.py]
+      issue: "#2029"
+      says: "What decides an item's next step: today's passes, or, with `compare`, today's passes with the table's step written beside theirs where the two differ."
     - key: repos.*.agents
       default: true
       org: any

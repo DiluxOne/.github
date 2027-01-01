@@ -310,6 +310,18 @@ name: Autopilot in step with main
 # that holds a public parent's private parts) is ordered and ended the
 # same way, in the repository that holds it.
 #
+# In a repository at `decision-engine: compare` (#2029, repos.yml,
+# scripts/settings.py) the table of the next step (scripts/step_table.py)
+# runs beside the two passes that decide an item's step ("Bring each one in
+# step", "Start a missed one"): scripts/step_run.py beside, right before
+# each act and where an item is left, adds a line to table-differences.jsonl
+# when the table says another step. Only these passes' step is carried out:
+# it writes nothing on GitHub and never stops them. The job's summary shows
+# the first lines, and the artifact `table-differences-<owner>_<name>` keeps
+# the file for 30 days. What another pass does (a merge decision run again,
+# a run of the infrastructure re-run) is not compared: these two passes say
+# of that item that they do nothing.
+#
 # It runs none of the caller's code: the engine's scripts, cloned at the
 # commit this workflow runs from (job.workflow_sha) into .dx-central.
 
@@ -683,6 +695,26 @@ jobs:
           gh search prs "${where[@]}" --state open --label autopilot --limit 1000 --json repository,number \
             --jq '.[] | "\(.repository.nameWithOwner) \(.number)"' > "$RUNNER_TEMP/prs.txt"
           [ "$(wc -l < "$RUNNER_TEMP/prs.txt")" -lt 1000 ] || echo "::warning::the open autopilot pull requests: the search gave its 1000 at most; the rest wait for the next sweep."
+          # #2029: in a repository at `decision-engine: compare` (settings.py,
+          # read once), the table's step for the item is asked beside this
+          # pass's: `beside WHAT WHY`, this pass's word and its reason, right
+          # before it acts or where it leaves the item. step_run.py writes a
+          # line where the two differ; it changes nothing on GitHub, and
+          # whatever becomes of it this pass goes on.
+          declare -A engine=()
+          beside() {
+            local today key=what
+            [ -n "${engine[$repo]+x}" ] || engine[$repo]=$(python3 .dx-central/scripts/settings.py decision-engine "$repo") || engine[$repo]=today
+            [ "${engine[$repo]}" = compare ] || return 0
+            [ "$1" != --step ] || { key=step; shift; }
+            { today=$(jq -cn --arg by "Bring each one in step" --arg key "$key" --arg what "$1" --arg why "$2" '{by: $by, ($key): $what, why: $why}') \
+                && TABLE_DIFFERENCES="${differences:-$RUNNER_TEMP/table-differences.jsonl}" timeout 60 python3 .dx-central/scripts/step_run.py beside "$repo" "$n" --today "$today"; } \
+              || echo "::warning::$repo#$n: the table was not compared with this pass's step." || true
+          }
+          # A command that decides and acts by itself: compared before it, and
+          # counted (`beside_acted`) only once it acted.
+          beside_maybe() { rm -f "$RUNNER_TEMP/table-maybe.jsonl"; differences="$RUNNER_TEMP/table-maybe.jsonl" beside "$@"; }
+          beside_acted() { [ ! -f "$RUNNER_TEMP/table-maybe.jsonl" ] || cat "$RUNNER_TEMP/table-maybe.jsonl" >> "$RUNNER_TEMP/table-differences.jsonl"; }
           failed=""
           # #1437: each one tried, and each one it could not read, for the
           # job's last step (scripts/read-share.py), which fails the job
@@ -726,7 +758,7 @@ jobs:
               [ "$(jq -r .mergeStateStatus <<<"$pr")" = UNKNOWN ] || break
               sleep 5
             done
-            [ -n "$pr" ] || { echo "::warning::$repo#$n could not be read."; echo "$repo#$n" >> "$RUNNER_TEMP/read-unread.txt"; continue; }
+            [ -n "$pr" ] || { echo "::warning::$repo#$n could not be read."; echo "$repo#$n" >> "$RUNNER_TEMP/read-unread.txt"; beside "" "it could not be read"; continue; }
             # #1426: the runners' `gh pr view` does not know isInMergeQueue
             # (asking for it failed every read): GraphQL gives it, merged
             # into the pull request's JSON. Unread, it counts as queued:
@@ -793,8 +825,8 @@ jobs:
                 && { jq -e '.main_red_stop == true' >/dev/null <<<"$pr_board" || jq -e 'any(.labels[]; .name == "needs-human")' >/dev/null <<<"$pr"; }; then
               busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if [ -z "$busy" ]; then
-                rc=0; GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py main-red-retry || rc=$?
-                [ "$rc" -ne 0 ] || continue
+                rc=0; beside_maybe continue "main passes the check it stopped on"; GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py main-red-retry || rc=$?
+                [ "$rc" -ne 0 ] || { beside_acted; continue; }
               fi
             fi
             # #1461 C3: waiting on main's failure (`main_red` on its board,
@@ -807,8 +839,8 @@ jobs:
               busy=""
               [ -z "$issue" ] || busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if [ -z "$busy" ]; then
-                rc=0; GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py main-red-green || rc=$?
-                [ "$rc" -ne 0 ] || continue
+                rc=0; beside_maybe update "the checks it inherited from main are green there"; GITHUB_REPOSITORY="$repo" PR="$n" python3 .dx-central/scripts/autopilot.py main-red-green || rc=$?
+                [ "$rc" -ne 0 ] || { beside_acted; continue; }
               fi
             fi
             # #1392: the checks at its head, draft or ready, every attempt:
@@ -868,13 +900,16 @@ jobs:
                 done
               fi
               if [ -f "$conf/unreadable" ]; then
-                echo "$repo#$n: left for the next pass: its acceptance could not be read"; continue
+                echo "$repo#$n: left for the next pass: its acceptance could not be read"
+                beside "" "its acceptance could not be read"; continue
               fi
               rc=0; held=$(GITHUB_REPOSITORY="$repo" NUMBER="$issue" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted) || rc=$?
               case $rc in
                 0) ;;
-                1) held=${held%%$'\n'*}; echo "$repo#$n: held: its issue #$issue is not accepted (${held:-nobody accepted it}): no check re-run, no continue asked"; continue ;;
-                *) echo "$repo#$n: left for the next pass: its acceptance could not be read"; continue ;;
+                1) held=${held%%$'\n'*}; echo "$repo#$n: held: its issue #$issue is not accepted (${held:-nobody accepted it}): no check re-run, no continue asked"
+                  beside "" "its issue is not accepted"; continue ;;
+                *) echo "$repo#$n: left for the next pass: its acceptance could not be read"
+                  beside "" "its acceptance could not be read"; continue ;;
               esac
             fi
             case $what in
@@ -884,8 +919,12 @@ jobs:
                 # issue's autopilot run (rule 13, #934).
                 if [ -n "$issue" ]; then
                   busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
-                  if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
+                  if [ -n "$busy" ]; then
+                    echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"
+                    beside "" "its issue's autopilot run is in progress"; continue
+                  fi
                 fi
+                beside rerun "${out#*$'\t'}"
                 reran=$(GITHUB_REPOSITORY="$repo" PR="$n" ISSUE="$issue" python3 .dx-central/scripts/autopilot.py head-checks "$(jq -r .headRefOid <<<"$pr")" --apply \
                   <<<"$(jq -c '[.[] | select(.step == "rerun")]' <<<"$head_steps")") \
                   || { echo "::warning::$repo#$n: a check could not be re-run; the next sweep tries again."; failed="$failed $repo#$n"; reran=""; }
@@ -894,7 +933,7 @@ jobs:
                 # for that run to end. #1934: nor when the red check is the
                 # repository's own (own_failed), whose round is asked for
                 # only by a `continue`, never here.
-                if [ "$reran" = running ] && drop_read; then drop_answer; fi ;;
+                if [ "$reran" = running ] && drop_read; then beside dropped "the merge queue dropped it"; drop_answer; fi ;;
               update)
                 # #934: never under the issue's autopilot run (queued or in
                 # progress): its apply step would find the branch moved and
@@ -904,24 +943,30 @@ jobs:
                   busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
                   if [ -n "$busy" ]; then
                     echo "$repo#$n: left for the next pass: its issue's autopilot run $(tr '\n' ' ' <<<"$busy" | sed 's/ *$//') is in progress"
-                    continue
+                    beside "" "its issue's autopilot run is in progress"; continue
                   fi
                 fi
+                beside update "${out#*$'\t'}"
                 gh api -X PUT "repos/$repo/pulls/$n/update-branch" -f expected_head_sha="$(jq -r .headRefOid <<<"$pr")" >/dev/null \
                   || echo "::warning::$repo#$n: main could not be merged into it." ;;
               dropped)
                 # #1706: never under the issue's autopilot run (#934).
                 busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
-                if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
+                if [ -n "$busy" ]; then
+                  echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"
+                  beside "" "its issue's autopilot run is in progress"; continue
+                fi
+                beside dropped "the merge queue dropped it"
                 drop_answer ;;
               note)
                 # #1304 C6: an idle draft whose next step is no round: why,
                 # on its board, once per reason (which resets its idle time).
+                beside note "${out#*$'\t'}"
                 GITHUB_REPOSITORY="$repo" PR="$n" NUMBER="$issue" NO_ROUND_WHY="${out#*$'\t'}" \
                   NO_ROUND_NEXT="the step it waits on is taken, then the autopilot goes on" python3 .dx-central/scripts/autopilot.py no-round \
                   || echo "::warning::$repo#$n: its board could not say why no round starts." ;;
               continue)
-                [ -n "$issue" ] || { echo "::warning::$repo#$n closes no issue: nothing to continue."; continue; }
+                [ -n "$issue" ] || { echo "::warning::$repo#$n closes no issue: nothing to continue."; beside "" "it closes no issue: nothing to continue"; continue; }
                 # #1292 C3: the fix round of a gate that failed after main
                 # moved runs an agent: a counted round, no catch-up, and
                 # never under the issue's own run (#934).
@@ -944,8 +989,12 @@ jobs:
                 case ${out#*$'\t'} in "a workflow patch from before #1305"*) free=false; legacy=true ;; esac
                 if [ "$free" = false ]; then
                   busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
-                  if [ -n "$busy" ]; then echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"; continue; fi
+                  if [ -n "$busy" ]; then
+                    echo "$repo#$n: left for the next pass: its issue's autopilot run is in progress"
+                    beside "" "its issue's autopilot run is in progress"; continue
+                  fi
                 fi
+                beside continue "${out#*$'\t'}"
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
                 # #1318: own-fix takes it on the board, once per head, and
                 # asks for the continue itself.
@@ -984,6 +1033,7 @@ jobs:
                 [ "$free" != false ] || GITHUB_REPOSITORY="$repo" NUMBER="$issue" python3 .dx-central/scripts/receipts.py state set swept= || true
                 # #1323 C1: and the entry's mark, so the next sweep tries again.
                 [ "$legacy" != true ] || GITHUB_REPOSITORY="$repo" NUMBER="$n" ITEM=pr python3 .dx-central/scripts/receipts.py state set workflows_swept= || true ;;
+              *) beside "$what" "${out#*$'\t'}" ;;
             esac
           done 3< "$RUNNER_TEMP/prs.txt"
           # The issues that wait for a pull request on the core (#563): the
@@ -1041,6 +1091,7 @@ jobs:
               rl=$(LABELS="$labels" python3 .dx-central/scripts/autopilot.py sweep rate-limited <<<"$st") || rl=""
               echo "$repo#$n: ${rl#*$'\t'}"
               if [ "${rl%%$'\t'*}" = continue ]; then
+                beside continue "${rl#*$'\t'}"
                 gh label create "autopilot:continue" --repo "$repo" --color 1D76DB --force --description "On an issue: the autopilot continues its draft pull request, or starts it" >/dev/null 2>&1 || true
                 gh issue edit "$n" --repo "$repo" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
                 gh issue edit "$n" --repo "$repo" --add-label "autopilot:continue" >/dev/null \
@@ -1118,6 +1169,7 @@ jobs:
                 waits=$(jq -c --arg repo "$repo" --argjson number "$n" 'select(.repo == $repo and .number == $number) | .waits' "$RUNNER_TEMP/core-free.txt")
                 gh issue view "$n" --repo "$repo" --json body --jq .body > "$RUNNER_TEMP/body.md" || continue
                 echo "$repo#$n: the core is free: it starts"
+                beside start "the core is free"
                 started=$(date -u +%Y-%m-%dT%H:%M:%SZ)
                 if ! GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" python3 .dx-central/scripts/receipts.py state set core_wait= core_files= "core_started=\"$started\""; then
                   echo "::warning::$repo#$n: its board could not be written; no continue."; continue
@@ -1659,6 +1711,26 @@ jobs:
             3) short="the search could not give every candidate of acceptance (above), so a missed start may be missed" ;;
             *) short="the candidates of acceptance could not be searched, so a missed start may be missed" ;;
           esac
+          # #2029: in a repository at `decision-engine: compare` (settings.py,
+          # read once), the table's step for the item is asked beside this
+          # pass's: `beside WHAT WHY`, this pass's word and its reason, right
+          # before it acts or where it leaves the item. step_run.py writes a
+          # line where the two differ; it changes nothing on GitHub, and
+          # whatever becomes of it this pass goes on.
+          declare -A engine=()
+          beside() {
+            local today key=what
+            [ -n "${engine[$repo]+x}" ] || engine[$repo]=$(python3 .dx-central/scripts/settings.py decision-engine "$repo") || engine[$repo]=today
+            [ "${engine[$repo]}" = compare ] || return 0
+            [ "$1" != --step ] || { key=step; shift; }
+            { today=$(jq -cn --arg by "Start a missed one" --arg key "$key" --arg what "$1" --arg why "$2" '{by: $by, ($key): $what, why: $why}') \
+                && TABLE_DIFFERENCES="${differences:-$RUNNER_TEMP/table-differences.jsonl}" timeout 60 python3 .dx-central/scripts/step_run.py beside "$repo" "$n" --today "$today"; } \
+              || echo "::warning::$repo#$n: the table was not compared with this pass's step." || true
+          }
+          # A command that decides and acts by itself: compared before it, and
+          # counted (`beside_acted`) only once it acted.
+          beside_maybe() { rm -f "$RUNNER_TEMP/table-maybe.jsonl"; differences="$RUNNER_TEMP/table-maybe.jsonl" beside "$@"; }
+          beside_acted() { [ ! -f "$RUNNER_TEMP/table-maybe.jsonl" ] || cat "$RUNNER_TEMP/table-maybe.jsonl" >> "$RUNNER_TEMP/table-differences.jsonl"; }
           failed=""
           mkdir -p "$RUNNER_TEMP/prs"
           # A repository's .github/autonomy.yml and review policy, once per
@@ -1676,7 +1748,7 @@ jobs:
           }
           while read -r repo n <&3; do
             [ -n "$repo" ] || continue
-            board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; continue; }
+            board=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state get 2>/dev/null) || { echo "::warning::$repo#$n: its board could not be read."; beside "" "its board could not be read"; continue; }
             # #1357: a parent split into parts opens no pull request: its
             # parts' order and its end (scripts/split.py end), each part read
             # from its row's own repository; the parts themselves start in
@@ -1686,21 +1758,22 @@ jobs:
             # on a public parent whose hidden split has no part of its own.
             if [ -f .dx-central/scripts/split.py ] && jq -e '.split | type == "object" and (((.parts // []) | length) > 0 or .parts_elsewhere == true)' <<<"$board" >/dev/null; then
               repo_conf "$repo"
-              [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n's parts are not ordered."; continue; }
+              [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n's parts are not ordered."; beside "" "its repository's policy could not be read"; continue; }
               # #1369: parts in other repositories of its family are read and
               # written with the family's token, when there is one.
               tok="$GH_TOKEN"
               [ -z "$FAMILY_TOKEN" ] || [ "$(jq --arg r "$repo" '[.split.parts[]? | select((.repo // $r | ascii_downcase) != ($r | ascii_downcase))] | length' <<<"$board")" = 0 ] || tok="$FAMILY_TOKEN"
+              beside "" "it is split: its parts have their own starts"
               GH_TOKEN="$tok" GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/split.py end \
                 || { echo "::warning::$repo#$n: its parts could not be ordered; the next sweep asks again."; failed="$failed $repo#$n"; }
               continue
             fi
             # The cheap ones first: the passes above have it, or its lost
             # start was said already (#1438 C3).
-            [ "$(jq -r '[.swept_said, .core_wait, .core_started, .rate_limited] | map(select(. != null and . != false and . != "" and . != [])) | length' <<<"$board")" = 0 ] || continue
-            gh issue view "$n" --repo "$repo" --json body,labels > "$RUNNER_TEMP/issue.json" || { echo "::warning::$repo#$n could not be read."; continue; }
+            [ "$(jq -r '[.swept_said, .core_wait, .core_started, .rate_limited] | map(select(. != null and . != false and . != "" and . != [])) | length' <<<"$board")" = 0 ] || { beside "" "another pass has it, or its lost start was said"; continue; }
+            gh issue view "$n" --repo "$repo" --json body,labels > "$RUNNER_TEMP/issue.json" || { echo "::warning::$repo#$n could not be read."; beside "" "it could not be read"; continue; }
             labels=$(jq -c '[.labels[].name]' "$RUNNER_TEMP/issue.json")
-            ! jq -e 'index("lane:release")' <<<"$labels" >/dev/null || continue
+            ! jq -e 'index("lane:release")' <<<"$labels" >/dev/null || { beside "" "a release issue: another pass starts it"; continue; }
             jq -r '.body // ""' "$RUNNER_TEMP/issue.json" > "$RUNNER_TEMP/body.md"
             # The autopilot's pull requests, open and closed, once per
             # repository: `taken` leaves its own open draft out (#696). The
@@ -1716,7 +1789,7 @@ jobs:
                 echo "unreadable" > "$prs"
               fi
             fi
-            jq -e 'type == "array"' "$prs" >/dev/null 2>&1 || { echo "::warning::$repo: its autopilot pull requests could not be read in full; #$n is not started."; continue; }
+            jq -e 'type == "array"' "$prs" >/dev/null 2>&1 || { echo "::warning::$repo: its autopilot pull requests could not be read in full; #$n is not started."; beside "" "the autopilot's pull requests could not be read"; continue; }
             # What the real start's may-start reads (autopilot.yml "May it
             # start", #1003): the repository's .github/autonomy.yml (its
             # lanes, or the autopilot turned off) and its review policy (a
@@ -1724,18 +1797,19 @@ jobs:
             # #377), once per repository. None is an empty one; one that
             # cannot be read starts nothing there (fails closed).
             repo_conf "$repo"
-            [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n is not started."; continue; }
+            [ ! -f "$conf/unreadable" ] || { echo "::warning::$repo: its .github/$(head -n 1 "$conf/unreadable").yml could not be read; #$n is not started."; beside "" "its repository's policy could not be read"; continue; }
             # #1438: the one predicate of acceptance, whatever label, lane or
             # parent made it so; unread, it waits for the next sweep.
             accepted() { GITHUB_REPOSITORY="$repo" NUMBER="$n" REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py accepted; }
             if ! why=$(accepted); then
               # #1653: a person's acceptance whose sealing failed is sealed
               # here, when its text did not change since, and read again.
+              ! jq -e 'index("accepted")' <<<"$labels" >/dev/null || beside_maybe --step seal "its acceptance was never sealed"
               if jq -e 'index("accepted")' <<<"$labels" >/dev/null && got=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py seal-recover) \
                 && why=$(accepted); then
-                echo "$repo#$n: $got"
+                echo "$repo#$n: $got"; beside_acted
               else
-                echo "$repo#$n: not started: ${why:-its acceptance could not be read}${got:+ ($got)}"; got=""; continue
+                echo "$repo#$n: not started: ${why:-its acceptance could not be read}${got:+ ($got)}"; got=""; beside "" "it is not accepted, or that could not be read"; continue
               fi
               got=""
             fi
@@ -1750,7 +1824,7 @@ jobs:
             now=$(jq -cRS 'fromjson? | objects' <<<"$hold")
             if [ "$closed" = false ] && [ -n "$was" ]; then
               GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set closed_hold= >/dev/null \
-                || { echo "::warning::$repo#$n: the hold of its closed pull request could not come off its board; the next sweep starts it."; continue; }
+                || { echo "::warning::$repo#$n: the hold of its closed pull request could not come off its board; the next sweep starts it."; beside "" "its board could not be written"; continue; }
               GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/waiting.py update >/dev/null \
                 || echo "::warning::$repo#$n: whom it waits on could not be written; its next event writes it."
             elif [ -n "$now" ] && [ "$now" != "$was" ]; then
@@ -1774,13 +1848,16 @@ jobs:
               holder=""; rc=0; why=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py holder) || rc=$?
               [ "$rc" -eq 0 ] || holder=${why:-who holds it could not be read}
               if ! held=$(LABELS="$labels" HOLDER="$holder" PRS="$prs" CLOSED="$closed" GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py continue-held); then
-                echo "$repo#$n: its continue is left: ${held:-what holds it could not be read}"; continue
+                echo "$repo#$n: its continue is left: ${held:-what holds it could not be read}"
+                beside "" "its continue is left: ${held:-what holds it could not be read}"; continue
               fi
               busy=$(DX_RUNS_FRESH=1 GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/autopilot.py runs-busy) || busy="(unreadable)"
               if ! stale=$(GITHUB_REPOSITORY="$repo" NUMBER="$n" BUSY="$busy" BOARD="$board" python3 .dx-central/scripts/autopilot.py continue-stale); then
-                echo "$repo#$n: a continue is already asked for: ${stale:-its time could not be read}"; continue
+                echo "$repo#$n: a continue is already asked for: ${stale:-its time could not be read}"
+                beside "" "a continue is already asked for: ${stale:-its time could not be read}"; continue
               fi
               echo "$repo#$n: $stale: the continue comes off and is asked again"
+              beside continue "$stale"
               resets=$(jq -r '.continue_resets // 0 | numbers' <<<"$board"); resets=${resets:-0}
               if ! GITHUB_REPOSITORY="$repo" NUMBER="$n" python3 .dx-central/scripts/receipts.py state set "continue_reset=\"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"" "continue_resets=$((resets + 1))" >/dev/null; then
                 echo "::warning::$repo#$n: its board could not be written; its continue is left."; continue
@@ -1791,7 +1868,7 @@ jobs:
               fi
               continue
             fi
-            type=$(gh api "repos/$repo/issues/$n" --jq '.type.name // ""') || { echo "::warning::$repo#$n: its type could not be read; it is not started."; continue; }
+            type=$(gh api "repos/$repo/issues/$n" --jq '.type.name // ""') || { echo "::warning::$repo#$n: its type could not be read; it is not started."; beside "" "its type could not be read"; continue; }
             # The state next-step reads, gathered as the edit-start job of
             # issue-triage.yml gathers it, with the real start's inputs.
             on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n" BODY="$RUNNER_TEMP/body.md" REPO_AUTONOMY="$conf/autonomy.yml")
@@ -1806,7 +1883,7 @@ jobs:
               g1=$(gh api "repos/$repo/issues/$n/comments" --paginate --jq '.[] | select(.user.type == "Bot" and (.user.login | startswith(env.DX_BOT_APP)) and (.body | startswith("<!-- dx-g1 -->"))) | {id, body}' 2>/dev/null | jq -s 'last // empty' 2>/dev/null) || g1=""
               if [ -n "$g1" ] && grep -q '^<!-- dx-depends: #[0-9]* -->$' <<<"$(jq -r .body <<<"$g1")"; then
                 "${on[@]}" COMMENT_ID="$(jq -r .id <<<"$g1")" COMMENT_BODY="$(jq -r .body <<<"$g1")" python3 .dx-central/scripts/depends.py migrate \
-                  || { echo "::warning::$repo#$n: its #1347 marks could not be written as its relation; it is not started, and the next sweep tries again."; continue; }
+                  || { echo "::warning::$repo#$n: its #1347 marks could not be written as its relation; it is not started, and the next sweep tries again."; beside "" "its old marks could not be written as its relation"; continue; }
               fi
               "${on[@]}" python3 .dx-central/scripts/depends.py guard || echo "::warning::$repo#$n: its relation could not be guarded; its start waits."
             fi
@@ -1838,7 +1915,7 @@ jobs:
                 repo: $repo, lane: $lane, may_start: [$ok, $may], seal: $seal, spec: $spec, split: ($board.split // null),
                 prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
             step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json" 2>/dev/null) \
-              || { echo "::warning::$repo#$n: next-step could not say its next phase."; continue; }
+              || { echo "::warning::$repo#$n: next-step could not say its next phase."; beside "" "next-step could not say its next phase"; continue; }
             # #1363 C3: a blocker closed as not planned, or reverted: whoever
             # decides there is asked, once per blocker.
             if [ -n "$(jq -r '.ask // empty' <<<"$step")" ] && [ -f .dx-central/scripts/depends.py ]; then
@@ -1867,7 +1944,8 @@ jobs:
               --slurpfile prs "$prs" --argjson number "$n" --argjson closed "${closed:-null}" --argjson use "$use" \
               '{step: $step, board: $board, labels: $labels, busy: $busy, prs: $prs[0], number: $number, closed: $closed}
                + (if $use == null then {} else {in_use: $use} end)' \
-              | REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep start) || { echo "::warning::$repo#$n: sweep start could not say."; continue; }
+              | REPO_AUTONOMY="$conf/autonomy.yml" python3 .dx-central/scripts/autopilot.py sweep start) || { echo "::warning::$repo#$n: sweep start could not say."; beside "" "sweep start could not say"; continue; }
+            beside "${out%%$'\t'*}" "${out#*$'\t'}"
             at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
             tries=$(jq -r '[(.swept_tries // 0 | numbers), (if (.swept_start // "") != "" then 1 else 0 end)] | max' <<<"$board")
             case ${out%%$'\t'*} in
@@ -1917,6 +1995,40 @@ jobs:
           [ -z "$failed" ] || echo "::error::the missed start could not be asked for, or its loss said, on$failed."
           [ -z "$short" ] || echo "::error::${short#; }."
           [ -z "$failed$short" ] || exit 1
+
+      # #2029: what the two passes above wrote where the table's step differs
+      # from theirs, in a repository at `decision-engine: compare`: how many
+      # and the first ones in the job's summary, and the file kept 30 days.
+      # Text that GitHub gave goes in a code block, on one line each.
+      - name: Where the table differs from today's step (#2029)
+        id: beside
+        if: ${{ !cancelled() }}
+        continue-on-error: true # a report: it never fails the sweep
+        env:
+          REPO: ${{ matrix.repo }}
+        run: |
+          set -euo pipefail
+          found="$RUNNER_TEMP/table-differences.jsonl"
+          [ -s "$found" ] || exit 0
+          {
+            echo "### The table of the next step differs from today's on $(wc -l < "$found" | tr -d ' ') items"
+            echo
+            echo "Only today's step was carried out. The first ones; the artifact has them all:"
+            echo
+            echo '```text'
+            head -n 20 "$found" | jq -r '"\(.repo)#\(.number): today \(if .today.what == "" then "nothing" else .today.what end) (\(.today.why)); the table \(.table.step) (\(.table.reason))" | gsub("[\\s`]+"; " ")'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "name=table-differences-${REPO//\//_}" >> "$GITHUB_OUTPUT"
+      - name: Keep the differences (#2029)
+        if: ${{ !cancelled() && steps.beside.outputs.name != '' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.beside.outputs.name }}
+          path: ${{ runner.temp }}/table-differences.jsonl
+          retention-days: 30
+          overwrite: true # a re-run of the job
 
       # #1442: an accepted release issue that waited for what it depends on
       # (`release_wait` on its board, written by issue-accepted.yml's
