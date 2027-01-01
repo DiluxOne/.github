@@ -22,7 +22,15 @@ name: Adopt a repository
 #     the custom property the organisation's rulesets cover, the shared
 #     files, the callers, `make pre-pr`, the Dependabot file (their pull
 #     requests the org-sync lane's), the own checks, the merge queue and its
-#     Project.
+#     Project. Then it applies the lists of required checks the push added
+#     or changed (#2078): `sync-repos.py own-checks --repo NAME`, and
+#     nothing else of an adoption, for each repository whose
+#     `required-checks` is not what it was at the push's `before` commit. A
+#     list removed runs nothing: the ruleset stays as it is. What changed is
+#     read from the two commits, not from the organisation, so the next run
+#     does not take up the lists of a run that failed or that GitHub dropped:
+#     the daily drift check names the repository, and re-running that run,
+#     or `own-checks` by hand, writes it.
 #
 # Specific to this repository, so not reusable. Nothing here runs on a
 # fork's code: an issue event and a push to main only, from this checkout.
@@ -118,7 +126,11 @@ jobs:
 
       # What the push added, and what the organisation says is not adopted
       # yet (nothing from it until the rulesets cover by the property, the
-      # first adoption's work): a dropped run's repository is here.
+      # first adoption's work): a dropped run's repository is here. And
+      # whose list of required checks the push added or changed (#2078): one
+      # line per repository with a list, its name and the list as JSON, and
+      # the lines that are not, whole and literally, in the file before. Each
+      # list goes to a file first, so one that cannot be read fails the step.
       - name: The repositories to adopt
         id: new
         env:
@@ -128,11 +140,17 @@ jobs:
           set -euo pipefail
           git cat-file -e "$BEFORE^{commit}" 2>/dev/null || git fetch -q --depth 1 origin "$BEFORE"
           git show "$BEFORE:repos.yml" > "$RUNNER_TEMP/before.yml"
+          lists='(.repos // {}) | to_entries | .[] | select((.value.required-checks // []) | length > 0) | .key + " " + (.value.required-checks | to_json(0))'
+          yq -r "$lists" "$RUNNER_TEMP/before.yml" > "$RUNNER_TEMP/lists-before.txt"
+          yq -r "$lists" repos.yml > "$RUNNER_TEMP/lists.txt"
           added=$(yq -r '(.repos // {}) | keys | .[]' repos.yml | grep -vxF -f <(yq -r '(.repos // {}) | keys | .[]' "$RUNNER_TEMP/before.yml") || true)
           pending=$(python3 scripts/sync-repos.py pending)
           new=$(printf '%s\n%s\n' "$added" "$pending" | sed '/^$/d' | sort -u)
           echo "names=$(tr '\n' ' ' <<<"$new")" >> "$GITHUB_OUTPUT"
           echo "To adopt: ${new:-none}"
+          checks=$(grep -vxF -f "$RUNNER_TEMP/lists-before.txt" "$RUNNER_TEMP/lists.txt" | cut -d ' ' -f 1 || true)
+          echo "checks=${checks//$'\n'/ }" >> "$GITHUB_OUTPUT"
+          echo "Required checks to apply: ${checks:-none}"
 
       - name: Adopt
         if: steps.new.outputs.names != ''
@@ -143,5 +161,19 @@ jobs:
           rc=0
           for name in $NAMES; do
             python3 scripts/sync-repos.py adopt --repo "$name" || rc=1
+          done
+          exit "$rc"
+
+      # Also when an adoption before it failed: no later run asks for the
+      # lists this push changed.
+      - name: Own checks
+        if: ${{ !cancelled() && steps.new.outputs.checks != '' }}
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+          NAMES: ${{ steps.new.outputs.checks }}
+        run: |
+          rc=0
+          for name in $NAMES; do
+            python3 scripts/sync-repos.py own-checks --repo "$name" || rc=1
           done
           exit "$rc"

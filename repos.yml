@@ -54,8 +54,11 @@ exclude:
 #   required-checks  the check names its default branch requires (#842):
 #                  `sync-repos.py own-checks` writes them, exactly, as its
 #                  ruleset "own checks", in place of what its kind's pack
-#                  `own-checks` would pick. The daily drift check names
-#                  each one its default branch's rules do not require (#1809).
+#                  `own-checks` would pick. org-adopt.yml runs it when a
+#                  push to main adds the list or changes it (#2078); a list
+#                  taken out leaves the ruleset as it is. The daily drift
+#                  check names each one its default branch's rules do not
+#                  require (#1809).
 #   code-owners    CODEOWNERS lines of its own (#2027), each `/path @owner`:
 #                  its .github/CODEOWNERS is the shared text (`files`
 #                  below) with them after it. The sync writes both, so one
