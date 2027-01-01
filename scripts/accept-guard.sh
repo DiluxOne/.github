@@ -18,9 +18,15 @@
 # a maintainer who took it off during the wait holds the issue, and
 # nothing is checked nor sealed (#1205).
 #
+# In a repository at `decision-engine: table` (#2030, settings.py) a refusal,
+# exit 1 or 2, is the table's step instead (step_run.py run --at guard):
+# the label comes off only where the facts say that who added it does not
+# decide here. Where nobody could tell, it stays, and the hourly sweep reads
+# them again. refused=true either way: nothing is checked nor sealed here.
+#
 # Environment: GITHUB_REPOSITORY, GITHUB_OUTPUT, GH_TOKEN, NUMBER, LABEL,
 # SENDER; AFTER=true for the read after the reset. DX_CENTRAL is where
-# deciders.py is (.dx-central by default).
+# deciders.py, settings.py and step_run.py are (.dx-central by default).
 set -euo pipefail
 
 guard() {
@@ -49,6 +55,11 @@ guard() {
     return 0
   fi
   echo "refused=true" >> "$GITHUB_OUTPUT"
+  if [ "$(python3 "${DX_CENTRAL:-.dx-central}/scripts/settings.py" decision-engine "$GITHUB_REPOSITORY")" = table ]; then
+    python3 "${DX_CENTRAL:-.dx-central}/scripts/step_run.py" run "$GITHUB_REPOSITORY" "$NUMBER" --at guard \
+      || echo "::warning::The table's step could not be carried out: \`$LABEL\` stays, nothing is sealed, and the hourly sweep reads who added it again."
+    return 0
+  fi
   gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
   [ "$rc" = 1 ] || why="Who may add it could not be read now; add it again in a while, or ask a maintainer."
   # shellcheck disable=SC2016 # Markdown's backticks, not a command.
@@ -72,12 +83,14 @@ import os, sys
 print(os.environ["SAY"])
 sys.exit(int(os.environ["RC"]))
 EOF
+  printf 'import os\nprint(os.environ.get("ENGINE") or "today")\n' > "$dir/c/scripts/settings.py"
+  printf 'import os, sys\nopen(os.environ["CALLS"], "a").write("table " + " ".join(sys.argv[1:]) + "\\n")\n' > "$dir/c/scripts/step_run.py"
   # case NAME RC SAY AFTER LABELS WANT_OUTPUT WANT_CALLS(grep -c of gh calls)
   case_() {
     local name=$1 rc=$2 say=$3 after=$4 labels=$5 want=$6 calls=$7 got n
     : > "$dir/out"; : > "$dir/calls"
     ( PATH="$dir/bin:$PATH" CALLS="$dir/calls" GITHUB_OUTPUT="$dir/out" GITHUB_REPOSITORY=o/r NUMBER=7 LABEL=accepted SENDER=eve \
-      DX_CENTRAL="$dir/c" RC=$rc SAY=$say AFTER=$after LABELS=$labels LABELS_FAIL=${FAIL:-} guard ) > /dev/null
+      DX_CENTRAL="$dir/c" RC=$rc SAY=$say AFTER=$after LABELS=$labels LABELS_FAIL=${FAIL:-} ENGINE=${ENGINE:-} guard ) > /dev/null
     got=$(tr '\n' ' ' < "$dir/out"); n=$(grep -c . "$dir/calls" || true)
     if [ "$got" != "$want" ] || [ "$n" != "$calls" ]; then
       echo "FAIL $name: output '$got' (want '$want'), $n gh calls (want $calls)"; fail=1
@@ -93,6 +106,10 @@ EOF
   case_ "after the reset, may not" 1 "eve may not" true "accepted" "refused=true " 3
   case_ "taken off during the wait: nothing goes on" 0 "eve may" true "bug" "refused=true " 1
   FAIL=1 case_ "the labels unread after the wait: nothing goes on" 0 "eve may" true "accepted" "refused=true " 1
+  ENGINE=table case_ "at table, could not tell: the table's step alone" 2 "?" "" "" "refused=true " 1
+  ENGINE=table case_ "at table, may not: the table's step alone" 1 "eve may not" "" "" "refused=true " 1
+  ENGINE=table case_ "at table, a decider passes" 0 "eve may" "" "" "passed=true " 0
+  ENGINE=compare case_ "at compare, as today" 2 "?" "" "" "refused=true " 2
   [ "$fail" = 0 ] && echo "accept-guard.sh: all checks pass"
   return "$fail"
 }

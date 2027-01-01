@@ -344,7 +344,9 @@ jobs:
       # comment that names who may add it; nothing is checked nor sealed.
       # GitHub's API rate limit keeps the label and says when to read again
       # (#1200); scripts/accept-guard.sh is that decision, for this read and
-      # for the one after the reset.
+      # for the one after the reset. At `decision-engine: table` (#2030) a
+      # refusal is the table's step: where who added it could not be read,
+      # the label stays, nothing is sealed, and the hourly sweep reads again.
       - name: Who may add the label
         id: guard
         if: github.event.action == 'labeled' && steps.bot.outputs.token != ''

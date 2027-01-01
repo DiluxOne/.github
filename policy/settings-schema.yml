@@ -288,10 +288,10 @@ files:
       default: today
       org: any
       repo: never
-      limit: "`today` or `compare`; `table` is refused until the switch that carries out its steps is there"
+      limit: "`today`, `compare` or `table`"
       read-by: [scripts/repos_conf.py, scripts/settings.py, scripts/repos-config.py]
-      issue: "#2029"
-      says: "What decides an item's next step: today's passes, or, with `compare`, today's passes with the table's step written beside theirs where the two differ."
+      issue: "#2029, #2030"
+      says: "What decides an item's next step: today's passes; with `compare`, today's passes with the table's step written beside theirs where the two differ; with `table`, the table, whose step is the one carried out."
     - key: repos.*.agents
       default: true
       org: any
