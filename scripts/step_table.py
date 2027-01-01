@@ -39,8 +39,8 @@ where the policy has one.
 `engine` is the commit of the engine that asks. A step the board says another
 engine wrote is not one tried: what a newer release may mend is tried again
 under it. A person asked about the same facts is not asked again for a
-release: the new engine's step is tried, and then it waits. step_run.py gives
-its own; with none given, a step is one tried whichever engine wrote it.
+release: the new engine's step is tried, and then it waits. With none given,
+as step_run.py asks today, a step is one tried whichever engine wrote it.
 
 The board's key `steps`, which step_run.py writes and nothing else does:
 

@@ -54,10 +54,12 @@ Not now (`not_now`): a step that must wait for what no fact says. The key
 
 run: the facts and the board's key `steps` (step_table.py describes it) are
 read, the table gives the step, the step is claimed, and its carrier
-(CARRIERS) acts. The claim is the key itself, with a random id: it is
-written only over the key as it was when the step was decided, and after
-SETTLE seconds only the run whose id is still there goes on. Then the head is
-read again: moved, or not read, nothing is carried out and the key goes back.
+(CARRIERS) acts. `run` asks the table with this engine's commit, so a step
+the key says another engine wrote is not one tried. The claim is the key
+itself, with a random id: it is written only over the key as it was when the
+step was decided, and after SETTLE seconds only the run whose id is still
+there goes on. Then the head is read again: moved, or not read, nothing is
+carried out and the key goes back.
 A wait writes the key only where it holds nothing of this head and these
 facts; `none` writes nothing. A step that failed keeps its key with `by` null,
 so the next call takes it again, `times` one more; at LIMIT for the same
