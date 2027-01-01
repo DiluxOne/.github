@@ -5,7 +5,7 @@
 says of it (#562, scripts/repos_conf.py): its kinds of project, each a pack
 in kinds/, over the paths it covers, with the roles of those paths, and its
 `project`, `design-system`, `repro`, `merge-queue`, `pre-pr`, `who-decides`,
-`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents`, `instruction-coherence`, `behaviour-description`, `canary`, `code-owners` and `max-jobs-per-run`. This checks it, and the rest of repos.yml against it:
+`dependabot`, `callers`, `required-checks`, `callers-hold-release`, `agents`, `instruction-coherence`, `behaviour-description`, `decision-engine`, `canary`, `code-owners` and `max-jobs-per-run`. This checks it, and the rest of repos.yml against it:
 
   - every kind has a pack in kinds/, every role is one of ROLES;
   - one repository's kinds never cover the same paths (a monorepo splits
@@ -21,7 +21,9 @@ in kinds/, over the paths it covers, with the roles of those paths, and its
     check names, none twice, `callers-hold-release` (#1175) true or
     false, `agents` (#1303) false (a repository agents do not work in),
     `instruction-coherence` (#1303) and `behaviour-description` (#2039)
-    warn or required, `canary` (#1445)
+    warn or required, `decision-engine` (#2029) today or compare (`table` is
+    refused until the switch that carries its steps out is there, #1984),
+    `canary` (#1445)
     true or false, on one or two repositories at most, never the test
     repository, the central one or one `no-workflows` names
     (repos_conf.canary_problems), `max-jobs-per-run` (#1809) a positive
@@ -53,7 +55,11 @@ LEGACY = {"projects": "project", "design-system": "design-system", "dependabot":
 # Who decides (#588, scripts/deciders.py): a repository's exception.
 WHO_DECIDES = ("codeowners", "acceptor", "writers")
 ATTRIBUTES = {"kinds", "project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks",
-              "callers-hold-release", "agents", "instruction-coherence", "behaviour-description", "canary", "max-jobs-per-run", "code-owners"}
+              "callers-hold-release", "agents", "instruction-coherence", "behaviour-description", "decision-engine", "canary", "max-jobs-per-run",
+              "code-owners"}
+# What decides an item's next step (#2029). `table`, the third value
+# settings.py knows, joins them with the switch (#1984).
+DECISION_ENGINES = ("today", "compare")
 # A line of a repository's own CODEOWNERS (#2027): a path from its root, never
 # the catch-all, which is the organisation's, and who owns it.
 OWNERS_LINE = re.compile(r"/\S+(?: @[A-Za-z0-9][A-Za-z0-9-]*(?:/[A-Za-z0-9._-]+)?)+")
@@ -162,6 +168,11 @@ def attribute_problems(name, entry, systems):
     for key in ("instruction-coherence", "behaviour-description"):
         if key in entry and entry[key] not in ("warn", "required"):
             out.append(f"{where}.{key}: {entry[key]!r} is not warn or required")
+    engine = entry.get("decision-engine")
+    if engine == "table":
+        out.append(f"{where}.decision-engine: 'table' is not accepted yet: the switch that carries out the table's steps is not there (#1984)")
+    elif "decision-engine" in entry and engine not in DECISION_ENGINES:
+        out.append(f"{where}.decision-engine: {engine!r} is not {' or '.join(DECISION_ENGINES)}")
     if "agents" in entry and entry["agents"] is not False:
         out.append(f"{where}.agents: {entry['agents']!r} is not false (a repository agents do not work in)")
     repro = entry.get("repro", False)
@@ -253,6 +264,9 @@ def self_test():
     check("#2039 a repository's behaviour-description is warn or required, and nothing else",
           [problems(with_b(**{"behaviour-description": v}), kinds, systems) for v in ("warn", "required", "off")],
           [[], [], ["repos.b.behaviour-description: 'off' is not warn or required"]])
+    check("#2029 a repository's decision-engine is today or compare; table, and anything else, is refused",
+          [[p.split(":")[0] for p in problems(with_b(**{"decision-engine": v}), kinds, systems)] for v in ("today", "compare", "table", "maybe", None)],
+          [[], []] + [["repos.b.decision-engine"]] * 3)
     way = {"layer": "logic", "test": "tests/repro/test_issue_{n}.py", "run": "pytest {test}", "junit": "build/repro.xml"}
     check("#377 a repository's way to reproduce a bug", problems(with_b(repro={"ways": {"pytest": way}}), kinds, systems), [])
     check("#377 a way that is wrong says why", problems(with_b(repro={"ways": {"pytest": dict(way, layer="screen")}}), kinds, systems),

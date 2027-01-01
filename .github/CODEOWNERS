@@ -8,5 +8,6 @@
 /scripts/facts.py @soydiloreto
 /scripts/facts-boundary.py @soydiloreto
 /scripts/step_table.py @soydiloreto
+/scripts/step_run.py @soydiloreto
 /policy/waits.yml @soydiloreto
 /tests/table/ @soydiloreto

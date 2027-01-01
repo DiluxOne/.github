@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What is to be done next for an issue or a pull request is one answer, read from what it is now: `scripts/step_table.py` gives it from the item's facts (`scripts/facts.py`) with one table, so a new case is a row of that table, never one more pass that remembers what it tried. It says the step; nothing carries it out yet.
+What is to be done next for an issue or a pull request is one answer, read from what it is now: `scripts/step_table.py` gives it from the item's facts (`scripts/facts.py`) with one table, so a new case is a row of that table, never one more pass that remembers what it tried. The steps carried out are still today's: in a repository set to `decision-engine: compare`, `scripts/step_run.py` sets the table's beside them and writes down where they differ.
 
 ## Requirements
 
@@ -112,8 +112,100 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **THEN** the workflow runs again once, and then a person is asked once; its merge state, checks, review or decision, unread alone, are neither a wait nor a question
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_a_pull_request_of_somebody_else_asks_only_for_a_workflow_that_did_not_start
 
+### Requirement: The table is compared with today's step and changes nothing
+In a repository whose `decision-engine` is `compare`, the hourly sweep SHALL ask the table for the step of each item its passes decide on, right before they act or where they leave it, and SHALL add one line to `table-differences.jsonl` when the two differ: both answers with their reasons, and the state of each fact, never its value. Only today's step SHALL be carried out, whatever becomes of the comparison.
+
+#### Scenario: The two differ
+- **WHEN** today's code and the table give another step for the same item
+- **THEN** one line says both, and nothing is written on GitHub for it
+- **TEST** tests/workflows/test_table_compare.py::test_c4_two_that_differ_give_one_line_with_both_answers
+- **TEST** tests/workflows/test_table_compare.py::test_c4_nothing_changes_on_github
+
+#### Scenario: The two agree
+- **WHEN** they give the same step, or neither does anything
+- **THEN** nothing is written
+- **TEST** tests/workflows/test_table_compare.py::test_c4_two_that_agree_give_none
+- **TEST** tests/workflows/test_table_compare.py::test_c4_what_does_nothing_is_the_same_whatever_it_is_called
+
+#### Scenario: Today's step goes on
+- **GIVEN** a repository at `compare`, and a comparison that fails
+- **WHEN** the sweep passes over an item
+- **THEN** it is compared before the act, and the calls of GitHub are the ones it makes in a repository at `today`
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_sweep_compares_right_before_its_own_step_and_takes_that_one
+- **TEST** tests/workflows/test_table_compare.py::test_c4_so_does_the_pass_that_starts_a_missed_one
+
+#### Scenario: The facts could not be read
+- **WHEN** GitHub refuses, fails or limits the read
+- **THEN** the table's step is a wait, the line shows each fact as `unknown`, and the job does not fail
+- **TEST** tests/workflows/test_table_compare.py::test_c4_facts_that_could_not_be_read_are_a_wait_and_exit_0
+
+### Requirement: Each repository says what decides its next step
+`decision-engine`, in a repository's entry of `repos.yml`, SHALL be `today` when absent. The configuration's check SHALL take `today` and `compare` and refuse any other value, `table` among them until the switch is there; a value it did not refuse and that is not known SHALL count as `today`, with a warning. Where it is not `table`, the script that carries out the table's step SHALL read and carry out nothing.
+
+#### Scenario: The setting is read
+- **WHEN** an entry has no value, one of the three, or another
+- **THEN** it is `today`, that one, or `today` with a warning
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_setting_is_today_unless_the_entry_says
+
+#### Scenario: The setting is checked
+- **WHEN** a repository's entry says `table`, or a word that is none of them
+- **THEN** the check fails and names the repository
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_check_takes_today_and_compare_and_refuses_table_until_the_switch
+
+#### Scenario: The carrier is asked where the table does not decide
+- **WHEN** `step_run.py run` is called for a repository at `today` or `compare`
+- **THEN** it says so, and GitHub is not called
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_carrier_does_nothing_where_the_table_does_not_decide
+
+### Requirement: A step taken three times with nothing changed is a person's
+A step that failed SHALL be taken again by the next call of `step_run.py run`. At three times for the same head, facts and engine, or when the table has nothing left to try, a person SHALL be asked once: `needs-human`, and one comment that names what was tried, how many times and since when, and the fact that is missing. A question that could not be written SHALL count as not asked.
+
+#### Scenario: The same step fails three times
+- **WHEN** a step fails at each of three calls, and the facts say the same
+- **THEN** the next call asks a person with what was tried, and the calls after it wait
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_a_step_that_fails_three_times_asks_a_person_once_with_what_was_tried
+
+#### Scenario: Something changed in between
+- **WHEN** the head, a fact or the engine is another one than those the three were for
+- **THEN** the step is taken, and counts from one
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_what_changed_counts_from_one_again
+
+#### Scenario: The question is not written
+- **WHEN** GitHub refuses the comment
+- **THEN** the board says what it said before, and the next call asks
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_a_question_that_could_not_be_written_was_not_asked
+
+#### Scenario: The steps of the table end
+- **WHEN** each of the table's steps for a fact was carried out and nothing changed
+- **THEN** the question names each one, in order
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_the_question_names_every_step_of_the_tables_own
+
+### Requirement: One step for an item at a time, at the head it was decided for
+Before it carries out a step, `step_run.py run` SHALL claim it on the item's board, read the claim back once it settled, and read the head again. It SHALL carry out nothing when another run has the claim, or when the head is another one or cannot be read, and that SHALL not count as a try. A board edited by hand SHALL be left as it is.
+
+#### Scenario: Two events of the same item at once
+- **WHEN** two runs decide on the same step before either has claimed it
+- **THEN** one carries it out, and the other says that another run has it
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_two_that_read_before_either_claims_carry_out_one_step
+
+#### Scenario: The claim is written over
+- **WHEN** another run's claim takes its place while it settles
+- **THEN** the first one carries out nothing
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_a_claim_written_over_while_it_settles_is_lost
+
+#### Scenario: The head moved
+- **WHEN** the head moves after the step was decided, or cannot be read again
+- **THEN** nothing is carried out, nobody is asked, and it does not count as a try
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_a_head_that_moved_or_was_not_read_carries_out_none
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_nobody_is_asked_of_a_head_that_moved
+
+#### Scenario: A person edited the board
+- **WHEN** the board's state was changed by hand, before the run or during it
+- **THEN** nothing is written on it and nothing is carried out
+- **TEST** tests/workflows/test_table_one_step.py::test_c13_a_board_edited_by_hand_is_left_alone
+
 ### Requirement: The table is one of the engine's controls
-A change to the table, to the facts, to their boundary or to the longest times SHALL be judged at its merge as a change to the engine's controls: the second review is asked for it by name.
+A change to the table, to the script that carries its step out, to the facts, to their boundary or to the longest times SHALL be judged at its merge as a change to the engine's controls: the second review is asked for it by name.
 
 #### Scenario: One of them changes alone
 - **WHEN** a pull request changes one of those files and widens nothing

@@ -38,6 +38,12 @@
                        organisation's ORG_FILE over it, a repository's
                        REPO_FILE over that (the autonomy policy as
                        autonomy.py merges it)
+  settings.py decision-engine OWNER/NAME
+                       print what decides an item's next step in that
+                       repository (#2029), repos.yml `decision-engine`:
+                       `today` (when absent), `compare` or `table`. Any
+                       other value, or a repos.yml that cannot be read, is
+                       `today`, with a warning on stderr
   settings.py --test   self-test
 
 Environment: DX_SETTINGS_SCHEMA, the schema to read (default:
@@ -45,8 +51,10 @@ policy/settings-schema.yml beside this script's directory; the engine's
 own, never an organisation's).
 """
 import ast
+import contextlib
 import copy
 import fnmatch
+import io
 import json
 import os
 import re
@@ -59,6 +67,8 @@ ROOT = os.path.normpath(os.path.join(HERE, ".."))
 SCHEMA = os.path.join(ROOT, "policy", "settings-schema.yml")
 # The most a configuration file may weigh: an alias bomb stops here.
 MAX_BYTES = 1 << 20
+# What may decide an item's next step (#2029, decision_engine).
+ENGINES = ("today", "compare", "table")
 
 
 def load(path):
@@ -491,6 +501,12 @@ def self_test():
         check("explain: the organisation's", explain("policy/autonomy.yml", "lanes.bugfix-reproduced.accept", o, r), ("human", "org"))
         check("explain: the repository's", explain("policy/autonomy.yml", "lanes.human-issue.merge.max-risk", o, r), ("medium", "repo"))
         check("explain: a key that is none", explain("policy/autonomy.yml", "lanes.nope", o), (None, "none"))
+    with tempfile.TemporaryDirectory() as t:
+        with open(os.path.join(t, "repos.yml"), "w", encoding="utf-8") as fh:
+            fh.write("repos:\n  a: {kinds: [], decision-engine: compare}\n  b: {kinds: [], decision-engine: [x]}\n  c: {kinds: []}\n")
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            check("#2029: decision-engine, as its entry says, else today", [decision_engine(f"o/{n}", t) for n in "abcz"], ["compare", "today", "today", "today"])
+        check("#2029: a value it does not know is said, once", said.getvalue().count("::warning::"), 1)
     # C3: the organisation's values, and where they are not searched.
     values = identity_values(ROOT)
     check("C3: the App, its login and id, the maintainers and the catalog are searched", {"dilux-bot", "dilux-bot[bot]", "333187390", "soydiloreto", "diluxone-plugins-ai", "DiluxOne/security"} <= set(values), True)
@@ -536,6 +552,24 @@ def self_test():
     return 1 if failed else 0
 
 
+def decision_engine(repo, root=None):
+    """What decides the next step of REPO's items (#2029; OWNER/NAME): one of
+    ENGINES, from its entry in repos.yml. It never stops who asks: a value it
+    does not know, or a file that cannot be read, is `today`, and says so."""
+    sys.path.insert(0, HERE)
+    import repos_conf
+    name = str(repo or "").rpartition("/")[2]
+    try:
+        found = repos_conf.value(load(os.path.join(root or ROOT, "repos.yml")), name, "decision-engine", ENGINES[0])
+    except Exception as err:  # noqa: BLE001  whatever the file is, today's steps go on
+        print(f"::warning::repos.yml could not be read ({' '.join(str(err).split())[:200]}): `decision-engine` counts as {ENGINES[0]}.", file=sys.stderr)
+        return ENGINES[0]
+    if found not in ENGINES:
+        print(f"::warning::repos.yml repos.{name}.decision-engine: {found!r} is not {', '.join(ENGINES)}: it counts as {ENGINES[0]}.", file=sys.stderr)
+        return ENGINES[0]
+    return found
+
+
 def load_text(text):
     import tempfile
     with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False, encoding="utf-8") as fh:
@@ -564,6 +598,9 @@ def main(argv):
             return 64
         value, level = explain(argv[1], argv[2], opts.get("--org"), opts.get("--repo"))
         print(json.dumps({"key": f"{argv[1]} {argv[2]}", "value": value, "level": level}))
+        return 0
+    if argv[:1] == ["decision-engine"] and len(argv) == 2 and "/" in argv[1]:
+        print(decision_engine(argv[1]))
         return 0
     if argv[:1] == ["org-free"] and len(argv) <= 2:
         found = org_free(argv[1] if len(argv) == 2 else ROOT)

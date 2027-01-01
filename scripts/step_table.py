@@ -16,8 +16,9 @@ Pure: it reads no GitHub, no file and no clock. `waits` is facts.waits()'s
 (policy/waits.yml), `steps` the board's key of that name ({} with none).
 `step` is one of STEPS; `why`, of a round alone, one of WHYS; `fact` and
 `since` name what a wait or an ask lacks, and since when; `reason` says it in
-words. A `now` that is no time raises ValueError. Nothing calls it yet: P3 of
-#1984 compares it with today's steps, P4 carries out what it says.
+words. A `now` that is no time raises ValueError. scripts/step_run.py calls it:
+beside today's step in a repository at `decision-engine: compare`, and to carry
+its step out in one at `table` (#2029).
 
 ROWS holds the table, one list for each kind of item. The first row whose
 facts (`when`) all answer as it asks gives the step. An answer that did not
@@ -31,7 +32,7 @@ Each one has the fact's longest time (policy/waits.yml) to change something;
 with none left a person is asked, once. A fact whose longest time is `none`
 waits as long as it takes.
 
-The board's key `steps`, which step_run.py (P3) writes and nothing else does:
+The board's key `steps`, which step_run.py writes and nothing else does:
 
   {step, head, engine, facts, times, at, by, asked}
 
@@ -44,7 +45,8 @@ The board's key `steps`, which step_run.py (P3) writes and nothing else does:
               and engine
   at          when it was written the first of those times: a repeat raises
               `times` and leaves `at`
-  by          the claim's random id
+  by          the claim's random id; null once the step failed, so that the
+              next call of step_run.py takes it again
   asked       the digest a person was asked about; it stays while `step` moves
 
 A wait is written only where the key holds nothing of this head and digest, so
