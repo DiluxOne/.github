@@ -135,3 +135,26 @@ def test_c2_once_its_retries_are_spent_a_person_has_it_and_reads_why(tmp_path, m
     assert body.count("**Next:**") == 1 and "outage" not in body and "the Spec shorter" in body
     assert "The Spec's step ran out of its time" in w.summary()
     assert not w.board().get("infra_rerun") and not w.board().get("infra_retry")
+
+
+def ends_as_before(w):
+    """The silent end of a Spec that failed: a person has it, nothing is
+    run again and the board remembers no run."""
+    w.end()
+    assert w.verdict() == "silent"
+    assert w.labelled("needs-human"), w.calls
+    assert not w.board().get("infra_rerun") and not w.board().get("infra_retry")
+    assert len(w.said()) == 1 and "The spec job failed before the run could end on its own" in w.said()[0], w.said()
+    assert "ran out of its time" not in w.said()[0]
+
+
+def test_c3_with_no_line_of_the_runner_it_ends_as_before(tmp_path, monkeypatch):
+    for name, log in (("failed", f"{AT}the agent reads the code\n{AT}##[error]Process completed with exit code 1.\n"), ("empty", ""),
+                      ("unread", RuntimeError("gh: HTTP 404: Not Found"))):
+        ends_as_before(World(tmp_path / name, monkeypatch, log=log))
+
+
+def test_c3_a_spec_step_that_did_not_fail_is_not_read(tmp_path, monkeypatch):
+    """The step ended well and a later one of its job failed: not its limit."""
+    w = World(tmp_path, monkeypatch, SPEC_AGENT="success")
+    ends_as_before(w)
