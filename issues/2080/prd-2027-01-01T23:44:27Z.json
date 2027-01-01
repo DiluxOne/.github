@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2080,
+  "prd_sha256": "d708b6042d09ca77a6791a4b2263b689027fb7a64ba6a3982a074f5489b339b6",
+  "prd": "### Problem\n\nA finished pull request stops for good, with nobody told, while its board promises a round.\n\n### Scope\n\n- `refusal_fix_apply` in `scripts/autopilot.py`, and what it keeps on the pull request's board to know that the round it asked for ran.\n\n### Out of scope\n\n- The number of rounds a pull request may spend.\n- How the review judges a criterion.\n\n### Acceptance criteria\n\nC1: Given a round asked at a head for a kind of refusal, and a round that started after it and pushed nothing, when the merge decision refuses the same head for the same kind, then `refusal_fix_apply` does not answer `asked`.\nC2: Given a round asked at a head and no round started since, when the merge decision refuses it again, then `refusal_fix_apply` answers `asked` and adds no second label.\nC3: Given the case of C1, when the merge decision ends, then the pull request's board names the refusal and whom it waits on, and does not say that the next sweep starts a round.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-01T23:44:27Z",
+  "policy": "DiluxOne/.github@8bad47abeec7",
+  "blocked_by": []
+}
