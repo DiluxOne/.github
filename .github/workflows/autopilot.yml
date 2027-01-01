@@ -229,6 +229,11 @@ name: Autopilot
 #                   queued it; one a person took out stays out, and its
 #                   board says so; one that conflicts with main gets a
 #                   continue, whose round merges main.
+#                   In a repository at `decision-engine: table` (#2030,
+#                   repos.yml) this mode runs no round of its own: it
+#                   carries out the table's step (scripts/step_run.py run
+#                   --at review-end) and ends, and a round is the continue
+#                   that step asks for.
 #                   Called too when a gate of the pipeline or "Test
 #                   first" (#972) failed at the head, or its time limit
 #                   cancelled it (#1286, the job's annotation or log says
@@ -682,6 +687,7 @@ jobs:
           MODE: ${{ inputs.mode }}
           ISSUE: ${{ inputs.issue }}
           PR: ${{ inputs.pr }}
+          DX_AUTOPILOT: ${{ vars.DX_AUTOPILOT }}
         run: |
           set -euo pipefail
           is_bot() { case "$1" in "$DX_BOT_APP"|"$DX_BOT_LOGIN"|"app/$DX_BOT_APP") return 0 ;; *) return 1 ;; esac; }
@@ -698,6 +704,15 @@ jobs:
             fi
             exit 0
           }
+          # #2030: at `decision-engine: table` the review's end, and a drop of
+          # the merge queue, carry out the table's step and end here, with no
+          # round of their own: a round is the continue that step asks for
+          # (step_run.py --at review-end). Any other step is the sweep's.
+          if [ "$MODE" = fix ] && [ "$(python3 .dx-central/scripts/settings.py decision-engine "$GITHUB_REPOSITORY")" = table ]; then
+            python3 .dx-central/scripts/step_run.py run "$GITHUB_REPOSITORY" "$PR" --at review-end \
+              || echo "::warning::#$PR: its next step could not be carried out here; the hourly sweep takes it."
+            exit 0
+          fi
           if [ "$MODE" = continue ]; then
             # The label asked for one run: it goes now, so it can be asked again.
             gh issue edit "$ISSUE" --repo "$GITHUB_REPOSITORY" --remove-label "autopilot:continue" >/dev/null 2>&1 || true
@@ -884,7 +899,9 @@ jobs:
                      description_mismatch: $description_mismatch, silent_retry: $silent_retry,
                      refusal_fix_head: $refusal_fix_head, respec_head: $respec_head, lost_round: $lost_round, lost_since: $lost_since}
                     + (if $queue_fix then {dequeued: true, queue_failed: true, queue_drops: $queue_drops} else {} end))}' > "$RUNNER_TEMP/state.json"
-            step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
+            # #2030: STEP_ITEM, the item it is asked for: at `decision-engine:
+            # table` the answer is the table's step for it, from its facts.
+            step=$(STEP_ITEM="$PR" python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
             # #1786: the second review of the workflow patch on its board
             # gave no answer at this head (`workflows_review_retry`): the
             # continue asks it again, with no round, before anything

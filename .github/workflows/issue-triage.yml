@@ -1245,7 +1245,10 @@ jobs:
   # is seen within minutes, not the hour. A read of who may add it that
   # meets GitHub's API rate limit is no denial (#1200): the label stays, the
   # job waits for the reset and reads again (scripts/steer-guard.sh); still
-  # limited, or with no token, the label comes off as unverified (fail closed).
+  # limited, or with no token, the label comes off as unverified (fail closed);
+  # but an `accepted` in a repository at `decision-engine: table` (#2030): it
+  # stays with `ok=false`, and the sweep there acts on nothing of it until it
+  # read who added it.
   steer:
     name: Who may steer the autopilot
     if: >-
@@ -1308,7 +1311,8 @@ jobs:
           permission-pull-requests: read
       # No token after the reset (#1205): fail closed. The label comes off
       # as unverified, with the first token if it still works, so the sweep
-      # never acts on it, and the job fails, never a quiet green run.
+      # never acts on it, and the job fails, never a quiet green run. An
+      # `accepted` at `decision-engine: table` stays (steer-guard.sh, #2030).
       - name: No App token after the reset
         id: after-lost
         if: steps.may.outputs.reset != '' && steps.bot-after.outputs.token == ''
@@ -1432,7 +1436,9 @@ jobs:
             '{issue: {state: "OPEN", labels: [], assignees: (if $holder == "" then [] else ["the person who holds it"] end), blocked_by: $blocked},
               repo: env.GITHUB_REPOSITORY, lane: (if $lane == "" then "" else $lane end), may_start: [$ok, $may], seal: $seal, spec: $spec,
               prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
-          step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
+          # #2030: at `decision-engine: table` it answers the table's step for
+          # this item (STEP_ITEM), from its facts.
+          step=$(STEP_ITEM="$NUMBER" python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
           if BOARD="$board" python3 .dx-central/scripts/autopilot.py edit-starts <<<"$step"; then
             # Spent before the start: a second edit starts no second run.
             python3 .dx-central/scripts/receipts.py state set shape_refused= >/dev/null

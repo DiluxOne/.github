@@ -11,6 +11,14 @@ from GitHub, never left out, and the merge itself.
                            HEAD with BODY as its commit body:
                            `gh pr merge PR --auto [METHOD]
                            --match-head-commit HEAD --body BODY`
+  merge-method.py decided  the decision merges pull request PR at HEAD, in
+                           a repository at `decision-engine: table` (#2030):
+                           `decision` = merge on its board, with what an
+                           earlier decision wrote cleared, as `merge` does,
+                           and no auto-merge: the table's own step,
+                           `enqueue` (step_run.py), merges it once
+                           everything at that head is green. Exit 1 when
+                           the board could not be written
   merge-method.py person   a person merges pull request PR (#1282): prints
                            `A human merges this one: WHY.` and writes
                            `person_merges` = WHY at `person_merges_head` =
@@ -41,10 +49,10 @@ from GitHub, never left out, and the merge itself.
                            sweep_pr_rate_limited)
   merge-method.py --test   self-test, without the network
 
-Both `merge` and `person` read the pull request's board first (#1377): while
+`merge`, `decided` and `person` read the pull request's board first (#1377): while
 a round of the autopilot works on it (`round_running`) or one was lost and
 not made up for (`lost_round`), as merge_hold reads them, or
-when the board cannot be read (or was edited by hand), neither turns
+when the board cannot be read (or was edited by hand), none turns
 auto-merge on nor writes `person_merges`: each prints why, writes
 `merge_held_head` = HEAD (the hourly sweep decides that head again once the
 hold is over, autopilot.py decision_rerun) and exits 0.
@@ -339,6 +347,24 @@ def held(repo, pr, head):
     return why
 
 
+# What an earlier decision left on the board, off once one merges.
+CLEARED = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=", "description_mismatch_head=",
+           "merge_held_head=", "check_wait=", "check_wait_head=", *(f"{k}=" for k in RATE_KEYS))
+
+
+def decided(repo, pr, head):
+    """The decision merges pull request PR at HEAD, and the table's own step
+    does it (#2030): how it ended on the board, and nothing turned on. Under
+    a round (#1377) it is not decided, as `merge` is not."""
+    wait_for = held(repo, pr, head)
+    if wait_for:
+        print(f"#{pr}: it is not decided yet: {wait_for} (#1377).")
+        return 0
+    ok, said = board(repo, pr, *(CLEARED if board_has_failure(repo, pr) else ()), *decision_pairs("merge", head))
+    print(f"#{pr}: its merge is decided at {head}." if ok else f"::error::#{pr}'s board could not record the decision ({said}): nothing merges it until it does.")
+    return 0 if ok else 1
+
+
 def merge():
     repo = os.environ.get("GITHUB_REPOSITORY", "")
     pr, head, body = os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("BODY", "")
@@ -362,9 +388,7 @@ def merge():
     # time; a failure, or a person's merge, an earlier run wrote is cleared
     # in the same write when the board holds one. A write that fails only
     # warns: the merge is on, and waiting.py reads either at its own head only.
-    clear = ("merge_failed=", "merge_failed_head=", "merge_failed_ref=", "person_merges=", "person_merges_head=",
-             "description_mismatch_head=", "merge_held_head=", "check_wait=", "check_wait_head=",
-             *(f"{k}=" for k in RATE_KEYS)) if board_has_failure(repo, pr) else ()
+    clear = CLEARED if board_has_failure(repo, pr) else ()
     ok, said = board(repo, pr, *clear, *decision_pairs("merge", head))
     # #1546: the stop on G7 the hourly sweep asked again no longer holds.
     if (read_board(repo, pr)[0] or {}).get("stop_redecide_ref"):
@@ -579,6 +603,10 @@ def self_test():
     said.clear()
     globals()["failed"]("o/r", 8, "abc", "x")
     check("#1855 a failed merge names its head", said[0][-3:], ('decision="failed"', f"decision_ref={json.dumps(engine_ref())}", 'decision_head="abc"'))
+    said.clear()
+    globals()["board_has_failure"] = lambda repo, pr: True
+    check("#2030 decided writes the decision, clears an earlier one's and turns nothing on", (decided("o/r", 8, "abc"), said),
+          (0, [(*CLEARED, *decision_pairs("merge", "abc"))]))
     check("an error cut to one line", first_line("\n  first\nsecond", 4), "fir…")
     # #1623: only pending checks are a wait, named; anything else is not.
     check("#1623 pending parts give their checks", pending_names("C1: `a` is pending at h; C2: `b` is pending at h (G6)"), ["a", "b"])
@@ -642,6 +670,8 @@ def main(argv):
         return 0
     if mode == "merge":
         return merge()
+    if mode == "decided":
+        return decided(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""))
     if mode == "person":
         return person(os.environ.get("GITHUB_REPOSITORY", ""), os.environ.get("PR", ""), os.environ.get("HEAD", ""), os.environ.get("WHY", ""))
     if mode == "wait":

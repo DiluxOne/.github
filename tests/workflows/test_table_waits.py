@@ -1,7 +1,8 @@
 """#2028 C2: a fact the step depends on whose answer did not come (`pending`,
 `unknown`) makes the step a wait that names it, before that wait's longest
 time. The combinations are generated from `step_table.ROWS`: each row's facts,
-one and two at a time and all at once, on an item that row answers for."""
+one and two at a time and all at once, on an item that row answers for.
+#2059 C6: a split parent is no issue with no parts."""
 import datetime
 import itertools
 import re
@@ -148,6 +149,49 @@ def test_c2_no_row_asks_for_an_answer_that_did_not_come():
         assert mod.ROWS[kind], kind
         for row in mod.ROWS[kind]:
             assert row.when and all(re.fullmatch("(yes|no)(:[a-z]+)?", asked) for name in row.when for asked in row.when[name]), row
+
+
+@pytest.mark.parametrize("name,value", [("merge_state", ("no", "dirty")), ("merge_state", ("no", "behind")), ("draft", ("yes", None)), ("checks_green", ("no", ["unit"])),
+                                        ("required_started", ("no", ["a.yml"])), ("review", ("no", {"risk": "low"})), ("decision", ("no", "person")),
+                                        ("dropped", ("yes", {"reason": "failed_checks", "by": "q"}))])
+def test_c2_nothing_is_done_on_the_autopilots_own_before_its_issue_is_accepted(name, value):
+    mod = table()
+    for gate in ("issue_accepted", "names_issue"):
+        for state in ("no", *OPEN):
+            facts = item(mod, "pull request", {name: dict(zip(("state", "value"), value)), gate: {"state": state}})
+            assert (ask(mod, facts)["step"], ask(mod, facts)["fact"]) == ("wait", gate), (name, value, state, ask(mod, facts))
+
+
+def test_c6_a_split_parent_never_starts_whole_again():
+    """Its parts are its work. All of them closed looks like an issue with
+    none, which starts: the board's split tells the two apart."""
+    mod = table()
+    parts = {"parts_open": {"state": "no"}, "pull_request": {"state": "no"}}
+    assert ask(mod, item(mod, "issue", parts))["step"] == "start", "an issue with no parts starts"
+    done = ask(mod, item(mod, "issue", {**parts, "split": {"state": "yes", "value": "done"}}))
+    assert (done["step"], done["fact"]) == ("none", None), done
+    # One the board or GitHub does not say is done, or that was not read.
+    for split in ({"state": "yes", "value": "open"}, {"state": "yes", "value": None}, {"state": "unknown", "value": "HTTP 502"}):
+        for now in (NOW, NOW + datetime.timedelta(days=30)):
+            got = ask(mod, item(mod, "issue", {**parts, "split": split}), now=now)
+            assert (got["step"], got["fact"]) == ("wait", "split"), (split, got)
+
+
+def test_c6_the_facts_of_a_split_parent_give_no_start():
+    """From GitHub to the step: every part closed, the board not told yet."""
+    mod = table()
+    import fake_github as gh
+    body, repo = "### Problem\n\nIt stops.\n", "acme/shop"
+    rows = [{"key": f"P{n}", "repo": repo, "number": 10 + n, "state": "started"} for n in (1, 2)]
+
+    def step(**state):
+        parent = gh.issue(1, body=body, labels=["accepted"], parts=[{"number": n, "closed": True} for n in (11, 12)], comments=[gh.board_comment(state)] if state else [])
+        world = gh.FakeGitHub({repo: gh.repository([parent], seals=gh.seals(1, body))})
+        found = mod.facts_mod.read_item(repo, 1, world.gh, stamp(NOW))
+        assert found["parts_open"]["state"] == "no"
+        return ask(mod, found)["step"]
+    assert step() == "start"
+    assert step(split={"decided": "split", "parts": rows}) == "none"
 
 
 def test_c2_the_decision_reads_no_clock_no_file_and_no_github(monkeypatch):

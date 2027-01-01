@@ -23,11 +23,14 @@
 # goes on), and, still limited, takes it off as unverified, with a comment
 # that asks to put it back (fail closed: the sweep never acts on a label
 # nobody verified). UNVERIFIED=true does that alone, for a job that got no
-# token after the reset.
+# token after the reset. In a repository at `decision-engine: table` (#2030,
+# settings.py) an `accepted` nobody could verify stays on, with ok=false:
+# nothing starts from it, and the hourly sweep, which there acts on nothing
+# whose adder it did not read, reads them again.
 #
 # Environment: GITHUB_REPOSITORY, GITHUB_OUTPUT, GH_TOKEN, NUMBER, LABEL,
 # SENDER; AFTER=true for the read after the reset. DX_CENTRAL is where
-# deciders.py is (.dx-central by default).
+# deciders.py and settings.py are (.dx-central by default).
 set -euo pipefail
 
 # #1648 C2 asks for the AI line of the three comments below: "a comment ...
@@ -38,6 +41,10 @@ set -euo pipefail
 # says it could not be verified, never that it was refused.
 unverified() {
   echo "ok=false" >> "$GITHUB_OUTPUT"
+  if [ "$LABEL" = accepted ] && [ "$(python3 "${DX_CENTRAL:-.dx-central}/scripts/settings.py" decision-engine "$GITHUB_REPOSITORY")" = table ]; then
+    echo "::warning::Who added \`$LABEL\` could not be verified: it stays, nothing starts from it, and the hourly sweep reads them again."
+    return 0
+  fi
   gh issue edit "$NUMBER" --repo "$GITHUB_REPOSITORY" --remove-label "$LABEL" >/dev/null
   # shellcheck disable=SC2016 # Markdown's backticks, not a command.
   gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(printf '`%s` was taken off for now: GitHub'"'"'s API rate limit left no way to verify who may add it. Nothing was refused; put it back in a while.\n\n🤖 AI-generated · Claude Opus 5.6 (Anthropic)' "$LABEL")" >/dev/null
@@ -117,12 +124,13 @@ import os, sys
 print(os.environ["SAY"])
 sys.exit(int(os.environ["RC"]))
 PY
+  printf 'import os\nprint(os.environ.get("ENGINE") or "today")\n' > "$dir/c/scripts/settings.py"
   # case NAME LABEL RC SAY AFTER LABELS WANT_OUTPUT WANT_CALLS
   case_() {
     local name=$1 lbl=$2 rc=$3 say=$4 after=$5 labels=$6 want=$7 calls=$8 got n
     : > "$dir/out"; : > "$dir/calls"
     ( PATH="$dir/bin:$PATH" CALLS="$dir/calls" GITHUB_OUTPUT="$dir/out" GITHUB_REPOSITORY=o/r NUMBER=7 LABEL=$lbl SENDER=eve \
-      DX_CENTRAL="$dir/c" RC=$rc SAY=$say AFTER=$after LABELS=$labels LABELS_FAIL=${FAIL:-} OTHERS=${OTHERS:-} UNVERIFIED=${UNVERIFIED:-} steer ) > /dev/null
+      DX_CENTRAL="$dir/c" RC=$rc SAY=$say AFTER=$after LABELS=$labels LABELS_FAIL=${FAIL:-} OTHERS=${OTHERS:-} UNVERIFIED=${UNVERIFIED:-} ENGINE=${ENGINE:-} steer ) > /dev/null
     got=$(tr '\n' ' ' < "$dir/out"); n=$(grep -c . "$dir/calls" || true)
     if [ "$got" != "$want" ] || [ "$n" != "$calls" ]; then
       echo "FAIL $name: output '$got' (want '$want'), $n gh calls (want $calls)"; fail=1
@@ -141,6 +149,10 @@ PY
   case_ "after the reset, may not" autopilot:continue 1 "eve may not" true "autopilot:continue" "ok=false " 3
   case_ "taken off during the wait: nothing goes on" autopilot:continue 0 "eve may" true "bug" "ok=false " 1
   OTHERS=3,7 case_ "a second expedite comes off" expedite 0 "eve may" "" "" "ok=false " 3
+  ENGINE=table case_ "at table, an accepted that is still limited stays" accepted 3 "rate_limited=1700000000" true "accepted" "ok=false " 1
+  ENGINE=table UNVERIFIED=true case_ "at table, with no token after the reset, it stays" accepted 0 "eve may" "" "" "ok=false " 0
+  ENGINE=table UNVERIFIED=true case_ "at table, any other label comes off unverified" expedite 0 "eve may" "" "" "ok=false " 2
+  ENGINE=compare UNVERIFIED=true case_ "at compare, as today" accepted 0 "eve may" "" "" "ok=false " 2
   [ "$fail" = 0 ] && echo "steer-guard.sh: all checks pass"
   return "$fail"
 }
