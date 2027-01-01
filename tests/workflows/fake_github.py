@@ -27,6 +27,7 @@ Boards and labels are written and read back with `set_board`, `board`,
 `set_label` and `labels`, or by the calls the engine makes: `gh issue|pr edit
 --add-label/--remove-label`, and a comment's POST, PATCH and GET.
 """
+import functools
 import json
 import math
 import re
@@ -340,6 +341,17 @@ def checked(parent, fields, declared, used):
             checked(base_type(kind), below, declared, used)
 
 
+@functools.lru_cache(maxsize=64)
+def parsed(query):
+    """(the variables QUERY declares, its fields), every one checked: a test
+    sends the same few many times."""
+    declared, fields = Parser(query).query()
+    used = set()
+    checked("Query", fields, declared, used)
+    assert used == set(declared), f"variables: declared {sorted(declared)}, used {sorted(used)}"
+    return declared, fields
+
+
 def cost(fields, parent, variables, parents=1):
     """(the requests the lists below need, the nodes they can give)."""
     requests = total = 0
@@ -476,10 +488,8 @@ class FakeGitHub:
     # --- GraphQL's answer
 
     def graphql(self, query, variables):
-        declared, fields = Parser(query).query()
-        used = set()
-        checked("Query", fields, declared, used)
-        assert used == set(declared) and set(variables) <= set(declared), f"variables: declared {sorted(declared)}, used {sorted(used)}, given {sorted(variables)}"
+        declared, fields = parsed(query)
+        assert set(variables) <= set(declared), f"variables: declared {sorted(declared)}, given {sorted(variables)}"
         for name, kind in declared.items():
             assert not kind.endswith("!") or variables.get(name) is not None, f"${name} is needed"
         how = self.failing.get("graphql")

@@ -57,6 +57,13 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **THEN** the step is the one it was, or a wait for that fact, never a third
 - **TEST** tests/workflows/test_table_waits.py::test_c2_no_answer_missing_anywhere_ever_gives_another_step
 
+#### Scenario: GitHub refuses a read, or its answer cannot be parsed
+- **GIVEN** an item, or the item it names (its issue, who holds the core, Dependabot's pull request), whose read fails in part or whole
+- **WHEN** its facts are read
+- **THEN** each fact that rests on it is `unknown`, with why, and every other one says what it said
+- **TEST** tests/workflows/test_facts_next_step.py::test_c3_a_new_fact_that_was_not_read_is_unknown_with_why_never_no
+- **TEST** tests/workflows/test_facts_next_step.py::test_c3_what_an_item_names_and_was_not_read_is_unknown
+
 #### Scenario: What it is given is no fact
 - **WHEN** the file lacks a fact, or holds a state or a value the table does not know
 - **THEN** the step is a wait for that fact
