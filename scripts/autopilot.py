@@ -20516,6 +20516,7 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         # hourly sweep starts it once the runner pool is idle.
         spent = infra_retries_of(board_state(repo, number)[0])
         why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt})." if cause == "network"
+               else f"The Spec's step ran out of its time on attempt {attempt}, after two re-runs." if cause == "spec-timeout"
                else f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs.")
         set_board(repo, number, infra_rerun=None, infra_shutdown=None,
                   infra_retry={"run": run_id, "at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -20524,17 +20525,24 @@ def infra_end(repo, number, target, plan, attempt, line, run_url, cause=""):
         said = f"{why} {quoted_line(line)} It waits for the runner pool, and is retried by the hourly sweep (#1439)."
         plan = "rerun"
     else:
+        action = "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over."
         if cause == "network":
             why = (f"GitHub's network could not be reached, twice: the round never started (attempt {attempt}, after one re-run). "
                    f"It is not the agent's failure: nothing of the round ran, and the run does not count towards the cap (#1329).")
             said = f"{why} {quoted_line(line)}"
+        elif cause == "spec-timeout":
+            # #2095: no outage to wait for: what helps is a Spec that fits.
+            why = f"The Spec's step ran out of its time on attempt {attempt}, after two re-runs."
+            said = f"{why} A person has it. {quoted_line(line)}"
+            action = ("Answer here, with what would make the Spec shorter to write if you know it, and the autopilot goes on "
+                      "from the answer; or take it over.")
         else:
             said = (f"A job of this run failed for the infrastructure again on attempt {attempt}, after two re-runs: "
                     f"a person has it (#1062). {quoted_line(line)}")
             why = f"A job of this run failed for the infrastructure on attempt {attempt}, after two re-runs."
         print(f"::error::{why}")
         gh(target[0], "comment", str(target[1]), "--repo", repo, "--body",
-           stop_body(why, line, "Answer here once the outage ends, and the autopilot goes on from the answer; or take it over.", run_url))
+           stop_body(why, line, action, run_url))
         if target[0] == "pr":
             record_stop(repo, target[1], "other")
         gh(target[0], "edit", str(target[1]), "--repo", repo, "--add-label", "needs-human")

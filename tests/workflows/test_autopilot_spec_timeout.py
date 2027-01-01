@@ -109,3 +109,29 @@ def test_c1_a_stop_or_a_question_of_the_run_comes_first(tmp_path, monkeypatch):
         w.end()
         assert not w.board().get("infra_rerun"), name
         assert w.verdict() != "rerun", name
+
+
+def test_c2_past_its_re_runs_it_waits_for_a_retry_with_nobody_asked(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, 3)
+    w.ap.set_board("o/r", 7, infra_retries=2)
+    assert w.end() == 0
+    assert not w.labelled("needs-human"), w.calls
+    retry = w.board().get("infra_retry")
+    assert retry and retry["run"] == "55" and retry["why"]
+    assert len(w.said()) == 1 and w.said()[0].startswith("The Spec's step ran out of its time on attempt 3, after two re-runs."), w.said()
+
+
+def test_c2_once_its_retries_are_spent_a_person_has_it_and_reads_why(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, 3)
+    w.ap.set_board("o/r", 7, infra_retries=3)
+    w.end()
+    assert w.labelled("needs-human"), w.calls
+    assert w.verdict() == "stopped"
+    assert len(w.said()) == 1, w.said()
+    body = w.said()[0]
+    assert "The Spec's step ran out of its time on attempt 3, after two re-runs." in body
+    assert f"> Log: `{AT}{CUT}`" in body
+    # What to do is about the Spec: there is no outage to wait for.
+    assert body.count("**Next:**") == 1 and "outage" not in body and "the Spec shorter" in body
+    assert "The Spec's step ran out of its time" in w.summary()
+    assert not w.board().get("infra_rerun") and not w.board().get("infra_retry")
