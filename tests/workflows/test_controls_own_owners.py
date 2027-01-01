@@ -1,6 +1,7 @@
-"""The controls #2027, #2028 and #2029 add (the facts, their boundary, the longest
-times, the table of the next step, its data and its carrier) are a person's, as the others are: `person-only` in
-policy/autonomy.yml and lines of their own in this repository's CODEOWNERS.
+"""The controls #2027, #2028 and #2029 add (the facts, their boundary, the
+longest times, the table of the next step, its data and what carries its step
+out) are a person's, as the others are: `person-only` in policy/autonomy.yml
+and lines of their own in this repository's CODEOWNERS.
 The sync writes that file from repos.yml in every repository, so these lines
 are declared in this repository's entry there (`code-owners`): the sync keeps
 them, puts back one that is taken off, its lane merges that and nothing
@@ -76,6 +77,9 @@ def test_c14_a_change_to_one_of_them_is_judged_as_a_change_to_a_control(path):
     here = autonomy.merge(autonomy.load(str(ROOT / "policy/autonomy.yml")), {}, autonomy.CENTRAL)
     assert autonomy.engine_asks(here, ["docs/workflows.md", path], []) == [f"{autonomy.ENGINE_CONTROLS}{path}"], f"{path} merges as any other file"
     assert autonomy.engine_asks(here, ["docs/workflows.md"], []) == []
+    # Changed with what carries its step out, each of the two is asked for.
+    both = {path, "scripts/step_run.py"}
+    assert set(autonomy.engine_asks(here, sorted(both), [])) == {f"{autonomy.ENGINE_CONTROLS}{one}" for one in both}
 
 
 def test_every_other_repositorys_file_stays_as_it_is(conf):

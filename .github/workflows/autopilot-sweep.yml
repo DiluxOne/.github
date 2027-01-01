@@ -2003,6 +2003,7 @@ jobs:
       - name: Where the table differs from today's step (#2029)
         id: beside
         if: ${{ !cancelled() }}
+        continue-on-error: true # a report: it never fails the sweep
         env:
           REPO: ${{ matrix.repo }}
         run: |
@@ -2021,6 +2022,7 @@ jobs:
           echo "name=table-differences-${REPO//\//_}" >> "$GITHUB_OUTPUT"
       - name: Keep the differences (#2029)
         if: ${{ !cancelled() && steps.beside.outputs.name != '' }}
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.beside.outputs.name }}

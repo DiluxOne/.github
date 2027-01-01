@@ -353,6 +353,7 @@ def test_c4_the_job_shows_what_it_found_and_keeps_it(tmp_path):
     # What GitHub said ends no block and opens no heading of the summary.
     assert text.count("```") == 2 and not re.search(r"(?m)^# y", text)
     keeps = [s for _, s in steps.steps_of(SWEEP, "sweep") if str(s.get("uses") or "").startswith("actions/upload-artifact@")]
+    assert found["continue-on-error"] is True and keeps[0]["continue-on-error"] is True, "a report would fail the sweep"
     assert len(keeps) == 1 and keeps[0]["with"]["retention-days"] == 30 and "steps.beside.outputs.name" in keeps[0]["if"]
 
 

@@ -158,7 +158,7 @@ In a repository whose `decision-engine` is `compare`, the hourly sweep SHALL ask
 - **TEST** tests/workflows/test_table_compare.py::test_c4_the_carrier_does_nothing_where_the_table_does_not_decide
 
 ### Requirement: A step taken three times with nothing changed is a person's
-In a repository whose `decision-engine` is `table`, a step the table gives SHALL be written on the item's board before it is carried out. One that failed SHALL be taken again by the next call. At three times for the same head, the same facts and the same engine, whoever wrote them, or when the table has nothing left to try, a person SHALL be asked once: `needs-human`, and one comment that names what was tried, how many times and since when, and the fact that is missing. A question that could not be written SHALL count as not asked.
+A step that failed SHALL be taken again by the next call of `step_run.py run`. At three times for the same head, facts and engine, or when the table has nothing left to try, a person SHALL be asked once: `needs-human`, and one comment that names what was tried, how many times and since when, and the fact that is missing. A question that could not be written SHALL count as not asked.
 
 #### Scenario: The same step fails three times
 - **WHEN** a step fails at each of three calls, and the facts say the same
@@ -181,7 +181,7 @@ In a repository whose `decision-engine` is `table`, a step the table gives SHALL
 - **TEST** tests/workflows/test_table_one_step.py::test_c7_the_question_names_every_step_of_the_tables_own
 
 ### Requirement: One step for an item at a time, at the head it was decided for
-Before it carries out a step, `step_run.py run` SHALL claim it on the item's board, let the claim settle and read it back, and read the head again. It SHALL carry out nothing when another run wrote the key since the step was decided, when the claim is no longer its own, or when the head is another one or cannot be read; then the board SHALL say what it said before the claim. A board edited by hand SHALL be left as it is, with no step carried out.
+Before it carries out a step, `step_run.py run` SHALL claim it on the item's board, read the claim back once it settled, and read the head again. It SHALL carry out nothing when another run has the claim, or when the head is another one or cannot be read, and that SHALL not count as a try. A board edited by hand SHALL be left as it is.
 
 #### Scenario: Two events of the same item at once
 - **WHEN** two runs decide on the same step before either has claimed it
