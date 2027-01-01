@@ -101,6 +101,8 @@ repos:
     merge-queue: "on"
     # #1303: its own instructions agree with the block, or the check fails.
     instruction-coherence: required
+    # #2072: the table of the next step runs beside today's passes, which still decide.
+    decision-engine: compare
     # #842: its pull requests merge only with their tests green.
     required-checks: ["Scripts (self-tests)", "test-first / Test first", "security-gate / Security gate"]
     # #2027, #2028: its CODEOWNERS has these lines after the shared ones (`files`
@@ -130,13 +132,15 @@ repos:
     callers-hold-release: false
     # #1809: above org.yml's 100: with 100, its `mutations` run would take 3 to 4 hours.
     max-jobs-per-run: 150
+    # #2072: the table of the next step runs beside today's passes, which still decide.
+    decision-engine: compare
     required-checks: ["suite (ubuntu-latest, python 3.11)", "suite (ubuntu-latest, python 3.12)", "suite (macos-latest, python 3.11)", "suite (macos-latest, python 3.12)", "checks / Manifests of every tool", "checks / Review rules (ai-agent-plugin)"]
   diluxai-website: {kinds: [], project: 14}   # diluxai.com, the AI half of the Dilux family (#1294)
   diluxone-comments-pro-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
   diluxone-comments-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
   diluxone-commerce-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 7, design-system: wordpress-admin}
   diluxone-events-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 12, design-system: wordpress-admin}
-  diluxone-fm: {kinds: [], project: 13}
+  diluxone-fm: {kinds: [], project: 13, decision-engine: compare}   # the table of the next step beside today's passes (#2072)
   diluxone-help-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 5, design-system: wordpress-admin}
   diluxone-mail-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 10, design-system: wordpress-admin}
   diluxone-mermaid: {kinds: [{kind: ai-agent-plugin, paths: ["**"], roles: [front]}]}
