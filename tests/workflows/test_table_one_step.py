@@ -120,9 +120,14 @@ class Item:
         return [c["body"] for c in self.fake.item(REPO, self.number)["comments"] if c["body"].startswith("<!-- dx-step-ask")]
 
 
+def mine(monkeypatch, **more):
+    """A pull request of the autopilot's, for an issue a person accepted."""
+    return Item(monkeypatch, pull(2, **{"labels": ["autopilot"], "closes": [1], **more}), [issue(1, labels=["accepted"])])
+
+
 def behind(monkeypatch, **more):
     """A pull request whose step is `update`, tied to its head."""
-    return Item(monkeypatch, pull(2, labels=["autopilot"], merge_state="BEHIND", **more))
+    return mine(monkeypatch, merge_state="BEHIND", **more)
 
 
 TIED = f"expected_head_sha={sha(2)}"
@@ -239,7 +244,7 @@ def test_c7_the_question_names_every_step_of_the_tables_own(monkeypatch):
 
 
 def test_c7_a_wait_with_nothing_to_try_asks_and_says_so(monkeypatch):
-    item = Item(monkeypatch, pull(2, labels=["autopilot"], queued="2026-12-31T12:00:00Z"))
+    item = mine(monkeypatch, queued="2026-12-31T12:00:00Z")
     assert item.run()["step"] == "wait"
     assert set(item.key) == KEY and item.key["step"] == "wait" and item.acts == []
     key = item.key
@@ -248,7 +253,7 @@ def test_c7_a_wait_with_nothing_to_try_asks_and_says_so(monkeypatch):
 
 
 def test_c7_text_of_githubs_is_inert_in_the_question(monkeypatch):
-    item = Item(monkeypatch, pull(2, labels=["autopilot"], checks=[{"name": "@boss **x** <!-- y", "status": "COMPLETED", "conclusion": "FAILURE"}]))
+    item = mine(monkeypatch, checks=[{"name": "@boss **x** <!-- y", "status": "COMPLETED", "conclusion": "FAILURE"}])
     item.put("round")
     assert item.run(after=1)["step"] == "ask"
     text = item.questions[0].removeprefix(item.mod.ASKED)
