@@ -577,6 +577,14 @@ def test_1963_only_an_indirect_npm_bump_with_no_type_reads_the_lock():
         assert got[0] == "" and got[1] and asked == [], odd
 
 
+def test_1963_a_bump_that_is_not_indirect_never_looks_at_the_files():
+    # What calls it for a Composer bump may give no list of files (#1942's reproduction).
+    reader = Reader('{"require-dev": {"vimeo/psalm": "^7.53.0"}}')
+    composer = indirect(("vimeo/psalm", "7.54.0"), kind="direct:development")
+    assert ap.dependabot_update([composer], HEAD, [push()], reader, lambda path: path) == (MINOR, "") and reader.asked == ["composer.json"]
+    assert ap.dependabot_update([indirect(typed=[PATCH])], HEAD, [push()], reader, lambda path: path) == (PATCH, "")
+
+
 def test_1963_a_lock_that_cannot_be_read_or_parsed_is_unknown():
     for text in (RuntimeError("HTTP 502"), "", "{", "null", "[" * 200000):
         got, asked = from_lock([indirect(("minimatch", "11.0.31"))], text=text)

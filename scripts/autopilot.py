@@ -11094,8 +11094,10 @@ def dependabot_update(commits, head, pushes, manifest=None, files=()):
             return None
 
     untyped = [r for r in rows_read if isinstance(r, dict) and "update-type" not in r]
-    npm = bool(files) and all(f.rsplit("/", 1)[-1] in NPM_FILES for f in files)
-    locked = [r for r in untyped if npm and r.get("dependency-type") == "indirect"]
+    locked = [r for r in untyped if r.get("dependency-type") == "indirect"]
+    # FILES are looked at only for an indirect bump: any other is read as before.
+    if locked and not (files and all(f.rsplit("/", 1)[-1] in NPM_FILES for f in files)):
+        locked = []
     text = at_base(COMPOSER_MANIFEST) if manifest and len(locked) < len(untyped) else None
     locks = [at_base(f, json.loads) for f in dict.fromkeys(files) if f.rsplit("/", 1)[-1] == NPM_LOCK] if manifest and locked else []
     found = [None if not isinstance(r, dict) else r["update-type"] if "update-type" in r
