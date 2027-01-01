@@ -424,7 +424,7 @@ def comment(item, text):
 
 def carry_unaccept(item):
     ap = autopilot()
-    ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--remove-label", facts_mod.ACCEPTED)
+    ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--remove-label", "accepted")
     try:
         comment(item, f"`{facts_mod.ACCEPTED}` came off: {ap.inline_text(item.said['reason'])}. Whoever decides here adds it again once they read it.")
     except RuntimeError as err:
@@ -476,9 +476,9 @@ def ask_person(item, done):
     comment(item, question(item, done, lambda text: ap.inline_text(text, 400)))
     try:
         if item.kind == step_table.ISSUE:
-            ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--add-label", facts_mod.NEEDS_HUMAN)
+            ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--add-label", "needs-human")
         else:
-            ap.gh("pr", "edit", str(item.number), "--repo", item.repo, "--add-label", facts_mod.NEEDS_HUMAN)
+            ap.gh("pr", "edit", str(item.number), "--repo", item.repo, "--add-label", "needs-human")
     except RuntimeError as err:
         print(f"::warning::#{item.number}: a person was asked, and `{facts_mod.NEEDS_HUMAN}` could not be added ({facts_mod.short(err)}).")
 

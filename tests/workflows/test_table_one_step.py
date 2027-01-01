@@ -111,7 +111,8 @@ def test_c7_a_step_that_was_carried_out_is_remembered_and_not_taken_again(monkey
     assert item.key["by"] and item.key["at"] == "2026-12-31T12:00:00Z"
     # What else the board holds and shows is as it was.
     assert item.fake.board(REPO, 2)["rounds"] == 2 and len(item.fake.item(REPO, 2)["comments"]) == 1
-    assert item.fake.item(REPO, 2)["comments"][0]["body"].split("<!-- dx-state")[0] == before.split("<!-- dx-state")[0]
+    shown = functools.partial(item.mod.receipts.STATE_RE.sub, "")
+    assert shown(item.fake.item(REPO, 2)["comments"][0]["body"]) == shown(before)
     key = item.key
     said = item.run(after=5)
     assert (said["step"], said["done"]) == ("wait", False) and item.acts == [TIED] and item.key == key
@@ -225,7 +226,7 @@ def test_c7_text_of_githubs_is_inert_in_the_question(monkeypatch):
     item = Item(monkeypatch, pull(2, labels=["autopilot"], checks=[{"name": "@boss **x** <!-- y", "status": "COMPLETED", "conclusion": "FAILURE"}]))
     item.put("round")
     assert item.run(after=1)["step"] == "ask"
-    text = item.questions[0].split("\n", 1)[1]
+    text = item.questions[0].removeprefix(item.mod.ASKED)
     assert "@boss" not in text and "**x**" not in text and "<!--" not in text
 
 
