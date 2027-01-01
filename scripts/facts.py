@@ -1002,6 +1002,16 @@ def fact_round_running(node, around):
     return yes_no(running is not None, (running or {}).get("url"), (running or {}).get("at"))
 
 
+DELEGATED = "policy (lane delegated)"  # Who accepted, in the seal autopilot.yml writes for that lane.
+
+
+def delegated_accepted(last_seal, body):
+    """Whether LAST_SEAL is the delegated lane's acceptance of a sub-issue
+    (#2085), which leaves no decision of a lane beside it: its own words,
+    whole, and BODY's PRD is still the sealed one. Pure."""
+    return bool(last_seal and last_seal.get("accepted_by") == DELEGATED and receipts.verdict(body, last_seal) == "match")
+
+
 def acceptance(node, around):
     """(how, who, since) of the issue's acceptance: `person`, `own-bug`,
     `lane`, `label` (someone added it, and who was not read, or an App);
@@ -1020,6 +1030,8 @@ def acceptance(node, around):
     if lane is None:
         parent = table(node, "parent")
         if parent:
+            if delegated_accepted(seals["prd"], text(node, "body") or ""):
+                return "lane", "delegated", seals["prd"].get("at")
             return "parent", ref(parent, around["repo"]), text(node, "createdAt")
         for name in names_of(node):
             if name.startswith("lane:"):

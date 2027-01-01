@@ -170,6 +170,30 @@ def test_an_acceptance_by_policy_or_not_answered_yet():
     assert states(none, "accepted", "accepted_by_decider", "prd_sealed") == ["no"] * 3
 
 
+def test_a_sub_issue_the_delegated_lane_sealed_is_accepted_by_it():
+    """That lane leaves no decision on the receipts, only the PRD's seal in
+    its own words (#2085)."""
+    import fake_github as gh
+    names = ("accepted", "accepted_by_decider", "prd_sealed")
+    sub = lambda by="policy (lane delegated)", lane=None, **more: read(world(
+        {"labels": [], "parent": {"number": 9}, **more}, seals={**gh.seals(1, BODY, by=by), **(lane or {})}), 1)
+    found = sub()
+    assert states(found, *names) == ["yes"] * 3
+    assert (found["accepted"]["value"], found["accepted"]["since"]) == ({"how": "lane", "by": "delegated"}, WHEN)
+    # The pull request that closes it may go on.
+    sealed = gh.seals(1, BODY, by="policy (lane delegated)")
+    assert states(read(world({"labels": [], "parent": {"number": 9}}, seals=sealed), 2), "issue_accepted") == ["yes"]
+    # Its PRD changed after the seal: that seal accepts nothing.
+    assert states(sub(body=BODY.replace("stops", "stops, often")), *names) == ["pending", "pending", "no"]
+    # The lane's words are compared whole.
+    for by in ("boss", "policy (lane bugfix-reproduced)", "policy (lane delegated) and more", "policy", None):
+        assert states(sub(by), *names[:2]) == ["pending"] * 2, by
+    # A lane's decision taken back is the last word; without a parent, no lane delegated it.
+    back = {"issues/1/lane-20260102T000000Z.json": facts().receipts.lane_decision(1, "delegated", "abc", NOW, None, None, "withdrawn")}
+    assert states(sub(lane=back), *names[:2]) == ["no"] * 2
+    assert states(sub(parent=None), *names[:2]) == ["no"] * 2
+
+
 def test_a_seal_and_a_spec_are_told_from_what_changed():
     found = read(world({"body": BODY.replace("stops", "stops, often")}), 1)
     assert [(found[n]["state"], found[n]["value"]) for n in ("prd_sealed", "spec")] == [("no", "changed"), ("yes", "match")]
