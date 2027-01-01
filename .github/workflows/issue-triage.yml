@@ -1436,7 +1436,9 @@ jobs:
             '{issue: {state: "OPEN", labels: [], assignees: (if $holder == "" then [] else ["the person who holds it"] end), blocked_by: $blocked},
               repo: env.GITHUB_REPOSITORY, lane: (if $lane == "" then "" else $lane end), may_start: [$ok, $may], seal: $seal, spec: $spec,
               prs: (if $taken then [{number: 0, state: "OPEN", author_type: "Bot", labels: ["autopilot"]}] else [] end)}' > "$RUNNER_TEMP/state.json"
-          step=$(python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
+          # #2030: at `decision-engine: table` it answers the table's step for
+          # this item (STEP_ITEM), from its facts.
+          step=$(STEP_ITEM="$NUMBER" python3 .dx-central/scripts/autopilot.py next-step < "$RUNNER_TEMP/state.json")
           if BOARD="$board" python3 .dx-central/scripts/autopilot.py edit-starts <<<"$step"; then
             # Spent before the start: a second edit starts no second run.
             python3 .dx-central/scripts/receipts.py state set shape_refused= >/dev/null

@@ -54,7 +54,7 @@ class Item:
 
     def __init__(self, monkeypatch, item, others=(), **more):
         self.mod, self.number, self.acts, self.refuse, self.lock = step_run(), item["number"], [], set(), threading.RLock()
-        self.asked, self.done, self.busy, self.in_use = [], [], [], 0
+        self.asked, self.done, self.busy, self.in_use, self.now = [], [], [], 0, START
         self.fake = FakeGitHub({REPO: repository(items=[item, *others], **more)})
         monkeypatch.setattr(self.mod.receipts, "gh", lambda *args, data=None: json.loads(self.gh(["api", *args])))
         monkeypatch.setattr(self.mod.receipts, "bot_comments", lambda repo, n: [
@@ -75,7 +75,9 @@ class Item:
 
     def ask_continue(self, repo, number, **board):
         self.asked.append((number, board))
-        self.fake.set_label(repo, number, self.mod.facts_mod.CONTINUE, by="dilux-bot[bot]")
+        # Off first, as it does: the label is as old as the last time it was asked.
+        self.fake.set_label(repo, number, self.mod.facts_mod.CONTINUE, on=False)
+        self.fake.set_label(repo, number, self.mod.facts_mod.CONTINUE, by="dilux-bot[bot]", when=self.mod.facts_mod.stamp(self.now))
 
     def gh(self, args, input=None):
         with self.lock:
@@ -90,11 +92,13 @@ class Item:
 
     def run(self, after=0, engine=ENGINE, nap=lambda seconds: None, number=None, **more):
         """The command, AFTER so many minutes."""
-        return self.mod.run_item(REPO, number or self.number, self.gh, START + datetime.timedelta(minutes=after), engine, nap=nap, **more)
+        self.now = START + datetime.timedelta(minutes=after)
+        return self.mod.run_item(REPO, number or self.number, self.gh, self.now, engine, nap=nap, **more)
 
     def sweep(self, after=0):
         """(exit code of the hourly sweep, AFTER so many minutes.)"""
-        return self.mod.sweep(REPO, self.gh, lambda: START + datetime.timedelta(minutes=after), ENGINE, nap=lambda seconds: None)
+        self.now = START + datetime.timedelta(minutes=after)
+        return self.mod.sweep(REPO, self.gh, lambda: self.now, ENGINE, nap=lambda seconds: None)
 
     def facts(self, after=0):
         return self.mod.as_the_key(self.mod.facts_mod.read_item(REPO, self.number, self.gh, START + datetime.timedelta(minutes=after)))

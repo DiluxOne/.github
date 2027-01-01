@@ -21,6 +21,9 @@ scripts/step_table.py decides; this is the only one of the three that acts.
                        0: what went wrong is a `::warning::`
   step_run.py --test   its self-test
 
+next_answer() is the third way in, for `autopilot.py next-step`: the table's
+step for an item, in the shape that command answers in.
+
 `run` exits 0 with its answer, whatever it is; 2 on a call it does not know.
 
 --at says who calls, where it is not the hourly sweep: `review-end`,
@@ -34,7 +37,8 @@ them; a red one always counts.
 Not now (`not_now`): a step that must wait for what no fact says. The key
 `steps` stays as it was, no try is counted and nobody is asked:
   - any step of a pull request but `update`, until `accepted` and
-    `accepted_by_decider` are both `yes` on the issue it closes;
+    `accepted_by_decider` are both `yes` on the issue it closes, and while
+    that one is claimed or waits for the answer to a question;
   - a step that asks for a run or touches the branch, while an autopilot run
     of the issue is queued or in progress, or that could not be read;
   - a start over `autopilot-capacity`'s caps, and a start or a round with
@@ -556,9 +560,10 @@ RUNS = ("start", "round")          # what asks for a run of the autopilot
 ELSEWHERE = {"core_wait": "it waits for a place on the engine's core", "core_started": "the core's queue started it", "release_wait": "its release waits for what it depends on"}
 
 
-def unaccepted(item, now):
-    """Why a pull request waits for its issue's acceptance: no fact of its own
-    says it, so the issue's are read (1 point)."""
+def issue_holds(item, now):
+    """Why a pull request waits for the issue it closes: no fact of its own
+    says that it is accepted, nor that a person has it or was asked there, so
+    the issue's are read (1 point)."""
     step = item.said["step"]
     if item.kind != step_table.PULL or step == "update" or state_of(item, "autopilots") == "no":
         return ""
@@ -571,7 +576,8 @@ def unaccepted(item, now):
     facts = facts_mod.read_item(item.repo, issue, item.gh, now)
     states = {facts[name]["state"] if name in facts else "unknown" for name in ("accepted", "accepted_by_decider")}
     if states == {"yes"}:
-        return ""
+        has = next((says for name, says in (("claimed", "a person claimed"), ("asked", "a question waits for its answer on")) if facts[name]["state"] == "yes"), "")
+        return has and f"{has} its issue #{issue}"
     return f"its issue #{issue} is not accepted by who decides" if "no" in states else f"whether its issue #{issue} is accepted by who decides could not be read yet"
 
 
@@ -640,7 +646,7 @@ def seal_to_come(item, waits, now, at):
 def not_now(item, board, waits, now, at, use):
     """Why the step is not carried out now, for what no fact says; "" when it
     is. NotDone: it cannot be, which is a try that failed."""
-    return (seal_to_come(item, waits, now, at) or elsewhere(item, board) or over_capacity(item, use) or unaccepted(item, now) or busy(item))
+    return (seal_to_come(item, waits, now, at) or elsewhere(item, board) or over_capacity(item, use) or issue_holds(item, now) or busy(item))
 
 
 # --- what would be taken for ever ------------------------------------------------------------
@@ -803,6 +809,50 @@ def run_command(repo, number, at=None):
     return answered("none", False, why) if why else run_item(repo, number, facts_mod.run_gh, clock(), engine_ref(), at=at)
 
 
+# --- next-step's answer ------------------------------------------------------------------
+
+ROUND = {"action": "fix", "as": "fix"}
+# The table's steps a run does itself, as `autopilot.py next-step` says them.
+SHAPES = {("round", "conflict"): {"action": "merge-main", "how": "conflicted", "as": "fix"}, ("round", "drop"): ROUND, ("round", "checks"): ROUND,
+          ("round", "review"): ROUND, ("update", None): {"action": "merge-main", "how": "clean", "as": "update"}, ("start", None): {"action": "finish", "as": "continue"},
+          ("none", None): {"action": "none"}}
+
+
+def no_fact_of(today, state):
+    """Whether TODAY's answer comes of what no fact says: on a pull request, a
+    person's answer, a round that was lost, ended silently or was asked for by
+    a refusal, a Spec to seal again, and what is left to do in a draft; on an
+    issue, whether the policy lets it start, the core's queue and its parts."""
+    pr = state.get("pr")
+    if not isinstance(pr, dict):
+        return (state.get("may_start") or [True])[0] is not True or today.get("for") in ("core", "parts")
+    return bool(pr.get("draft", True) or pr.get("answered") or pr.get("lost_round") or pr.get("description_mismatch")
+                or any(pr.get(key) and pr[key] == pr.get("head") for key in ("silent_retry", "refusal_fix_head", "respec_head")))
+
+
+def next_answer(repo, number, today, state, gh=None, now=None):
+    """What `next-step` answers for item NUMBER: TODAY's answer, from the
+    caller's STATE, where the table does not decide or no fact says it; else
+    the table's step, in its shape. The key `steps` is not asked: the caller
+    is the run that step asked for. A fact of a pull request that this
+    caller's token cannot read is no fact; of an issue, it starts nothing."""
+    if not re.fullmatch(r"[0-9]{1,9}", str(number)):
+        raise ValueError("STEP_ITEM is the number of an issue or of a pull request")
+    if settings.decision_engine(repo) != "table" or no_fact_of(today, state):
+        return today
+    now = now or clock()
+    facts = without_the_callers(as_the_key(facts_mod.read_item(repo, number, gh or facts_mod.run_gh, now)))
+    said, kind = step_table.decide(facts, facts_mod.waits(), {}, now), step_table.kind_of(facts)
+    if kind == step_table.PULL and said["step"] == "wait" and (facts.get(said["fact"]) or {}).get("state") == "unknown":
+        return today
+    if said["why"] == "drop" and today.get("action") in ("queue", "queue-bug"):
+        return today  # The same drop, with what its check dropped before.
+    if said["step"] == "start" and kind == step_table.ISSUE:
+        return today if today.get("as") == "start" else {"action": "draft" if state.get("spec") else "spec", "as": "start", "why": said["reason"]}
+    shape = SHAPES.get((said["step"], said["why"])) or {"action": "wait", "for": said["fact"] or said["step"], "who": "a person" if said["step"] == "ask" else "the engine"}
+    return {**shape, "why": said["reason"]}
+
+
 def sweep(repo, gh, now, engine, nap=None):
     """`sweep`: each open item's step, carried out. NOW gives the time. The
     pull requests go first: what is begun before what starts. Gives the exit
@@ -858,6 +908,11 @@ def self_test():
           [without_the_callers({"checks_green": f})["checks_green"] for f in (
               own, {**own, "value": [*own["value"], "unit", "Auto-merge decision"]}, {"state": "no", "value": ["a / Auto-merge decision"]}, {"state": "pending", "value": []})],
           [{"state": "yes", "value": None}, {"state": "pending", "value": ["unit", "Auto-merge decision"]}, {"state": "no", "value": ["a / Auto-merge decision"]}, {"state": "pending", "value": []}])
+    ready = {"pr": {"draft": False, "head": "h"}}
+    check("today's answer stands for what no fact says, and only then",
+          [no_fact_of({}, s) for s in ({"pr": {"draft": True}}, {"pr": {**ready["pr"], "answered": True}}, {"pr": {**ready["pr"], "silent_retry": "h"}}, {"may_start": [False, "off"]},
+                                       ready, {"pr": {**ready["pr"], "silent_retry": "another"}}, {"may_start": [True, ""]})], [True] * 4 + [False] * 3)
+    check("every round and every step of a run has its shape", [key for key in SHAPES if key[0] not in step_table.STEPS] + [why for why in step_table.WHYS if ("round", why) not in SHAPES], ["answer"])
     check("another engine counts from one again", next_step(free, waits, key(by=None, times=3), "f", now)["step"], "start")
     print("step_run self-test:", "FAIL" if failed else "ok")
     return 1 if failed else 0

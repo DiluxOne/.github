@@ -23117,7 +23117,13 @@ def main(argv):
         except ValueError as err:
             print(f"next-step needs a JSON state on stdin ({err})", file=sys.stderr)
             return 64
-        step = next_step(state if isinstance(state, dict) else {})
+        state = state if isinstance(state, dict) else {}
+        step = next_step(state)
+        if os.environ.get("STEP_ITEM"):
+            # #2030: the item the caller decides on. At `decision-engine:
+            # table` its step is the table's, from its facts; this one stands
+            # in any other repository, and for what no fact says.
+            step = _load("step_run", "step_run.py").next_answer(repo, os.environ["STEP_ITEM"], step, state)
         print(step_comment(step), file=sys.stderr)
         print(json.dumps(step))
         return 0
