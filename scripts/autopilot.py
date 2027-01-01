@@ -6146,7 +6146,7 @@ def _read_share(name, item):
             fh.write(item + "\n")
 
 
-def sweep_required_start(repo, now=None):
+def sweep_required_start(repo, now=None, only=None):
     """`sweep required-start` (#1500): for each open, non-draft pull
     request of REPO, required_start_step on its base's required workflows
     and the runs at its head; a `rerun` re-runs that run (`actions:
@@ -6154,10 +6154,17 @@ def sweep_required_start(repo, now=None):
     and writes `required_push_head`; `unstarted`, or a re-run or push
     GitHub refuses, writes `required_unstarted_head` on its board, which
     the waiting view reads. A board edited by hand starts nothing (#802).
+    ONLY, a number: that pull request alone (#2029, scripts/step_run.py),
+    unread when it is not among them.
     Returns the pull requests it could not read, each also in the
     READ_UNREAD file (#1437)."""
     owner, _, name = repo.partition("/")
     nodes = open_pr_nodes(owner, name)
+    if only is not None:
+        nodes = [n for n in nodes if isinstance(n, dict) and n.get("number") == only and not n.get("isDraft", True)]
+        if not nodes:
+            print(f"#{only}: it is no open, ready pull request: nothing started.")
+            return [only]
     failed, rules = [], {}
     # #1521: an org-sync run's branch is the engine's own too.
     try:

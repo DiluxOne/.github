@@ -18,6 +18,18 @@ decides; this is the only one of the three that acts.
 
 `run` exits 0 with its answer, whatever it is; 2 on a call it does not know.
 
+run: the facts and the board's key `steps` (step_table.py describes it) are
+read, the table gives the step, the step is claimed, and its carrier
+(CARRIERS) acts. The claim is the key itself, with a random id, written only over
+the key as it was when the step was decided.
+A wait writes the key only where it holds nothing of this head and these
+facts; `none` writes nothing. A step that failed keeps its key with `by` null,
+so the next call takes it again, `times` one more; at LIMIT for the same
+head, facts and engine, whoever wrote it, a person is asked: one comment with
+what was tried and what is missing, and `needs-human`. `asked` goes with that
+claim, and is taken back when the comment could not be written. A board
+edited by hand is left alone.
+
 beside: JSON is {by, what, why}: the pass that decided, its own word for what
 it does, and its reason. TODAY says which of the table's steps each word is; a
 caller may give `step`, a word of the table's, in the place of `what`. `none`
@@ -35,15 +47,23 @@ queries through and refuses anything else.
 
 Environment: GH_TOKEN; TABLE_DIFFERENCES.
 """
+import collections
+import contextlib
 import datetime
+import functools
+import importlib.util
 import json
 import os
 import re
+import subprocess
 import sys
+import time
+import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import facts as facts_mod  # noqa: E402  the one reader of GitHub
+import receipts  # noqa: E402  the board's format, and its reads and writes
 import settings  # noqa: E402  decision_engine()
 import step_table  # noqa: E402  the table
 
@@ -131,10 +151,389 @@ def beside_command(argv):
     return 0
 
 
+# --- the item's key `steps` ------------------------------------------------------------
+
+class Board:
+    """The item's board, for its key `steps` alone: read and written as
+    receipts.py does (write_board), the rest of the comment as it is."""
+
+    def __init__(self, repo, number, kind, nap):
+        self.at, self.kind, self.nap, self.body = (repo, number), kind, nap, ""
+        self.reader = receipts.board_reader(repo, number)
+
+    def read(self, check=False):
+        cid, self.body, at = self.reader(check)
+        return cid, self.body, at
+
+    def state(self):
+        """What the board holds; HandEdited when a person changed it."""
+        found, intact = receipts.parse_state(self.read()[1])
+        if not intact:
+            raise receipts.HandEdited("the board's state was edited by hand: nothing is carried out")
+        return found
+
+    def steps(self):
+        found = self.state().get("steps")
+        return found if isinstance(found, dict) else {}
+
+    def text(self, state):
+        block = receipts.state_block(state)
+        if receipts.STATE_RE.search(self.body):
+            return receipts.STATE_RE.sub(lambda _: block, self.body, count=1)
+        if self.body:
+            return f"{self.body}\n{block}"
+        if self.kind == step_table.PULL:
+            return receipts.pr_board_text(state)
+        # receipts.py draws the rest of an issue's with its next write.
+        return f"{receipts.BOARD}\n**The issue's board**\n\n{receipts.AI}\n{block}"
+
+    def change(self, holds, key):
+        """KEY (None: off) in the place of `steps`, where HOLDS says so of
+        what is there at that moment. Gives what is there then."""
+        def changes(state):
+            there = state.get("steps") if isinstance(state.get("steps"), dict) else {}
+            return {"steps": key} if holds(there) else {}
+        found = receipts.write_board(self.read, lambda cid, text: receipts.put_board(*self.at, cid, text), self.text, changes, nap=self.nap).get("steps")
+        return found if isinstance(found, dict) else {}
+
+
+# --- which step ----------------------------------------------------------------------------
+
+LIMIT = 3
+LATER = datetime.timedelta(days=3650)  # past any longest time
+
+
+def head_of(facts):
+    """The head as the table compares it with the key's."""
+    return (facts["head"].get("value") if isinstance(facts.get("head"), dict) else None) or None
+
+
+def with_board(facts):
+    """FACTS, with a board that is not there yet as it will be once the key is
+    on it: writing the key must not make the facts another's."""
+    board = facts.get("board")
+    return {**facts, "board": {**board, "value": "intact"}} if isinstance(board, dict) and board.get("state") == "yes" else facts
+
+
+def of_these(key, facts):
+    """Whether KEY was written for this head and these facts."""
+    return bool(key) and (key.get("head") or None) == head_of(facts) and key.get("facts") == step_table.digest(facts)
+
+
+def ladder(facts, waits, now):
+    """The steps the table gives for these facts, in order, as if each were
+    carried out and nothing changed: [decide()'s answers]."""
+    now, key, out = step_table.when_of(now), {}, []
+    for _ in range(2 * len(step_table.STEPS)):
+        got = step_table.decide(facts, waits, key, now)
+        # A wait this long after the last one, or after a step, has no end.
+        if got["step"] in ("none", "ask") or (got["step"] == "wait" and key):
+            break
+        if got["step"] != "wait":
+            out.append(got)
+        key = {"step": got["step"], "head": head_of(facts), "facts": step_table.digest(facts), "at": facts_mod.stamp(now)}
+        now += LATER
+    return out
+
+
+def next_step(facts, waits, key, engine, now):
+    """decide()'s answer, with what only the key tells: a step that failed is
+    taken again, and one taken LIMIT times is a person's to look at."""
+    got = step_table.decide(facts, waits, key, now)
+    if not of_these(key, facts) or key.get("step") in (*IDLE, "ask", None) or key.get("asked") == key["facts"]:
+        return got
+    if key.get("engine") == engine and isinstance(key.get("times"), int) and key["times"] >= LIMIT:
+        # What the step was to change, as the table says it right after.
+        after = step_table.decide(facts, waits, {**key, "at": facts_mod.stamp(now)}, now)
+        return step_table.given("ask", f"`{key['step']}` was taken {key['times']} times for the same facts, and nothing changed", fact=after["fact"], since=key.get("at"))
+    if key.get("by") is None:
+        return next((one for one in ladder(facts, waits, now) if one["step"] == key["step"]), got)
+    return got
+
+
+def tried(facts, waits, key, now):
+    """What was tried for these facts, in order: [(step, why, KEY where it is
+    the key's own step, else None)]."""
+    if not of_these(key, facts) or key.get("step") in (*IDLE, "ask", None):
+        return []
+    out = []
+    for one in ladder(facts, waits, now):
+        out.append((one["step"], one["why"], key if one["step"] == key["step"] else None))
+        if out[-1][2]:
+            return out
+    return [(key["step"], None, key)]
+
+
+# --- what carries each step ----------------------------------------------------------------------
+
+Item = collections.namedtuple("Item", "repo number kind head facts said gh")
+
+
+class NotDone(RuntimeError):
+    """The step was not carried out, and why."""
+
+
+@functools.lru_cache(maxsize=1)
+def autopilot():
+    """autopilot.py, whose functions carry the steps out: loaded only then."""
+    import autopilot as found
+    return found
+
+
+@functools.lru_cache(maxsize=1)
+def engine_ref():
+    """The engine's commit, as the merge decision writes it on a board."""
+    spec = importlib.util.spec_from_file_location("merge_method", os.path.join(HERE, "merge-method.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.engine_ref()
+
+
+def value_of(item, name):
+    fact = item.facts.get(name)
+    return fact.get("value") if isinstance(fact, dict) and fact.get("state") in ("yes", "no") else None
+
+
+def state_of(item, name):
+    return (item.facts.get(name) or {}).get("state")
+
+
+def issue_of(item):
+    """The issue the work is of: the item, or the one it closes."""
+    if item.kind == step_table.ISSUE:
+        return item.number
+    closes = value_of(item, "closes")
+    found = next((n for n in closes if isinstance(n, int)), None) if isinstance(closes, list) else None
+    if found is None:
+        raise NotDone("it closes no issue of its repository, so no run can be asked for")
+    return found
+
+
+def pr_board(item):
+    state, intact = autopilot().board_state(item.repo, item.number, "pr")
+    if not intact:
+        raise NotDone("its board was edited by hand")
+    return state
+
+
+def carry_start(item):
+    autopilot().ask_continue(item.repo, issue_of(item))
+
+
+def carry_round(item):
+    ap, issue, why = autopilot(), issue_of(item), item.said["why"]
+    if why == "drop":
+        done, what = ap.queue_answer(item.repo, item.number, issue, ap.org.BOT)
+        if not done:
+            raise NotDone(what)
+        return
+    more = {}
+    if why == "conflict":
+        more = {"catchup": True}
+    elif why == "checks":
+        more = {"red_checks": [{"check": str(name)} for name in value_of(item, "checks_green") or []], "red_checks_head": item.head, "red_checks_log": None}
+    ap.ask_continue(item.repo, issue, **more)
+
+
+def carry_update(item):
+    autopilot().gh("api", "-X", "PUT", f"repos/{item.repo}/pulls/{item.number}/update-branch", "-f", f"expected_head_sha={item.head}")
+
+
+def carry_run_check(item):
+    """The checks at its head that can run again; a workflow its base
+    requires that has no run, or that GitHub could not start."""
+    ap = autopilot()
+    if state_of(item, "required_started") != "no":
+        base = ap.pr_json(item.repo, item.number, "baseRefName").get("baseRefName") or ""
+        notes = []
+        steps = ap.head_check_steps(*ap.read_head_checks(item.repo, item.head, base, notes=notes), notes, board=pr_board(item))
+        again = [one for one in steps if one.get("step") == "rerun"]
+        if again:
+            failed = ap.head_checks_apply(item.repo, item.number, None, item.head, again)
+            if failed:
+                raise NotDone(f"GitHub did not run again: {', '.join(map(str, failed))}")
+            return
+        if state_of(item, "required_started") == "yes":
+            raise NotDone("no check at its head can run again")
+    if ap.sweep_required_start(item.repo, only=item.number):
+        raise NotDone("a workflow its base requires could not be started")
+
+
+def carry_review(item):
+    ap = autopilot()
+    body = ap.pr_json(item.repo, item.number, "body").get("body") or ""
+    # Forced: the table says once, not the board's `rereview`.
+    if not ap.rereview_apply(item.repo, item.number, item.head, body, pr_board(item), force=True):
+        raise NotDone("the review was not asked for")
+
+
+def carry_respec(item):
+    """Of an issue: its pull request's run writes the Spec's seal again."""
+    ap, found = autopilot(), value_of(item, "pull_request")
+    number = next((one["item"] for one in found or [] if one.get("autopilot") and isinstance(one.get("item"), int)), None)
+    head = number and facts_mod.read_head(item.repo, number, item.gh)
+    if not head:
+        raise NotDone("its pull request, or that one's head, could not be read")
+    board, intact = ap.board_state(item.repo, number, "pr")
+    if not intact:
+        raise NotDone("its pull request's board was edited by hand")
+    ap.respec_apply(item.repo, number, head, board, item.number, [facts_mod.CONTINUE] if state_of(item, "continue_asked") == "yes" else [])
+
+
+def carry_decide(item):
+    status, detail = autopilot().decision_redo(item.repo, item.number, item.head)
+    if status != "rerun":
+        raise NotDone(detail or "no finished run at its head holds the merge decision")
+
+
+def script(name, args, env):
+    """What one of the engine's scripts printed."""
+    ran = subprocess.run([sys.executable, os.path.join(HERE, name), *args], env=env, capture_output=True, text=True)
+    if ran.returncode != 0:
+        raise NotDone(f"{name}: {facts_mod.short(ran.stderr or ran.stdout) or ran.returncode}")
+    return ran.stdout
+
+
+def carry_enqueue(item):
+    """The merge, tied to the head the table decided on, as queue_back does."""
+    base = autopilot().pr_json(item.repo, item.number, "baseRefName").get("baseRefName") or ""
+    env = {**os.environ, "GITHUB_REPOSITORY": item.repo, "PR": str(item.number)}
+    body = script("credits.py", ["body", item.repo, str(item.number)], env)
+    script("merge-method.py", ["merge"], {**env, "HEAD": item.head, "BODY": body, "BASE_REF": base})
+
+
+def carry_seal(item):
+    done, why = autopilot().seal_recover(item.repo, item.number)
+    if not done:
+        raise NotDone(why)
+
+
+def comment(item, text):
+    ap = autopilot()
+    ap.gh("api", "-X", "POST", f"repos/{item.repo}/issues/{item.number}/comments", "-f", f"body={text}\n\n{ap.AI_LINE}")
+
+
+def carry_unaccept(item):
+    ap = autopilot()
+    ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--remove-label", facts_mod.ACCEPTED)
+    try:
+        comment(item, f"`{facts_mod.ACCEPTED}` came off: {ap.inline_text(item.said['reason'])}. Whoever decides here adds it again once they read it.")
+    except RuntimeError as err:
+        print(f"::warning::#{item.number}: `{facts_mod.ACCEPTED}` came off, and why could not be said ({facts_mod.short(err)}).")
+
+
+CARRIERS = {
+    "start": carry_start,
+    "round": carry_round,
+    "update": carry_update,
+    "run-check": carry_run_check,
+    "review": carry_review,
+    "respec": carry_respec,
+    "decide": carry_decide,
+    "enqueue": carry_enqueue,
+    "seal": carry_seal,
+    "unaccept": carry_unaccept,
+}
+ASKED = "<!-- dx-step-ask -->"
+
+
+def question(item, done, plain):
+    """The one comment that asks a person: what was tried for these facts,
+    and what is missing. PLAIN makes GitHub's own text inert."""
+    lines = []
+    for step, why, key in done:
+        name = f"`{step}`{f' ({why})' if why else ''}"
+        if key is None:
+            lines.append(f"- {name}: carried out, and nothing changed.")
+        else:
+            times = key.get("times") if isinstance(key.get("times"), int) else 1
+            ended = "the last time it could not be carried out" if key.get("by") is None else "nothing changed"
+            lines.append(f"- {name}: {'once' if times == 1 else f'{times} times'}, since {plain(key.get('at'))}: {ended}.")
+    name = item.said["fact"]
+    fact = item.facts.get(name) or {}
+    detail = plain(step_table.words(fact.get("value")))
+    missing = f"`{name}`, since {plain(item.said['since'])}" if item.said["since"] else f"`{name}`"
+    needs = facts_mod.FACTS[name].says.split("; ")[0] if name in facts_mod.FACTS else ""
+    return (f"{ASKED}\n**The engine has nothing left to try here, and asks a person, once.** {plain(item.said['reason'])}.\n\n"
+            + ("What it tried while the facts said the same:\n\n" + "\n".join(lines) if lines else "Nothing it does changes this, so it tried nothing.")
+            + f"\n\n**What it waits on:** {missing}: {plain(needs)}. It says `{fact.get('state')}` now{f' ({detail})' if detail else ''}.\n\n"
+            f"**Next:** put that right, then take `{facts_mod.NEEDS_HUMAN}` off. The engine goes on by itself once this, or anything else it reads of the item, changes.")
+
+
+def ask_person(item, done):
+    """`ask`: one comment, and `needs-human`. The comment is the question: a
+    label that could not be added asks nobody again."""
+    ap = autopilot()
+    comment(item, question(item, done, lambda text: ap.inline_text(text, 400)))
+    try:
+        if item.kind == step_table.ISSUE:
+            ap.gh("issue", "edit", str(item.number), "--repo", item.repo, "--add-label", facts_mod.NEEDS_HUMAN)
+        else:
+            ap.gh("pr", "edit", str(item.number), "--repo", item.repo, "--add-label", facts_mod.NEEDS_HUMAN)
+    except RuntimeError as err:
+        print(f"::warning::#{item.number}: a person was asked, and `{facts_mod.NEEDS_HUMAN}` could not be added ({facts_mod.short(err)}).")
+
 # --- the step, carried out -----------------------------------------------------------
+
+
+# What a read or a write of a board raises.
+FAULTS = (RuntimeError, ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError)
+
 
 def answered(step, done, reason):
     return {"step": step, "done": done, "reason": facts_mod.short(reason, 400)}
+
+
+def run_item(repo, number, gh, now, engine, nap=None):
+    """The item's one next step, carried out or not: {step, done, reason}."""
+    nap, waits, number = nap or time.sleep, facts_mod.waits(), int(number)
+    facts = with_board(facts_mod.read_item(repo, number, gh, now))
+    kind, head = step_table.kind_of(facts), head_of(facts)
+    board = Board(repo, number, kind, nap)
+    try:
+        was = board.steps()
+        said = next_step(facts, waits, was, engine, now)
+        step, reason, me = said["step"], said["reason"], uuid.uuid4().hex
+        key = {"step": step, "head": head, "engine": engine, "facts": step_table.digest(facts), "times": 1, "at": facts_mod.stamp(now), "by": me,
+               "asked": was.get("asked")}
+        if step == "none":
+            return answered(step, False, reason)
+        if step == "wait":
+            # Never in the place of a step that was tried for these facts.
+            if not of_these(was, facts):
+                board.change(lambda there: there == was, key)
+            return answered(step, False, reason)
+        if of_these(was, facts) and (was.get("step"), was.get("engine")) == (step, engine) and isinstance(was.get("times"), int):
+            key.update(times=was["times"] + 1, at=was.get("at"))
+        if step == "ask":
+            key["asked"] = key["facts"]
+        # The claim: the key as it was when the step was decided, or none. One
+        # that another run wrote since, for this step or a newer one, wins.
+        if board.change(lambda there: there == was, key).get("by") != me:
+            return answered(step, False, "another run of the same item has its step")
+    except FAULTS as err:
+        return answered("none", False, f"its board could not be read or written: {err}")
+
+    def leave(other):
+        """OTHER in the place of this run's key, while it is this run's."""
+        try:
+            board.change(lambda there: there.get("by") == me, other or None)
+            return ""
+        except FAULTS as err:
+            return f"; its board still says it was taken ({facts_mod.short(err)})"
+    item = Item(repo, number, kind, head, facts, said, gh)
+    try:
+        # What the carriers print is the run's log; the answer is alone on stdout.
+        with contextlib.redirect_stdout(sys.stderr):
+            if step == "ask":
+                ask_person(item, tried(facts, waits, was, now))
+            else:
+                CARRIERS[step](item)
+    except Exception as err:  # noqa: BLE001  whatever stopped it, it was not carried out
+        # A step is taken again by the next call, up to LIMIT; a question that
+        # was not written was not asked.
+        return answered(step, False, f"it could not be carried out: {err}{leave(was if step == 'ask' else {**key, 'by': None})}")
+    return answered(step, True, reason)
 
 
 def run_command(repo, number):
@@ -142,7 +541,7 @@ def run_command(repo, number):
     engine = settings.decision_engine(repo)
     if engine != "table":
         return answered("none", False, f"`decision-engine` of {repo} is `{engine}`: the table carries out nothing there")
-    return answered("none", False, "the table's steps are not carried out yet (#1984)")
+    return run_item(repo, number, facts_mod.run_gh, clock(), engine_ref())
 
 
 # --- the self-test ---------------------------------------------------------------------
@@ -160,6 +559,19 @@ def self_test():
           [agree(t, s) for t, s in (({"what": "continue"}, "round"), ({"what": ""}, "wait"), ({"what": "dropped"}, "none"), ({"step": "wait"}, "none"), ({"step": "seal"}, "seal"))], [True] * 5)
     check("another answer, and a word that is not known",
           [agree(t, s) for t, s in (({"what": "update"}, "round"), ({"what": ""}, "ask"), ({"what": "?"}, "wait"), ({"step": "?"}, "none"))], [False] * 4)
+    check("every step but the ones that do nothing, and the question, has its carrier", sorted(set(step_table.STEPS) - set(CARRIERS)), ["ask", "none", "wait"])
+    now, waits = "2026-01-02T03:04:05Z", facts_mod.waits()
+    # An issue whose own row starts it, then its continue that nothing took.
+    free = {name: step_table.fact_that(name, asked[0], now) for name, asked in step_table.ROWS[step_table.ISSUE][-1].when.items()}
+    taken = {**free, "continue_asked": facts_mod.said("yes", "ann", now, now)}
+    held = {**free, "held": facts_mod.said("yes", "ann", now, now)}
+    check("the table's own steps, in order, for the same facts", [[one["step"] for one in ladder(f, waits, now)] for f in (free, taken, held, {})], [["start"], ["start"], [], []])
+
+    def key(**more):
+        return {"step": "start", "head": None, "engine": "e", "facts": step_table.digest(free), "times": 1, "at": now, "by": "x", "asked": None, **more}
+    check("a step carried out is waited for, one that failed is taken again, at three a person is asked, and asked once",
+          [next_step(free, waits, k, "e", now)["step"] for k in (key(), key(by=None, times=2), key(times=3), key(times=3, asked=step_table.digest(free)))], ["wait", "start", "ask", "wait"])
+    check("another engine counts from one again", next_step(free, waits, key(by=None, times=3), "f", now)["step"], "start")
     print("step_run self-test:", "FAIL" if failed else "ok")
     return 1 if failed else 0
 

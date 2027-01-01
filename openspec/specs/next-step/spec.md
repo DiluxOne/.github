@@ -157,6 +157,29 @@ In a repository whose `decision-engine` is `compare`, the hourly sweep SHALL ask
 - **THEN** it says so, and GitHub is not called
 - **TEST** tests/workflows/test_table_compare.py::test_c4_the_carrier_does_nothing_where_the_table_does_not_decide
 
+### Requirement: A step taken three times with nothing changed is a person's
+In a repository whose `decision-engine` is `table`, a step the table gives SHALL be written on the item's board before it is carried out. One that failed SHALL be taken again by the next call. At three times for the same head, the same facts and the same engine, whoever wrote them, or when the table has nothing left to try, a person SHALL be asked once: `needs-human`, and one comment that names what was tried, how many times and since when, and the fact that is missing. A question that could not be written SHALL count as not asked.
+
+#### Scenario: The same step fails three times
+- **WHEN** a step fails at each of three calls, and the facts say the same
+- **THEN** the next call asks a person with what was tried, and the calls after it wait
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_a_step_that_fails_three_times_asks_a_person_once_with_what_was_tried
+
+#### Scenario: Something changed in between
+- **WHEN** the head, a fact or the engine is another one than those the three were for
+- **THEN** the step is taken, and counts from one
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_what_changed_counts_from_one_again
+
+#### Scenario: The question is not written
+- **WHEN** GitHub refuses the comment
+- **THEN** the board says what it said before, and the next call asks
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_a_question_that_could_not_be_written_was_not_asked
+
+#### Scenario: The steps of the table end
+- **WHEN** each of the table's steps for a fact was carried out and nothing changed
+- **THEN** the question names each one, in order
+- **TEST** tests/workflows/test_table_one_step.py::test_c7_the_question_names_every_step_of_the_tables_own
+
 ### Requirement: The table is one of the engine's controls
 A change to the table, to the script that carries its step out, to the facts, to their boundary or to the longest times SHALL be judged at its merge as a change to the engine's controls: the second review is asked for it by name.
 
