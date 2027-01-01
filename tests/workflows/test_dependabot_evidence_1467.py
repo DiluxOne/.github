@@ -4,8 +4,9 @@ blocking, a second review when a reason holds, the required checks green.
 A major, a type that cannot be read, a commit that is not Dependabot's and
 a bump that changes the engine's controls stay a person's, and
 DiluxOne/.github's own are decided as before. #1943: a Composer bump whose
-commit names no update type is typed from composer.json at the base. The
-steps run as written,
+commit names no update type is typed from composer.json at the base. #1963:
+an npm bump of a dependency only the lock names is typed from its
+package-lock.json at the base. The steps run as written,
 with the real `dependabot-decide` and `second-asked`, gh and git stood in."""
 import importlib.util
 import json
@@ -106,14 +107,15 @@ def comments(first=ALL_NO, second=None):
     return out
 
 
-def gh(commits, files, said, labels=("dependencies",), unread="", pushes=None, composer=None):
+def gh(commits, files, said, labels=("dependencies",), unread="", pushes=None, composer=None, locks=None):
     """gh for a Dependabot pull request: jq answers what --jq asks. UNREAD:
     the call that names it fails. COMPOSER: composer.json at the base, and
-    only there."""
+    only there. LOCKS: {the path as the URL has it: the lock there}, as well."""
     q = 'q=.; prev=""; for a in "$@"; do [ "$prev" = --jq ] && q=$a; prev=$a; done\n'
     give = lambda v: f"printf '%s' {shlex.quote(json.dumps(v))} | jq -r \"$q\""
     broken = f"  *{unread}*) echo 'HTTP 502' >&2; exit 1 ;;\n" if unread else ""
     manifest = f"  *' repos/{PRODUCT}/contents/composer.json?ref={BASE} '*) printf '%s' {shlex.quote(composer)} ;;\n" if composer else ""
+    manifest += "".join(f"  *' repos/{PRODUCT}/contents/{p}?ref={BASE} '*) printf '%s' {shlex.quote(t)} ;;\n" for p, t in (locks or {}).items())
     return (q + 'case "$*" in\n' + broken + manifest +
             f"  *'/pulls/9/commits'*) {give(commits)} ;;\n"
             f"  *'/activity?'*) {give([push()] if pushes is None else pushes)} ;;\n"
@@ -135,7 +137,7 @@ YQ = ('case "$*" in\n'
       "  *has*) echo true ;;\n  *) echo ;;\nesac")
 
 
-def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", pushes=None, composer=None, **env):
+def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", pushes=None, composer=None, locks=None, **env):
     """auto-merge.yml's decision on a Dependabot pull request, run."""
     s = next((s for _, s in steps_of("auto-merge.yml", "decide") if s.get("id") == "dependabot"), None)
     assert s, "auto-merge.yml has no step that decides a Dependabot pull request"
@@ -145,7 +147,7 @@ def decision(tmp_path, commits=None, files=LOCK, said=None, unread="", pushes=No
         (scripts / name).write_text(FAKE, encoding="utf-8")
     ran = run(s, tmp_path, central=False,
               stubs={"gh": gh([commit(MINOR, PATCH)] if commits is None else commits, files, comments() if said is None else said, unread=unread,
-                               pushes=pushes, composer=composer),
+                               pushes=pushes, composer=composer, locks=locks),
                      "git": 'case "$1" in clone) mkdir -p "${@: -1}" ;; esac', "sleep": ":", "yq": YQ},
               env={"GITHUB_REPOSITORY": PRODUCT, "DX_BOT_LOGIN": BOT, "PR": "9", "HEAD": HEAD, "BASE": BASE, "BASE_REF": "main", "HEAD_REF": "dependabot/npm_and_yarn/x", "TITLE": "build(deps): bump",
                    "GH_TOKEN": "t", "CHECKS_TOKEN": "t", "DX_AUTOPILOT": "", "SWITCH": "true", "TRUSTED": "true", "BLOCKING": "false",
@@ -474,6 +476,135 @@ def test_1943_the_step_reads_the_manifest_at_the_base_and_merges_a_minor(tmp_pat
     assert merged(ran) == [] and "no known type" in person_for(ran)[0]
     ran = decision(tmp_path / "base", commits=[bare(("vimeo/psalm", "7.54.0"))], files=files, composer=PSALM, BASE="")
     assert merged(ran) == [] and "no known type" in person_for(ran)[0]
+
+
+# --- #1963: an npm bump of a dependency only the lock names -----------------
+def indirect(*deps, kind="indirect", typed=()):
+    """Dependabot's commit for DEPS (name, version) of KIND with no update
+    type, and one more dependency per type of TYPED."""
+    rows = "".join(f'- dependency-name: "{n}"\n  dependency-version: {v}\n  dependency-type: {kind}\n' for n, v in deps)
+    rows += "".join(f"- dependency-name: typed-{i}\n  dependency-version: 1.2.3\n  dependency-type: indirect\n  update-type: {t}\n" for i, t in enumerate(typed))
+    return commit(text=f"build(deps-dev): bump x\n\n---\nupdated-dependencies:\n{rows}...\n")
+
+
+def lock(packages=None, **installed):
+    """A package-lock.json, parsed: INSTALLED at the top, and PACKAGES."""
+    return {"lockfileVersion": 3, "packages": {"": {"name": "p", "version": "1.0.0"}, **{f"node_modules/{n}": {"version": v} for n, v in installed.items()}, **(packages or {})}}
+
+
+def locked(version, *locks, name="minimatch"):
+    return ap.dependabot_lock_type(name, version, list(locks))
+
+
+def from_lock(commits, files=("package-lock.json",), text=None, pushes=None):
+    reader = Reader(json.dumps(lock(minimatch="11.0.12", glob="10.2.0")) if text is None else text)
+    return ap.dependabot_update(commits, HEAD, [push()] if pushes is None else pushes, reader, list(files)), reader.asked
+
+
+@pytest.mark.parametrize("old, new, want", [
+    ("11.0.12", "11.0.31", PATCH), ("11.0.9", "11.1.0", MINOR), ("10.2.0", "11.0.31", MAJOR), ("0.1.0", "0.2.0", MINOR), ("0.0.1", "0.0.2", PATCH), ("0.9.0", "1.0.0", MAJOR),
+    ("9.0.0", "10.0.0", MAJOR)])
+def test_1963_the_type_is_told_from_the_installed_version(old, new, want):
+    assert locked(new, lock(minimatch=old)) == want
+
+
+def test_1963_the_highest_type_of_every_installed_copy_decides():
+    nested = lambda v: {"node_modules/glob/node_modules/minimatch": {"version": v}}
+    assert locked("11.0.31", lock(nested("11.0.12"), minimatch="11.0.13")) == PATCH
+    assert locked("11.0.31", lock(nested("3.1.2"), minimatch="11.0.12")) == MAJOR
+    # One already there says nothing; one above is still a copy of another major.
+    assert locked("11.0.31", lock(nested("11.0.31"), minimatch="11.0.12")) == PATCH
+    assert locked("11.0.31", lock(nested("12.0.0"), minimatch="11.0.12")) == MAJOR
+    # In another changed lock, and under a workspace.
+    assert locked("11.0.31", lock(minimatch="11.0.12"), lock(minimatch="10.0.0")) == MAJOR
+    assert locked("11.0.31", lock(minimatch="11.0.12"), lock(glob="10.0.0")) == PATCH
+    assert locked("11.0.31", lock({"packages/a/node_modules/minimatch": {"version": "11.0.12"}})) == PATCH
+
+
+def test_1963_a_copy_is_told_by_its_whole_name():
+    scoped = lock({"node_modules/@scope/minimatch": {"version": "10.0.0"}}, minimatch="11.0.12")
+    assert locked("11.0.31", scoped) == PATCH
+    assert locked("11.0.31", scoped, name="@scope/minimatch") == MAJOR
+    # An alias is the package it installs, not its folder.
+    alias = lock({"node_modules/old": {"name": "minimatch", "version": "3.1.2"}}, minimatch="11.0.12")
+    assert locked("11.0.31", alias) == MAJOR and locked("11.0.31", alias, name="old") == ""
+    # A workspace's own folder is not an installed copy.
+    assert locked("11.0.31", lock({"minimatch": {"version": "11.0.12"}, "packages/minimatch": {"name": "minimatch", "version": "11.0.12"}})) == ""
+
+
+@pytest.mark.parametrize("locks", [
+    [], [None], [[]], [{}], [{"lockfileVersion": 1, "dependencies": {"minimatch": {"version": "11.0.12"}}}], [{"packages": []}], [lock()], [lock(minimatch="11.0.12"), None],
+    [lock(minimatch="11.0.31")], [lock(minimatch="11.0.32")], [lock(minimatch="11.0.31-rc.1")], [lock(minimatch=None)], [lock(minimatch=11)], [lock(minimatch="11.0")],
+    [lock({"node_modules/minimatch": None})], [lock({"node_modules/minimatch": {"resolved": "packages/minimatch", "link": True}})],
+    [lock({"node_modules/glob/node_modules/minimatch": {"version": "git+ssh://x"}}, minimatch="11.0.12")]])
+def test_1963_a_lock_that_does_not_say_it_is_unknown(locks):
+    assert locked("11.0.31", *locks) == ""
+
+
+@pytest.mark.parametrize("version", ["11.0.31-rc.1", "11.0", "11.0.31.1", "v11.0.31", "11.0.31\n", "^11.0.31", "", "1." * 2 + "9" * 5000, 11.1, None])
+def test_1963_a_version_that_is_not_three_numbers_is_unknown(version):
+    assert locked(version, lock(minimatch="11.0.12")) == ""
+
+
+def test_1963_a_name_that_is_not_text_is_unknown():
+    for name in (None, "", 7, ["minimatch"]):
+        assert locked("11.0.31", lock(minimatch="11.0.12"), name=name) == ""
+
+
+def test_1963_the_group_decides_as_before_from_the_lock_alone():
+    patch, major, missing = ("minimatch", "11.0.31"), ("glob", "11.0.0"), ("@scope/gone", "1.0.1")
+    assert from_lock([indirect(patch)]) == ((PATCH, ""), ["package-lock.json"])
+    assert from_lock([indirect(patch, typed=[MINOR])])[0] == (MINOR, "")
+    assert from_lock([indirect(patch, major)]) == ((MAJOR, ""), ["package-lock.json"])
+    # One unknown is a person's, named inert (no mention), and hides no major.
+    got, why = from_lock([indirect(patch, missing)])[0]
+    assert got == "" and "`@scope/gone`" in why, why
+    assert from_lock([indirect(major, missing)])[0] == (MAJOR, "")
+    # Each changed lock once, a package.json's none.
+    assert from_lock([indirect(patch)], ["a/package-lock.json", "a/package.json", "b/package-lock.json"]) == ((PATCH, ""), ["a/package-lock.json", "b/package-lock.json"])
+
+
+def test_1963_only_an_indirect_npm_bump_with_no_type_reads_the_lock():
+    bump = ("minimatch", "11.0.31")
+    for files in ([], ["package-lock.json", "src/x.js"], ["package-lock.json", "composer.lock"], ["my-package-lock.json"], ["package.json"]):
+        got, asked = from_lock([indirect(bump)], files)
+        assert got[0] == "" and got[1] and "package-lock.json" not in asked, files
+    got, asked = from_lock([indirect(bump, kind="direct:production")])
+    assert got == ("", "a dependency it updates has no known type") and asked == ["composer.json"]
+    assert from_lock([indirect(typed=[PATCH])]) == ((PATCH, ""), [])
+    for odd in ("version-update:semver-tiny", ""):
+        got, asked = from_lock([indirect(typed=[odd])])
+        assert got[0] == "" and got[1] and asked == [], odd
+
+
+def test_1963_a_lock_that_cannot_be_read_or_parsed_is_unknown():
+    for text in (RuntimeError("HTTP 502"), "", "{", "null", "[" * 200000):
+        got, asked = from_lock([indirect(("minimatch", "11.0.31"))], text=text)
+        assert got[0] == "" and "`minimatch`" in got[1] and asked == ["package-lock.json"]
+
+
+def test_1963_an_untrusted_commit_or_push_is_refused_before_the_lock_is_read():
+    good = indirect(("minimatch", "11.0.31"))
+    for commits, pushes in (([dict(good, author={"login": "someone"})], None), ([dict(good, committer={"login": "someone"})], None), ([good], [push("someone")]), ([good], [])):
+        got, asked = from_lock(commits, pushes=pushes)
+        assert got[0] == "" and got[1] and asked == [], got
+
+
+def test_1963_the_step_reads_each_lock_at_the_base(tmp_path):
+    one, bump = ["package-lock.json"], [indirect(("minimatch", "11.0.31"))]
+    at = lambda v: json.dumps(lock(minimatch=v))
+    ran = decision(tmp_path / "patch", commits=bump, files=one, locks={"package-lock.json": at("11.0.12")})
+    assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
+    ran = decision(tmp_path / "major", commits=bump, files=one, locks={"package-lock.json": at("10.2.0")})
+    assert merged(ran) == [] and "major version" in person_for(ran)[0]
+    # A path is quoted: what it holds never moves the read off the base.
+    ran = decision(tmp_path / "quoted", commits=bump, files=["a b?ref=x/package-lock.json"], locks={"a%20b%3Fref%3Dx/package-lock.json": at("11.0.12")})
+    assert len(merged(ran)) == 1 and person_for(ran) == [], ran.stdout
+    # One lock of two not there, or no base to read it at: a person's.
+    ran = decision(tmp_path / "none", commits=bump, files=one + ["b/package-lock.json"], locks={"package-lock.json": at("11.0.12")})
+    assert merged(ran) == [] and "could not be read" in person_for(ran)[0] and "`minimatch`" in person_for(ran)[0]
+    ran = decision(tmp_path / "base", commits=bump, files=one, locks={"package-lock.json": at("11.0.12")}, BASE="")
+    assert merged(ran) == [] and "could not be read" in person_for(ran)[0]
 
 
 def test_c4_no_permission_is_widened():

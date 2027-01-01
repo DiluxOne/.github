@@ -163,7 +163,10 @@ name: Auto-merge
 # second review and the reason's test when a reason holds, and the required
 # checks, which GitHub waits for. Its update type is read from Dependabot's
 # own commits, each one signed by GitHub, on a branch only Dependabot
-# pushed to, never from the pull request's text. A person merges a major, a
+# pushed to, never from the pull request's text; one they leave out is
+# worked out from the version they name and what the base commit has: its
+# composer.json (#1943) or, for an npm dependency only the lock names
+# (`dependency-type: indirect`), its package-lock.json (#1963). A person merges a major, a
 # type that cannot be read, a commit or a push that is not Dependabot's, and a change to a workflow or to the engine's controls;
 # nothing is ever pushed to its branch, so what is missing is a person's
 # too, named on the board. With DX_AUTOPILOT off, and in DiluxOne/.github,
@@ -1258,7 +1261,8 @@ jobs:
 
       # Dependabot's pull request of a product (#1467), decided on evidence
       # as the autopilot's is (scripts/autopilot.py dependabot-decide, the
-      # header): its type from its own signed commits, read from GitHub's
+      # header): its type from its own signed commits, and the base's
+      # manifest or lock when they name none (BASE, FILES), read from GitHub's
       # API with the token this job already has. Nothing of the pull request
       # runs here: git objects are only read. Exit 2, not decided here (the
       # autopilot is off): the usual decision below. A read that fails

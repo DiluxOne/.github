@@ -189,7 +189,8 @@
                              commits, and PUSHES, its branch's activity, one
                              JSON per line, and decide's files; a bump with
                              no update type is read against composer.json at
-                             BASE, #1943);
+                             BASE, #1943, or, for an npm dependency only the
+                             lock names, its package-lock.json there, #1963);
                              prints why; exit 0 when it may, 1 when a person
                              merges it, 2 when it is not decided here
   autopilot.py inputs MODE   what the agent reads, written to DX_IO by a job
@@ -10969,6 +10970,10 @@ UPDATE_TYPES = ("version-update:semver-major", "version-update:semver-minor", "v
 UPDATE_BLOCK = re.compile(r"^---\n(updated-dependencies:\n.*?)^\.\.\.$", re.M | re.S)
 # Where a Composer dependency's requirement is read, at the base (#1943).
 COMPOSER_MANIFEST = "composer.json"
+# Where the installed version of an npm dependency only the lock names is
+# read, at the base, and the files such a bump may change (#1963).
+NPM_LOCK = "package-lock.json"
+NPM_FILES = (NPM_LOCK, "package.json")
 PLAIN_VERSION = r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,3}"
 
 
@@ -10998,13 +11003,45 @@ def composer_update_type(name, version, manifest_text):
     if not start or not to:
         return ""
     old, new = (([int(n) for n in v.split(".")] + [0] * 3)[:4] for v in (start[1], to[0]))
-    if new <= old:
-        return ""
+    return bump_type(old, new) if new > old else ""
+
+
+def bump_type(old, new):
+    """The type of UPDATE_TYPES between two versions, each a list of
+    numbers: the first that differs says it, by its position. Pure."""
     major, minor, patch = UPDATE_TYPES
     return major if new[0] != old[0] else minor if new[1] != old[1] else patch
 
 
-def dependabot_update(commits, head, pushes, manifest=None):
+def dependabot_lock_type(name, version, locks):
+    """The type of UPDATE_TYPES of an npm dependency only the lock names,
+    whose commit names none (#1963): VERSION, the one Dependabot's block
+    says, against every copy of NAME installed in LOCKS, the package-lock.json
+    files of the base commit, parsed. A copy is an entry of `packages` under
+    a `node_modules/`, by its own `name` (an alias) or else its folder's.
+    Copies at several versions: the highest type among them, so a doubt goes
+    to a person. "" when it cannot be told: no lock or one not read or with
+    no `packages` (lockfileVersion 1), NAME in none, VERSION or a copy's that
+    is not X.Y.Z (a prerelease, a link), or no copy below VERSION. Pure."""
+    numbers = lambda v: [int(n) for n in v.split(".")] if isinstance(v, str) and re.fullmatch(r"[0-9]{1,9}(?:\.[0-9]{1,9}){2}", v) else None
+    new, copies = numbers(version), []
+    if not isinstance(name, str) or not name or not new:
+        return ""
+    for lock in locks or []:
+        packages = lock.get("packages") if isinstance(lock, dict) else None
+        if not isinstance(packages, dict):
+            return ""
+        for key, entry in packages.items():
+            folder = ("/" + key).rpartition("/node_modules/")
+            entry = entry if isinstance(entry, dict) else {}
+            if folder[1] and (entry.get("name") or folder[2]) == name:
+                copies.append(numbers(entry.get("version")))
+    if None in copies or not any(old < new for old in copies):
+        return ""
+    return min((bump_type(old, new) for old in copies if old != new), key=UPDATE_TYPES.index)
+
+
+def dependabot_update(commits, head, pushes, manifest=None, files=()):
     """(update type, why not) of Dependabot's pull request (#1467): the
     highest of UPDATE_TYPES its COMMITS (GitHub's list of the pull
     request's) name in the block Dependabot writes in its commit's message,
@@ -11020,7 +11057,11 @@ def dependabot_update(commits, head, pushes, manifest=None):
     Composer commits, #1943) gets composer_update_type's, from the
     composer.json MANIFEST reads (a path to its text at the base commit):
     asked once, only then and only after every check above; none, or one
-    that fails, leaves its type unknown. Pure but for MANIFEST."""
+    that fails, leaves its type unknown. One that is `dependency-type:
+    indirect` (only the lock names it, #1963) gets dependabot_lock_type's
+    instead, from each package-lock.json of FILES (the pull request's), read
+    the same way, when FILES are all a package-lock.json or a package.json.
+    Pure but for MANIFEST."""
     commits = commits if isinstance(commits, list) else []
     if not commits or not all(isinstance(c, dict) for c in commits) or commits[-1].get("sha") != head:
         return "", "its commits could not be read at its head"
@@ -11045,18 +11086,27 @@ def dependabot_update(commits, head, pushes, manifest=None):
         if not isinstance(rows, list) or not rows:
             return "", "its commit does not name what it updates"
         rows_read += rows
-    text = None
-    if manifest and any(isinstance(r, dict) and "update-type" not in r for r in rows_read):
+
+    def at_base(path, parse=str):
         try:
-            text = manifest(COMPOSER_MANIFEST)
-        except Exception:  # noqa: BLE001  a manifest that cannot be read is an unknown type, a person's
-            text = None
+            return parse(manifest(path))
+        except Exception:  # noqa: BLE001  a file that cannot be read is an unknown type, a person's
+            return None
+
+    untyped = [r for r in rows_read if isinstance(r, dict) and "update-type" not in r]
+    npm = bool(files) and all(f.rsplit("/", 1)[-1] in NPM_FILES for f in files)
+    locked = [r for r in untyped if npm and r.get("dependency-type") == "indirect"]
+    text = at_base(COMPOSER_MANIFEST) if manifest and len(locked) < len(untyped) else None
+    locks = [at_base(f, json.loads) for f in dict.fromkeys(files) if f.rsplit("/", 1)[-1] == NPM_LOCK] if manifest and locked else []
     found = [None if not isinstance(r, dict) else r["update-type"] if "update-type" in r
+             else dependabot_lock_type(r.get("dependency-name"), r.get("dependency-version"), locks) if r in locked
              else composer_update_type(r.get("dependency-name"), r.get("dependency-version"), text) for r in rows_read]
     if UPDATE_TYPES[0] in found:
         return UPDATE_TYPES[0], ""
     if any(t not in UPDATE_TYPES for t in found):
-        return "", "a dependency it updates has no known type"
+        unread = next((r for r, t in zip(rows_read, found) if t == "" and r in locked), None)
+        return "", (f"the type of {code_span(unread.get('dependency-name'))}, which only the lock names, could not be told from the lock at the base"
+                    if unread else "a dependency it updates has no known type")
     return next(t for t in UPDATE_TYPES if t in found), ""
 
 
@@ -15899,6 +15949,16 @@ Clamp the value in Sum::add.
     dbare["commit"]["message"] = drow(minor).replace(f"update-type: {minor}", "dependency-version: 7.54.0").replace("name: a", "name: a/b")
     check("#1943 C1 dependabot_update: a bump with no type is read from the base's manifest, unknown with none",
           [dependabot_update([dbare], dhead, [dpush()], m)[0] for m in (lambda path: '{"require": {"a/b": "^7.53.0"}}', lambda path: {}[path], None)], [minor, "", ""])
+    # #1963: an npm dependency only the lock names, from the base's lock.
+    dlock = lambda *versions: {"packages": {"": {"version": "1.0.0"}, **{f"{'node_modules/x/' * i}node_modules/a": {"version": v} for i, v in enumerate(versions)}}}
+    check("#1963 C1 dependabot_lock_type: against the installed copies, the highest type of them; unknown when one cannot be compared",
+          [dependabot_lock_type("a", "11.0.31", locks) for locks in ([dlock("11.0.12")], [dlock("10.2.0")], [dlock("11.0.12", "3.1.2")], [dlock("11.0.31")],
+                                                                      [dlock("11.0.12", "11.0.13-rc.1")], [dlock("11.0.12"), None], [dlock()], [])],
+          [patch, major, major, "", "", "", "", ""])
+    dind = dcommit(minor)
+    dind["commit"]["message"] = drow(minor).replace(f"update-type: {minor}", "dependency-version: 11.0.31\n  dependency-type: indirect")
+    check("#1963 C1 dependabot_update: an indirect npm bump is read from the base's lock, only when it changes npm's files alone",
+          [dependabot_update([dind], dhead, [dpush()], lambda path: json.dumps(dlock("11.0.12")), f)[0] for f in (["package-lock.json"], ["package-lock.json", "x.js"], [])], [patch, "", ""])
     ddec = lambda t=minor, files=("package.json",), reasons=(), second=None, p=dpol, widening=(): dependabot_decide(
         p, t, list(files), list(widening), [], [], "false", "true", list(reasons), second, "", required_checks=["CI"], head_sha=dhead)
     check("#1467 C1 dependabot_decide: a minor or a patch with nothing held merges", (ddec()[:2], ddec(patch)[:2]), ((True, True), (True, True)))
@@ -25596,9 +25656,10 @@ def main(argv):
         base = os.environ.get("BASE", "")
         # #1943: read at the base commit, never at the head the pull request
         # writes; with no base, no reader (an empty ref is the default branch).
-        at_base = lambda path: gh("api", f"repos/{repo}/contents/{path}?ref={base}", "-H", "Accept: application/vnd.github.raw")
+        # A lock's path is the pull request's text (#1963): quoted.
+        at_base = lambda path: gh("api", f"repos/{repo}/contents/{urllib.parse.quote(path)}?ref={base}", "-H", "Accept: application/vnd.github.raw")
         update_type, update_why = dependabot_update(read_json_lines(os.environ.get("COMMITS") or ""), os.environ.get("HEAD", ""),
-                                                      read_json_lines(os.environ.get("PUSHES") or ""), at_base if base else None)
+                                                      read_json_lines(os.environ.get("PUSHES") or ""), at_base if base else None, read_lines("FILES"))
         checks = check_evidence(os.environ, repo)
         handled, ok, why = dependabot_decide(
             pol, update_type, read_lines("FILES"), read_lines("WIDENING") if os.environ.get("WIDENING") else ["unknown"], read_lines("PR_LABELS"),
