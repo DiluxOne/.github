@@ -45,6 +45,10 @@ Not now (`not_now`): a step that must wait for what no fact says. The key
     DX_AUTOPILOT off;
   - a start of an issue that the core's queue, a release, its parts or the
     fix of its reproduction have;
+  - a start of an issue whose dependencies are not settled: a mark of #1347
+    that is not its relation yet, a relation that is not the sealed one, a
+    blocker that is closed and not done (its release is not out), or any of
+    them unread. One whose blocker asks whoever decides goes on: its run asks;
   - taking `accepted` off for a PRD that is not the sealed one, while the
     acceptance's own job may still write the seal.
 
@@ -103,6 +107,7 @@ import uuid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import depends  # noqa: E402  the issue's relation, and its words
 import facts as facts_mod  # noqa: E402  the one reader of GitHub
 import receipts  # noqa: E402  the board's format, and its reads and writes
 import settings  # noqa: E402  decision_engine()
@@ -636,6 +641,28 @@ def elsewhere(item, board):
     return "it is a release: its own pass starts it" if release else ""
 
 
+G1 = "<!-- dx-g1 -->"  # the check of the PRD, where #1347 wrote its marks
+
+
+def unsettled(item):
+    """Why a start waits for the issue's dependencies, where the fact
+    `blocked` says none: it reads GitHub's relation alone, which says nothing
+    of a mark the sweep could not turn into one (depends.py migrate), nor of
+    a change it could not undo (depends.py guard)."""
+    if item.kind != step_table.ISSUE or item.said["step"] != "start":
+        return ""
+    try:
+        said = [body for _, body in receipts.bot_comments(item.repo, item.number) if body.startswith(G1)]
+        marks = depends.marks(said[-1], item.repo) if said else []
+        if marks:
+            return f"it depends on {', '.join(depends.short(one, item.repo) for one in marks)}, which is not its relation yet"
+        left = autopilot().blockers(item.repo, item.number)
+    except FAULTS as err:
+        return f"its dependencies could not be read ({facts_mod.short(err)})"
+    # Closed as not planned, or reverted: the run it asks for asks who decides.
+    return "" if not left or any(one.get("ask") for one in left) else depends.wait_words(left, item.repo)[1]
+
+
 def seal_to_come(item, waits, now, at):
     """Why `accepted` stays on an issue whose acceptor decides here, and whose
     last seal is of another text: an acceptance again meets the old one first."""
@@ -649,7 +676,8 @@ def seal_to_come(item, waits, now, at):
 def not_now(item, board, waits, now, at, use):
     """Why the step is not carried out now, for what no fact says; "" when it
     is. NotDone: it cannot be, which is a try that failed."""
-    return (seal_to_come(item, waits, now, at) or elsewhere(item, board) or over_capacity(item, use) or issue_holds(item, now) or busy(item))
+    return (seal_to_come(item, waits, now, at) or elsewhere(item, board) or over_capacity(item, use) or unsettled(item) or issue_holds(item, now)
+            or busy(item))
 
 
 # --- what would be taken for ever ------------------------------------------------------------
@@ -825,10 +853,11 @@ def no_fact_of(today, state):
     """Whether TODAY's answer comes of what no fact says: on a pull request, a
     person's answer, a round that was lost, ended silently or was asked for by
     a refusal, a Spec to seal again, and what is left to do in a draft; on an
-    issue, whether the policy lets it start, the core's queue and its parts."""
+    issue, whether the policy lets it start, the core's queue, its parts and
+    what `unsettled` says of its dependencies."""
     pr = state.get("pr")
     if not isinstance(pr, dict):
-        return (state.get("may_start") or [True])[0] is not True or today.get("for") in ("core", "parts")
+        return (state.get("may_start") or [True])[0] is not True or today.get("for") in ("core", "parts", "dependency")
     return bool(pr.get("draft", True) or pr.get("answered") or pr.get("lost_round") or pr.get("description_mismatch")
                 or any(pr.get(key) and pr[key] == pr.get("head") for key in ("silent_retry", "refusal_fix_head", "respec_head")))
 

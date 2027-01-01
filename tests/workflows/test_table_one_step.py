@@ -21,7 +21,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from fake_github import FakeGitHub, board_comment, issue, pull, repository, review_comment, seals, sha  # noqa: E402
+from fake_github import FakeGitHub, board_comment, comment, issue, pull, repository, review_comment, seals, sha  # noqa: E402
 
 REPO, BODY, ENGINE = "o/r", "### Problem\n\nx\n", "e" * 40
 START = datetime.datetime(2026, 12, 31, 12, tzinfo=datetime.timezone.utc)
@@ -70,7 +70,7 @@ class Item:
             gh=lambda *args, **more: self.gh(list(args)), ask_continue=self.ask_continue, runs_busy=lambda repo, n: self.busy, autopilot_runs_in_use=lambda repo: self.in_use,
             pr_json=lambda *args: {"body": "x", "baseRefName": "main"}, board_state=lambda repo, n, kind="issue": (self.fake.board(repo, n), True),
             set_board=lambda repo, n, kind="issue", **keys: self.fake.set_board(repo, n, **keys), rereview_apply=said("review", True), decision_redo=said("decide", ("rerun", "7")),
-            seal_recover=said("seal", (True, "sealed")))
+            seal_recover=said("seal", (True, "sealed")), blockers=lambda repo, n: [])
         monkeypatch.setattr(self.mod, "autopilot", lambda: self.ap)
 
     def ask_continue(self, repo, number, **board):
@@ -491,6 +491,46 @@ def test_so_is_a_release(monkeypatch):
         raise RuntimeError("HTTP 502")
     monkeypatch.setattr(item.mod.receipts, "item_labels", unread)
     assert left_alone(item, item.run(), "start", "could not be read")
+
+
+MARK = "<!-- dx-g1 -->\n<!-- dx-depends: #7 -->\n**Issue complete (G1):** it depends on #7.\n"
+
+
+def test_a_start_waits_while_a_mark_is_not_its_relation(monkeypatch):
+    """Only the bot's last G1 comment says it: a person's text holds nothing."""
+    item = accepted(monkeypatch)
+    comments = item.fake.item(REPO, 1)["comments"]
+    comments.append(item.fake._comment(comment(MARK)))
+    assert left_alone(item, item.run(), "start", "#7", "relation")
+    comments.append(item.fake._comment(comment("<!-- dx-g1 -->\n**Issue complete (G1):** it depends on #7.\n")))
+    comments.append(item.fake._comment(comment(MARK, by="boss")))
+    assert item.run()["done"] is True and item.asked == [(1, {})]
+
+
+@pytest.mark.parametrize("why,says", [("changed", "changed since its acceptance"), ("release", "no published release"), ("unreadable", "could not be read")])
+def test_a_start_waits_for_what_the_relations_reader_says(monkeypatch, why, says):
+    """The fact `blocked` says neither that the relation is not the sealed
+    one, nor that a closed blocker is not out yet."""
+    item = accepted(monkeypatch)
+    item.ap.blockers = lambda repo, number: [{"ref": "" if why == "changed" else "o/x#7", "why": why, "name": "its dependencies" if why == "changed" else "o/x#7"}]
+    assert left_alone(item, item.run(), "start", says)
+    item.ap.blockers = lambda repo, number: []
+    assert item.run()["done"] is True
+
+
+def test_a_start_waits_while_its_relation_cannot_be_read(monkeypatch):
+    def unread(repo, number):
+        raise RuntimeError("HTTP 502")
+    item = accepted(monkeypatch)
+    item.ap.blockers = unread
+    assert left_alone(item, item.run(), "start", "could not be read")
+
+
+def test_a_blocker_that_asks_who_decides_is_left_to_the_run_that_asks(monkeypatch):
+    """Held here, nobody would ever be asked whether it goes on without it."""
+    item = accepted(monkeypatch)
+    item.ap.blockers = lambda repo, number: [{"ref": "o/r#7", "why": "reverted", "name": "#7", "ask": "o/r#7"}]
+    assert item.run()["done"] is True and item.asked == [(1, {})]
 
 
 def test_an_issue_github_had_not_linked_is_still_its_own(monkeypatch):

@@ -204,7 +204,7 @@ In a repository whose `decision-engine` is `table`, the hourly sweep, the review
 - **TEST** tests/workflows/test_table_switch.py::test_c12_each_of_the_ten_runs_again
 
 ### Requirement: A step waits for what no fact says
-Where the table decides, a step SHALL not be carried out, SHALL not count as a try and SHALL ask nobody while the pull request's issue is not accepted by who decides, or that could not be read; while a run of that issue is queued or in progress; while no place is left to start one; or while another pass has the issue's start. Bringing a branch up to date SHALL not wait for the acceptance.
+Where the table decides, a step SHALL not be carried out, SHALL not count as a try and SHALL ask nobody while the pull request's issue is not accepted by who decides, or that could not be read; while a run of that issue is queued or in progress; while no place is left to start one; while another pass has the issue's start; or while the issue's dependencies are not settled: one that could not be written as GitHub's relation, a relation that is not the sealed one, a blocker closed and not done, or any of them unread. Bringing a branch up to date SHALL not wait for the acceptance.
 
 #### Scenario: Who accepted the issue could not be read
 - **WHEN** an `accepted` was added and who added it could not be read
@@ -222,6 +222,13 @@ Where the table decides, a step SHALL not be carried out, SHALL not count as a t
 - **WHEN** the autopilot's runs in use fill the caps of `autopilot-capacity`, those the same sweep started counted
 - **THEN** the start waits
 - **TEST** tests/workflows/test_table_one_step.py::test_a_start_waits_for_a_place_and_one_sweep_counts_those_it_started
+
+#### Scenario: A dependency could not be written or guarded
+- **WHEN** the sweep could not write an issue's dependency as GitHub's relation, or could not put back the sealed one
+- **THEN** the issue is not started, in that sweep or in a later one, until it is settled
+- **TEST** tests/workflows/test_table_flow.py::test_a_relation_that_could_not_be_written_starts_nothing_in_the_same_sweep
+- **TEST** tests/workflows/test_table_flow.py::test_a_relation_that_could_not_be_guarded_starts_nothing_in_the_same_sweep
+- **TEST** tests/workflows/test_table_one_step.py::test_a_start_waits_for_what_the_relations_reader_says
 
 ### Requirement: A step taken three times with nothing changed is a person's
 A step that failed SHALL be taken again by the next call of `step_run.py run`. At three times for the same head, facts and engine, or when the table has nothing left to try, a person SHALL be asked once: `needs-human`, and one comment that names what was tried, how many times and since when, and the fact that is missing. A question that could not be written SHALL count as not asked.

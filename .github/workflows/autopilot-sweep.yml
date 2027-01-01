@@ -1809,7 +1809,9 @@ jobs:
             fi
             # #2030: at `decision-engine: table` the next step starts it, when
             # its facts say so. What no fact says is done here: its parts,
-            # above, and the relation its acceptance sealed (#1363).
+            # above, and the relation its acceptance sealed (#1363). One that
+            # could not be written or guarded holds its start there too:
+            # step_run.py reads the mark and the seal again (`unsettled`).
             if [ "$table" = true ]; then
               on=(env GITHUB_REPOSITORY="$repo" NUMBER="$n"); relation || true
               continue

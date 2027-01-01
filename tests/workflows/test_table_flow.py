@@ -19,7 +19,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from fake_github import board_comment, comment, issue, pull, review_comment, seals, sha  # noqa: E402
-from test_table_one_step import BODY, MERGES, REPO, START, Item, running  # noqa: E402
+from test_table_one_step import BODY, MARK, MERGES, REPO, START, Item, running  # noqa: E402
+import test_table_switch as switch  # noqa: E402
 
 FIELDS = yaml.safe_load((ROOT / "tests/table/retired.yml").read_text(encoding="utf-8"))["fields"]
 ENGINE_OF_THEN = "d" * 40
@@ -195,10 +196,55 @@ def test_c6_an_edit_starts_an_issue_when_its_facts_do(monkeypatch, capsys):
     assert ask(edit_state())["action"] == "wait", "who accepted it could not be read: nothing starts"
 
 
+def test_c6_an_edit_starts_nothing_over_a_dependency_no_fact_says(monkeypatch, capsys):
+    """The relation is not the sealed one: `blocked` says no, today's reader says it."""
+    item = old(monkeypatch, closed="2026-12-31T00:00:00Z")
+    state = edit_state()
+    state["issue"]["blocked_by"] = [{"ref": "", "why": "changed", "name": "its dependencies"}]
+    said = next_step(monkeypatch, capsys, item, state, number=1)
+    assert (said["action"], said["for"]) == ("wait", "dependency")
+
+
 def test_c6_the_two_callers_name_the_item():
     import steps
     assert 'STEP_ITEM="$PR" python3 .dx-central/scripts/autopilot.py next-step' in steps.step("autopilot.yml", "what", job="prep")["run"]
     assert 'STEP_ITEM="$NUMBER" python3 .dx-central/scripts/autopilot.py next-step' in steps.step("issue-triage.yml", "step", job="edit-start")["run"]
+
+
+# --- a start and its dependencies -----------------------------------------------------------------
+
+def test_a_relation_that_could_not_be_written_starts_nothing_in_the_same_sweep(tmp_path, monkeypatch, capsys):
+    """The sweep's two steps, one after the other, on an accepted issue whose
+    blocker is only a mark of #1347 in its G1 comment (#1363 C9)."""
+    item = Item(monkeypatch, issue(1, labels=["accepted"], body=BODY, comments=[comment(MARK)]), [issue(7)], seals=seals(1, BODY))
+    # "Start a missed one": GitHub refuses the link, and the mark stays.
+    ran = switch.start(tmp_path / "refused", monkeypatch, "table", G1=MARK, EXIT="2")
+    assert ran.code == 0 and [c[0] for c in ran.of("depends.py")] == ["migrate"] and switch.writes(ran) == [], ran.stdout + ran.stderr
+    assert "its #1347 marks could not be written as its relation; it is not started" in ran.stdout
+    # "Carry out the table's step": what the warning says is so, hour after hour.
+    for after in (0, 60, 50000):
+        assert item.sweep(after) == 0
+        assert f"{REPO}#1: start, not carried out: not now: " in capsys.readouterr().out
+    assert item.asked == item.questions == [] and item.key == {}
+    # Written by a later sweep: the relation holds it, until #7 is done.
+    one = item.fake.item(REPO, 1)
+    one["comments"][0]["body"] = MARK.replace("<!-- dx-depends: #7 -->\n", "")
+    one["blocked_by"] = [{"number": 7}]
+    assert item.sweep(50060) == 0 and item.asked == [] and item.key["step"] == "wait"
+    one["blocked_by"] = [{"number": 7, "closed": True, "reason": "COMPLETED"}]
+    assert item.sweep(50120) == 0 and item.asked == [(1, {})]
+
+
+def test_a_relation_that_could_not_be_guarded_starts_nothing_in_the_same_sweep(tmp_path, monkeypatch):
+    item = Item(monkeypatch, issue(1, labels=["accepted"], body=BODY), seals=seals(1, BODY))
+    ran = switch.start(tmp_path, monkeypatch, "table", EXIT="2")
+    assert ran.code == 0 and [c[0] for c in ran.of("depends.py")] == ["guard"] and "could not be guarded; its start waits" in ran.stdout, ran.stdout + ran.stderr
+    # Somebody who does not decide here took a blocker off, and it could not be put back.
+    item.ap.blockers = lambda repo, number: [{"ref": "", "why": "changed", "name": "its dependencies"}]
+    for after in (0, 60):
+        assert item.sweep(after) == 0 and item.asked == item.questions == [] and item.key == {}
+    item.ap.blockers = lambda repo, number: []
+    assert item.sweep(120) == 0 and item.asked == [(1, {})]
 
 
 # --- the whole flow -------------------------------------------------------------------------------
