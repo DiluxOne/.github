@@ -1,13 +1,16 @@
 """#2029 C7 and C13: scripts/step_run.py carries out the table's step. A step
 that was taken three times for the same facts asks a person, once, with what
 was tried. Of two events of one item at once, one step is carried out; and a
-decision whose head has moved carries out none."""
+decision whose head has moved carries out none. #2030: what no fact says and
+still holds a step back, the jobs that call it from the pull request's own
+pipeline, and the hourly sweep over a whole repository."""
 import copy
 import datetime
 import functools
 import importlib.util
 import inspect
 import json
+import re
 import sys
 import threading
 import time
@@ -44,17 +47,35 @@ def autopilot():
 
 class Item:
     """An item of a GitHub that is a world in memory, and what is done to it:
-    `acts` holds each update of a branch, with the head it is tied to."""
+    `acts` holds each update of a branch, with the head it is tied to;
+    `asked` each continue, [(issue, what goes on its board)], `done` each
+    other carrier of autopilot.py and of the engine's scripts. `busy` and
+    `in_use` are the autopilot runs of the issue, and of the repository."""
 
     def __init__(self, monkeypatch, item, others=(), **more):
         self.mod, self.number, self.acts, self.refuse, self.lock = step_run(), item["number"], [], set(), threading.RLock()
+        self.asked, self.done, self.busy, self.in_use = [], [], [], 0
         self.fake = FakeGitHub({REPO: repository(items=[item, *others], **more)})
         monkeypatch.setattr(self.mod.receipts, "gh", lambda *args, data=None: json.loads(self.gh(["api", *args])))
         monkeypatch.setattr(self.mod.receipts, "bot_comments", lambda repo, n: [
             (c["id"], c["body"]) for c in json.loads(self.gh(["api", f"repos/{repo}/issues/{n}/comments"])) if c["user"]["type"] == "Bot"])
-        real = autopilot()
-        self.ap = types.SimpleNamespace(**{n: getattr(real, n) for n in ("AI_LINE", "inline_text", "org")}, gh=lambda *args, **more: self.gh(list(args)))
+        monkeypatch.setattr(self.mod.receipts, "item_labels", lambda repo, n: self.fake.labels(repo, n))
+        monkeypatch.setattr(self.mod, "script", lambda name, args, env: self.done.append((name, args[0], env["PR"])) or "a body")
+        for name in ("DX_AUTOPILOT", "ORG_IN_USE", "GITHUB_RUN_ID", "REPO_AUTONOMY", "ORG_AUTONOMY"):
+            monkeypatch.delenv(name, raising=False)
+        real, said = autopilot(), lambda name, answer: lambda repo, n, *args, **more: self.done.append((name, n)) or answer
+        self.ap = types.SimpleNamespace(
+            **{n: getattr(real, n) for n in ("AI_LINE", "inline_text", "org", "split_has_parts", "capacity_applies", "capacity_in_force", "capacity_wait", "infra_retries_of",
+                                             "INFRA_RETRIES", "MODEL_WHO")},
+            gh=lambda *args, **more: self.gh(list(args)), ask_continue=self.ask_continue, runs_busy=lambda repo, n: self.busy, autopilot_runs_in_use=lambda repo: self.in_use,
+            pr_json=lambda *args: {"body": "x", "baseRefName": "main"}, board_state=lambda repo, n, kind="issue": (self.fake.board(repo, n), True),
+            set_board=lambda repo, n, kind="issue", **keys: self.fake.set_board(repo, n, **keys), rereview_apply=said("review", True), decision_redo=said("decide", ("rerun", "7")),
+            seal_recover=said("seal", (True, "sealed")))
         monkeypatch.setattr(self.mod, "autopilot", lambda: self.ap)
+
+    def ask_continue(self, repo, number, **board):
+        self.asked.append((number, board))
+        self.fake.set_label(repo, number, self.mod.facts_mod.CONTINUE, by="dilux-bot[bot]")
 
     def gh(self, args, input=None):
         with self.lock:
@@ -67,9 +88,13 @@ class Item:
                 raise RuntimeError("gh: Bad Gateway (HTTP 502)")
             return self.fake.gh(args, input)
 
-    def run(self, after=0, engine=ENGINE, nap=lambda seconds: None):
+    def run(self, after=0, engine=ENGINE, nap=lambda seconds: None, number=None, **more):
         """The command, AFTER so many minutes."""
-        return self.mod.run_item(REPO, self.number, self.gh, START + datetime.timedelta(minutes=after), engine, nap=nap)
+        return self.mod.run_item(REPO, number or self.number, self.gh, START + datetime.timedelta(minutes=after), engine, nap=nap, **more)
+
+    def sweep(self, after=0):
+        """(exit code of the hourly sweep, AFTER so many minutes.)"""
+        return self.mod.sweep(REPO, self.gh, lambda: START + datetime.timedelta(minutes=after), ENGINE, nap=lambda seconds: None)
 
     def facts(self, after=0):
         return self.mod.as_the_key(self.mod.facts_mod.read_item(REPO, self.number, self.gh, START + datetime.timedelta(minutes=after)))
@@ -200,15 +225,11 @@ def test_c7_a_label_that_could_not_be_added_asks_nobody_twice(monkeypatch):
 
 def test_c7_the_question_names_every_step_of_the_tables_own(monkeypatch):
     """A review that blocks: a round, then the review again, then a person."""
-    item = Item(monkeypatch, pull(2, labels=["autopilot"], closes=[1], comments=[review_comment(sha(2), blocking=True)]), [issue(1)])
-    asked = []
-    item.ap.ask_continue = lambda repo, number, **board: asked.append((number, board))
-    item.ap.pr_json = lambda *args: {"body": "x"}
-    item.ap.board_state = lambda repo, number, kind: (item.fake.board(repo, number), True)
-    item.ap.rereview_apply = lambda *args, **more: True
+    item = Item(monkeypatch, pull(2, labels=["autopilot"], closes=[1], comments=[review_comment(sha(2), blocking=True)]),
+                [issue(1, labels=["accepted"], body=BODY)], seals=seals(1, BODY))
     steps = [item.run(after=after) for after in (0, 200, 400, 600)]
     assert [(s["step"], s["done"]) for s in steps] == [("round", True), ("review", True), ("ask", True), ("wait", False)], steps
-    assert asked == [(1, {})] and len(item.questions) == 1
+    assert item.asked == [(1, {})] and len(item.questions) == 1
     text = item.questions[0]
     assert text.index("`round` (review)") < text.index("`review`: once, since 2026-12-31T15:20:00Z") and "`review`, since" in text
 
@@ -383,6 +404,181 @@ def test_c13_a_board_that_cannot_be_written_carries_out_none(monkeypatch):
     monkeypatch.setattr(item.mod.receipts, "put_board", refused)
     said = item.run()
     assert said["done"] is False and "403" in said["reason"] and item.acts == []
+
+
+# --- not now: what no fact says (#2030) ------------------------------------------------------
+
+def accepted(monkeypatch, *others, board=None, **more):
+    """An accepted issue, sealed and free, whose step is `start`."""
+    comments = [board_comment(board)] if board else []
+    return Item(monkeypatch, issue(1, labels=["accepted"], body=BODY, comments=comments, **more), others, seals=seals(1, BODY))
+
+
+def theirs(monkeypatch, **more):
+    """A pull request of that issue, whose step is a round for its conflict."""
+    item = accepted(monkeypatch, pull(2, **{"labels": ["autopilot"], "closes": [1], "merge_state": "DIRTY", **more}))
+    item.number = 2
+    return item
+
+
+def left_alone(item, said, step, *words):
+    """It said STEP is not now, for WORDS; no try is counted, and nobody is asked."""
+    assert (said["step"], said["done"]) == (step, False) and said["reason"].startswith("not now: ") and all(w in said["reason"] for w in words), said
+    assert item.asked == item.acts == item.done == item.questions == [] and item.key == {}
+    return True
+
+
+@pytest.mark.parametrize("step", ["start", "round", "update", "ask"])
+def test_nothing_touches_the_branch_while_a_run_of_its_issue_is_in_progress(monkeypatch, step):
+    item = {"start": lambda: accepted(monkeypatch), "round": lambda: theirs(monkeypatch), "update": lambda: theirs(monkeypatch, merge_state="BEHIND"),
+            "ask": lambda: theirs(monkeypatch, merge_state="CLEAN", queued="2026-12-31T12:00:00Z")}[step]()
+    after = 200 if step == "ask" else 0
+    item.busy = ["77"]
+    assert left_alone(item, item.run(after), step, "#1", "77")
+
+    def unread(repo, number):
+        raise RuntimeError("HTTP 502")
+    runs, item.ap.runs_busy = item.ap.runs_busy, unread
+    assert left_alone(item, item.run(after), step, "could not be read")
+    # The caller's own run is not in its own way.
+    item.ap.runs_busy = runs
+    monkeypatch.setenv("GITHUB_RUN_ID", "77")
+    assert item.run(after)["done"] is True
+
+
+def test_a_start_waits_for_a_place_and_one_sweep_counts_those_it_started(monkeypatch, capsys):
+    cap = autopilot().capacity_in_force()[0]
+    item = accepted(monkeypatch, *[issue(n, labels=["accepted"], body=BODY) for n in range(2, 6)])
+    for n in range(2, 6):
+        item.fake.world[REPO]["seals"].update(seals(n, BODY))
+    item.in_use = cap["per-repo"]
+    assert left_alone(item, item.run(), "start", "capacity")
+    item.in_use = cap["per-repo"] - 1
+    assert item.sweep() == 0 and [n for n, _ in item.asked] == [1] and "capacity" in capsys.readouterr().out
+    item.in_use = 0
+    for raw in ("", str(cap["org"])):
+        monkeypatch.setenv("ORG_IN_USE", raw)
+        said = item.run(number=2)
+        assert said["done"] is False and "capacity" in said["reason"], "the organisation's count, unread or at its cap"
+    monkeypatch.setenv("ORG_IN_USE", "0")
+    assert item.run(number=2)["done"] is True
+
+
+@pytest.mark.parametrize("step", ["start", "round"])
+def test_no_run_is_asked_for_with_the_autopilot_off(monkeypatch, step):
+    item = accepted(monkeypatch) if step == "start" else theirs(monkeypatch)
+    monkeypatch.setenv("DX_AUTOPILOT", "Off")
+    assert left_alone(item, item.run(), step, "DX_AUTOPILOT")
+
+
+@pytest.mark.parametrize("board", [{"core_wait": 7}, {"core_started": "2026-12-31T11:00:00Z"}, {"release_wait": ["x"]}, {"split": {"parts": [{"key": "P1"}]}},
+                                   {"split": {"parts_elsewhere": True}}])
+def test_an_issue_another_pass_has_is_left_to_it(monkeypatch, board):
+    item = accepted(monkeypatch, board=board)
+    assert left_alone(item, item.run(), "start") and item.fake.board(REPO, 1) == board
+
+
+def test_so_is_a_release(monkeypatch):
+    item = accepted(monkeypatch)
+    item.fake.set_label(REPO, 1, "lane:release")
+    assert left_alone(item, item.run(), "start", "release")
+
+    def unread(repo, number):
+        raise RuntimeError("HTTP 502")
+    monkeypatch.setattr(item.mod.receipts, "item_labels", unread)
+    assert left_alone(item, item.run(), "start", "could not be read")
+
+
+def test_an_issue_github_had_not_linked_is_still_its_own(monkeypatch):
+    item = theirs(monkeypatch, closes=[])
+    item.ap.pr_json = lambda *args: {"closingIssuesReferences": [{"number": 1}]}
+    assert item.run()["done"] is True and item.asked == [(1, {"catchup": True})]
+
+
+# --- called from a job of its own pipeline ------------------------------------------------------
+
+def running(*names, **done):
+    return [{"name": n, "status": "IN_PROGRESS", "startedAt": "2026-12-31T11:59:00Z"} for n in names] + [{"name": n.replace("_", " "), "status": "COMPLETED", "conclusion": c} for n, c in done.items()]
+
+
+OWN = ("autopilot-fix / Autopilot (fix) · may it run · #2", "auto-merge / Auto-merge decision", "waiting / What waits on whom")
+DECIDED = board_comment({"decision": "merge", "decision_head": sha(2)}, "PullRequest")
+MERGES = [("credits.py", "body", "2"), ("merge-method.py", "merge", "2")]
+
+
+def test_the_pipelines_own_jobs_that_run_are_not_waited_for(monkeypatch):
+    item = theirs(monkeypatch, merge_state="CLEAN", comments=[review_comment(sha(2)), DECIDED], checks=running(*OWN, unit="SUCCESS"))
+    assert item.run()["step"] == "wait" and item.done == []
+    was = item.key
+    said = item.run(at="merge-decision")
+    assert (said["step"], said["done"]) == ("enqueue", True) and item.done == MERGES and item.key != was
+    # Once they ended, the same facts: the sweep does not take it again.
+    item.fake.item(REPO, 2)["checks"] = [{**c, "status": "COMPLETED", "conclusion": "SUCCESS"} for c in item.fake.item(REPO, 2)["checks"]]
+    assert item.run(after=5)["step"] == "wait" and item.done == MERGES
+
+
+@pytest.mark.parametrize("checks", [running(*OWN, "unit"), running("Auto-merge decision"), running("review / Claude review"), running("a / Merge verdict")])
+def test_any_other_check_that_runs_is(monkeypatch, checks):
+    item = theirs(monkeypatch, merge_state="CLEAN", comments=[review_comment(sha(2)), DECIDED], checks=checks)
+    said = item.run(at="merge-decision")
+    assert (said["step"], said["done"]) == ("wait", False) and "left to the sweep" in said["reason"] and item.done == [] and item.key == {}
+
+
+def test_a_red_one_always_counts(monkeypatch):
+    red = [{"name": "auto-merge / Auto-merge decision", "status": "COMPLETED", "conclusion": "FAILURE"}]
+    item = theirs(monkeypatch, merge_state="CLEAN", comments=[review_comment(sha(2)), DECIDED], checks=[*running(OWN[0]), *red])
+    said = item.run(at="merge-decision")
+    assert (said["step"], said["done"]) == ("decide", False) and item.done == []
+
+
+def test_every_name_of_the_pipelines_jobs_is_one():
+    import yaml
+    names = [str(job["name"]) for path in (ROOT / ".github/workflows").glob("*.yml") for job in yaml.safe_load(path.read_text(encoding="utf-8"))["jobs"].values() if job.get("name")]
+    asked = re.search(r"\(\?:(.*)\)$", step_run().PIPELINE.pattern).group(1)
+    for one in re.split(r"\|(?![^(]*\))", asked):
+        plain = "Autopilot (${{ inputs.mode }}) · may it run · #${{ inputs.issue || inputs.pr }}" if "may it run" in one else one
+        assert plain in names, one
+
+
+def test_the_review_ends_own_steps_alone_are_carried_out(monkeypatch):
+    """A round is the continue it asks for; the decision run again is the sweep's."""
+    item = theirs(monkeypatch, merge_state="CLEAN", comments=[review_comment(sha(2), blocking=True)], checks=running(*OWN, review="SUCCESS"))
+    assert item.run(at="review-end")["done"] is True and item.asked == [(1, {})]
+    item = theirs(monkeypatch, merge_state="CLEAN", comments=[review_comment(sha(2)), board_comment({"decision": "person", "decision_head": sha(2)}, "PullRequest")])
+    said = item.run(at="review-end")
+    assert (said["step"], said["done"]) == ("decide", False) and item.done == [] and item.key == {}
+
+
+# --- the hourly sweep ----------------------------------------------------------------------------
+
+def test_the_sweep_takes_every_item_once_and_a_fault_in_one_stops_no_other(monkeypatch, capsys):
+    item = accepted(monkeypatch, pull(2, labels=["autopilot"], closes=[1], merge_state="BEHIND"), pull(3, labels=["autopilot"], merge_state="BEHIND"), issue(4))
+    real = item.mod.run_item
+
+    def faulty(repo, number, *args, **more):
+        if number == 2:
+            raise AssertionError("a bug")
+        return real(repo, number, *args, **more)
+    monkeypatch.setattr(item.mod, "run_item", faulty)
+    assert item.sweep() == 0 and item.acts == [f"expected_head_sha={sha(3)}"]
+    lines = capsys.readouterr().out.splitlines()
+    assert len([l for l in lines if f"{REPO}#2:" in l and "a bug" in l]) == len([l for l in lines if l.startswith(f"{REPO}#3: update: ")]) == 1
+    assert not [l for l in lines if "#1:" in l or "#4:" in l], "what has no step is not read again"
+
+
+def test_a_repository_whose_items_cannot_be_listed_fails_with_nothing_done(monkeypatch, capsys):
+    item = behind(monkeypatch)
+    item.fake.fail("graphql", "failed")
+    assert item.sweep() == 1 and item.acts == [] and item.key == {} and "::error::" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("engine", ["today", "compare"])
+def test_the_sweep_carries_out_nothing_where_the_table_does_not_decide(monkeypatch, capsys, engine):
+    item = behind(monkeypatch)
+    monkeypatch.setattr(item.mod.settings, "decision_engine", lambda repo: engine)
+    monkeypatch.setattr(item.mod.facts_mod, "run_gh", lambda *args, **more: pytest.fail("GitHub was called"))
+    assert item.mod.main(["sweep", REPO]) == 0 and engine in capsys.readouterr().out
+    assert item.mod.main(["sweep"]) == 2
 
 
 # --- what carries each step ---------------------------------------------------------------

@@ -2,8 +2,9 @@
 beside today's code. Where the two differ on an item, one line of
 table-differences.jsonl says both answers; only today's step is carried out:
 `step_run.py beside` can write nothing on GitHub and never fails the job, the
-sweep's passes act as they did, and nothing calls `step_run.py run`, which
-carries out nothing in a repository that is not at `table`."""
+sweep's passes act as they did, and `step_run.py run`, which carries out
+nothing in a repository that is not at `table`, is called only where the
+setting says so (#2030)."""
 import ast
 import copy
 import importlib.util
@@ -220,10 +221,20 @@ def test_c4_the_carrier_does_nothing_where_the_table_does_not_decide(monkeypatch
     assert (said["step"], said["done"]) == ("none", False) and value in said["reason"]
 
 
-def test_c4_nothing_calls_the_carrier_yet():
+def test_c4_whoever_calls_the_carrier_asks_the_setting_first():
+    """#2030: the switch is there. Each caller names a place it knows, and
+    asks for the setting where it calls, so that only `table` gets there."""
     where = [p for folder in (".github", "workflow-templates", "scripts") for p in (ROOT / folder).rglob("*") if p.is_file() and p.suffix in (".yml", ".yaml", ".sh", ".py")]
-    calls = [str(p) for p in where if p.name != "step_run.py" and re.search(r"step_run\.py[\"',\s]+run\b", p.read_text(encoding="utf-8", errors="replace"))]
-    assert calls == []
+    calls = {p: re.findall(r"step_run\.py[\"',\s]+run\b.*", p.read_text(encoding="utf-8", errors="replace")) for p in where if p.name != "step_run.py"}
+    calls = {p: found for p, found in ((p, [c for c in all_of if "$" in c]) for p, all_of in calls.items()) if found}
+    assert ROOT / "scripts/accept-guard.sh" in calls
+    for path, found in calls.items():
+        text = path.read_text(encoding="utf-8")
+        for call in found:
+            at = re.search(r"--at ([a-z-]+)", call)
+            assert at and at.group(1) in step_run().PLACES, (path, call)
+            before = text[:text.index(call)]
+            assert "settings.py" in before[-1500:] and "decision-engine" in before[-1500:] and "= table" in before[-1500:], (path, call)
     assert "step_run.py beside" in (ROOT / SWEEP).read_text(encoding="utf-8")
 
 
