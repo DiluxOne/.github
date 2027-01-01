@@ -2,9 +2,11 @@
 engine's own step for that fact, each one once; with none left a person is
 asked, once, with the fact that is missing and since when. The board's key
 `steps` is what remembers it, as scripts/step_table.py's header describes it:
-the head, the digest of the facts, when the step was first written, and the
-digest a person was asked about."""
+the head, the digest of the facts, the engine, when the step was first
+written, and the digest a person was asked about. #2059 C5: what another
+engine tried is tried again. C7: a step tried has the time it takes."""
 import datetime
+import json
 import sys
 from pathlib import Path
 
@@ -208,6 +210,62 @@ def test_c9_an_answer_missing_only_now_does_not_count_from_a_step_tried_before(n
         steps, minutes = written(mod, facts, "wait", NOW), limit(name)[0]
         for after, want in ((minutes - 1, "wait"), (minutes, step)):
             assert mod.decide(facts, longest(), steps, NOW + datetime.timedelta(minutes=after))["step"] == want, after
+
+
+@pytest.mark.parametrize("name,value,step", [("decision", ("no", "person"), "decide"), ("review", ("pending",), "review"), ("checks_green", ("no", ["unit"]), "round"),
+                                             ("merge_state", ("no", "behind"), "update")])
+def test_c5_a_step_an_older_engine_tried_is_tried_again_under_a_newer_one(name, value, step):
+    """The same head, the same facts: with the engine that tried it nothing
+    more is done until its time is over; a newer one may mend it, and tries."""
+    mod = table()
+    facts = item(mod, PULL, {name: dict(zip(("state", "value"), value), since=stamp(LONG_AGO))})
+    tried = written(mod, facts, step, NOW - datetime.timedelta(minutes=5))
+    assert tried["engine"] == "e"
+    assert mod.decide(facts, longest(), tried, NOW, "e")["step"] == "wait"
+    assert mod.decide(facts, longest(), tried, NOW)["step"] == "wait", "with no engine told, a step tried is one tried"
+    assert mod.decide(facts, longest(), tried, NOW, "newer")["step"] == step
+    # Written by the newer one now: tried once under it too.
+    assert mod.decide(facts, longest(), {**tried, "engine": "newer"}, NOW, "newer")["step"] == "wait"
+
+
+def test_c5_a_newer_engine_asks_nobody_the_same_again():
+    """A person asked about the same facts is not asked for each release: the
+    newer engine's step is tried, and then it waits."""
+    mod = table()
+    for changed, step in (({"decision": {"state": "no", "value": "person"}}, "decide"), ({"decision": {"state": "pending", "since": stamp(LONG_AGO)}}, "decide"),
+                          ({"dropped": {"state": "yes", "value": {"reason": "manual", "by": "ann"}, "since": stamp(LONG_AGO)}}, None)):
+        facts = item(mod, PULL, changed)
+        asked = written(mod, facts, "ask", LONG_AGO)
+        assert mod.decide(facts, longest(), asked, NOW, "e")["step"] == "wait"
+        got = mod.decide(facts, longest(), asked, NOW, "newer")
+        assert got["step"] == (step or "wait"), got
+        if step:
+            again = {**written(mod, facts, step, LONG_AGO, asked), "engine": "newer"}
+            got = mod.decide(facts, longest(), again, NOW, "newer")
+        assert got["step"] == "wait" and "a person was asked" in got["reason"], got
+
+
+def test_c5_the_command_asks_as_the_engine_it_is_of(tmp_path):
+    mod = table()
+    facts = item(mod, PULL, {"decision": {"state": "no", "value": "person"}})
+    here = mod.facts_mod.engine_commit()
+    (tmp_path / "facts.json").write_text(json.dumps(facts), encoding="utf-8")
+
+    def step(by, *more):
+        (tmp_path / "steps.json").write_text(json.dumps({**written(mod, facts, "decide", NOW), "engine": by}), encoding="utf-8")
+        code, said = mod.decide_command([str(tmp_path / "facts.json"), "--steps", str(tmp_path / "steps.json"), "--now", stamp(NOW), *more], None)
+        return code, json.loads(said)["step"]
+    assert here and [step(here), step("0ld"), step("0ld", "--engine", "0ld")] == [(0, "wait"), (0, "decide"), (0, "wait")]
+
+
+def test_c9_how_many_rounds_are_done_starts_nothing_again():
+    """A round counts itself: only whether one is left is in the digest, or
+    the round after it would look like the first."""
+    mod = table()
+    facts = item(mod, PULL, {"review": {"state": "no", "value": {"risk": "low"}}, "rounds": {"state": "yes", "value": {"done": 1, "cap": 5}}})
+    after = {**facts, "rounds": fact("yes", {"done": 2, "cap": 5}), "runs": fact("yes", {"done": 4, "cap": 5})}
+    assert mod.decide(after, longest(), written(mod, facts, "round", LONG_AGO), NOW)["step"] == "review"
+    assert mod.digest({**after, "rounds": fact("no", {"done": 5, "cap": 5})}) != mod.digest(after)
 
 
 def test_c9_when_it_was_read_and_why_a_read_failed_start_nothing_again():

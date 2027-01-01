@@ -7,7 +7,7 @@ What is to be done next for an issue or a pull request is one answer, read from 
 ## Requirements
 
 ### Requirement: The step comes from the item's facts alone
-`decide(facts, waits, steps, now)` SHALL give the one next step of an item: the step of the first row of its kind in `ROWS` whose facts all answer as the row asks, and, for a round, why. It SHALL read nothing but what it is given, and write nothing.
+`decide(facts, waits, steps, now, engine)` SHALL give the one next step of an item: the step of the first row of its kind in `ROWS` whose facts all answer as the row asks, and, for a round, why. It SHALL read nothing but what it is given, and write nothing.
 
 #### Scenario: The state of a known bug
 - **GIVEN** the state of a bug recorded in `tests/table/bugs.yml`, whose facts tell it from any other's
@@ -96,6 +96,18 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** the head moved, or a fact says something else, after a step was tried or a person was asked
 - **THEN** the table starts again from the row's own step
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_what_changed_since_starts_again
+
+#### Scenario: A newer engine asks
+- **GIVEN** a step tried at this head, with the same facts, by another commit of the engine
+- **WHEN** the table is asked under a newer one
+- **THEN** that step may be given again, and a person already asked about those facts is not asked again
+- **TEST** tests/workflows/test_table_past_longest.py::test_c5_a_step_an_older_engine_tried_is_tried_again_under_a_newer_one
+- **TEST** tests/workflows/test_table_past_longest.py::test_c5_a_newer_engine_asks_nobody_the_same_again
+
+#### Scenario: A round only counted itself
+- **WHEN** what changed since a step is how many runs or rounds are done, with one still left
+- **THEN** the step is one tried, and the table gives the next
+- **TEST** tests/workflows/test_table_past_longest.py::test_c9_how_many_rounds_are_done_starts_nothing_again
 
 #### Scenario: An answer is missing only now
 - **GIVEN** a step tried at this head long ago, and facts that say something else since
