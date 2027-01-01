@@ -191,3 +191,16 @@ def test_c4_only_the_runners_whole_line_counts():
         for own in (line, AT + line):
             assert ap.spec_timeout(f"before\r\n{own}\r\nafter") == own, own
     assert ap.spec_timeout("") == "" and ap.spec_timeout(None) == ""
+
+
+def test_c5_infra_class_knows_the_runners_line_with_and_without_a_name():
+    ap = autopilot()
+    for line in (CUT, AT + CUT, "##[error]The action 'Claude works' has timed out after 120 minutes."):
+        assert ap.infra_class(line) == "step timeout", line
+    assert ap.infra_class("##[error]curl: (28) Operation timed out") == ""
+
+
+def test_c5_the_retry_keeps_the_class_on_the_board(tmp_path, monkeypatch):
+    w = World(tmp_path, monkeypatch, 3)
+    w.end()
+    assert (w.board().get("infra_retry") or {}).get("why") == "step timeout"

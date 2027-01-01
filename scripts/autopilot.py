@@ -3333,8 +3333,9 @@ def infra_plan(run_attempt, matched):
 # to a person.
 INFRA_RETRIES = 3
 INFRA_RETRY_MINUTES = 60
-# A step cancelled by its own timeout-minutes, and GitHub's 502, 503, 504.
-STEP_TIMEOUT = re.compile(r"has timed out after \d+ minutes?|The action .* has timed out", re.I)
+# A step cancelled by its own timeout-minutes, named by the runner or not
+# (#2095), and GitHub's 502, 503, 504.
+STEP_TIMEOUT = re.compile(r"has timed out after \d+ minutes?|The action (?:.* )?has timed out", re.I)
 GITHUB_5XX = re.compile(r"\bHTTP[ /]*(?:1\.[01] |2 )?(?:502|503|504)\b|\b(?:502|503|504) (?:Bad Gateway|Service Unavailable|Gateway Time-?out)\b", re.I)
 
 
@@ -16768,6 +16769,9 @@ Clamp the value in Sum::add.
                                            "##[error]The action 'Claude writes the Spec' has timed out after 20 minutes.",
                                            '{"text": "##[error]The action has timed out."}', "##[error]curl: (28) Operation timed out", "The action has timed out.", None)],
           [True, True, False, False, False, False])
+    check("#2095 infra_class: a step cut by its limit, named or not",
+          [infra_class(l) for l in ("##[error]The action has timed out.", "##[error]The action 'x' has timed out after 20 minutes.", "Operation timed out")],
+          ["step timeout", "step timeout", ""])
     check("#1062 C4 infra_plan: two re-runs, then a stop; not the infrastructure, as before",
           (infra_plan(1, "l"), infra_plan("2", "l"), infra_plan(3, "l"), infra_plan(1, "")), ("rerun", "rerun", "stop", ""))
     check("#1062 C4 lost_jobs: each job with no verdict",
