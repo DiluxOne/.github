@@ -2669,6 +2669,10 @@ jobs:
           api-key: ${{ secrets.ANTHROPIC_API_KEY }}
           model: ${{ steps.second-brief.outputs.model }}
 
+      # No --max-turns, here and in its repeat below (#2090): the action drops
+      # the answer of a run that finished in more turns than that, and the
+      # review is lost. --max-budget-usd, the step's and the job's minutes and
+      # the read-only tools bound it.
       - name: Second review
         id: second-model
         if: steps.second-brief.outputs.done == 'false' && steps.second-brief.outputs.model != ''
@@ -2690,7 +2694,6 @@ jobs:
           claude_args: |
             --model ${{ steps.second-brief.outputs.model }}
             --effort ${{ steps.second-brief.outputs.effort }}
-            --max-turns 40
             --max-budget-usd 3
             --allowedTools "Read,Glob,Grep"
             --permission-mode dontAsk
@@ -2753,7 +2756,6 @@ jobs:
           claude_args: |
             --model ${{ steps.second-brief.outputs.model }}
             --effort ${{ steps.second-brief.outputs.effort }}
-            --max-turns 40
             --max-budget-usd 3
             --allowedTools "Read,Glob,Grep"
             --permission-mode dontAsk
