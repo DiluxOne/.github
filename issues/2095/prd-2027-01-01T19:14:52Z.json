@@ -1,0 +1,10 @@
+{
+  "kind": "prd-seal",
+  "issue": 2095,
+  "prd_sha256": "245a0c3e7e5ccd10bc7aae11fe0df4f90bf013918abae640db8ab68c9f3c6222",
+  "prd": "### Problem\n\nAn accepted issue stops before its first line of code and asks a person for nothing they can decide, for a step that usually takes a few minutes. Here it holds back the fix of the repository's own tests' time limit.\n\n### Scope\n\n- `scripts/autopilot.py`: how the end of a run reads a Spec step cut by its limit, and `STEP_TIMEOUT`.\n\n### Out of scope\n\n- The 20 minutes of the step, and its turns and budget.\n- The work's step, which has its own rule for its limit (#1439).\n- A Spec step that fails for any other reason.\n\n### Acceptance criteria\n\n- C1: Given a run whose Spec step failed, with no stop and no question queued, and whose Spec job's log has the runner's line `##[error]The action has timed out.`, when the run ends on its first or second attempt, then the issue's board gets `infra_rerun` with the run, and the issue gets no `needs-human`.\n- C2: Given the same run once its re-runs and retries are spent, when it ends, then the issue gets `needs-human` and its comment says that the Spec's step ran out of its time.\n- C3: Given a run whose Spec step failed and whose log has no such line from the runner, when it ends, then it ends as it does today.\n- C4: Given a run whose Spec step failed for another reason and whose log has the words `timed out` only in what the agent or a command printed, when it ends, then no re-run is asked.\n- C5: Given the line `##[error]The action has timed out.`, when `infra_class` reads it, then it answers `step timeout`.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-01T19:14:52Z",
+  "policy": "DiluxOne/.github@cac05ee76c8c",
+  "blocked_by": []
+}
