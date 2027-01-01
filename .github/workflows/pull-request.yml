@@ -312,6 +312,7 @@ jobs:
       - run: python3 scripts/facts-boundary.py check
       # #1984: the one next step, from those facts alone.
       - run: python3 scripts/step_table.py --test
+      - run: python3 scripts/step_run.py --test
       - run: python3 scripts/fork-approve.py --test
       - run: python3 scripts/issue-schema.py --test
       - run: python3 scripts/prd-fit.py --test

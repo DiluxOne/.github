@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What is to be done next for an issue or a pull request is one answer, read from what it is now: `scripts/step_table.py` gives it from the item's facts (`scripts/facts.py`) with one table, so a new case is a row of that table, never one more pass that remembers what it tried. It says the step; nothing carries it out yet.
+What is to be done next for an issue or a pull request is one answer, read from what it is now: `scripts/step_table.py` gives it from the item's facts (`scripts/facts.py`) with one table, so a new case is a row of that table, never one more pass that remembers what it tried. The steps carried out are still today's: in a repository set to `decision-engine: compare`, `scripts/step_run.py` sets the table's beside them and writes down where they differ.
 
 ## Requirements
 
@@ -112,8 +112,53 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **THEN** the workflow runs again once, and then a person is asked once; its merge state, checks, review or decision, unread alone, are neither a wait nor a question
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_a_pull_request_of_somebody_else_asks_only_for_a_workflow_that_did_not_start
 
+### Requirement: The table is compared with today's step and changes nothing
+In a repository whose `decision-engine` is `compare`, the hourly sweep SHALL ask the table for the step of each item its passes decide on, right before they act or where they leave it, and SHALL add one line to `table-differences.jsonl` when the two differ: both answers with their reasons, and the state of each fact, never its value. Only today's step SHALL be carried out, whatever becomes of the comparison.
+
+#### Scenario: The two differ
+- **WHEN** today's code and the table give another step for the same item
+- **THEN** one line says both, and nothing is written on GitHub for it
+- **TEST** tests/workflows/test_table_compare.py::test_c4_two_that_differ_give_one_line_with_both_answers
+- **TEST** tests/workflows/test_table_compare.py::test_c4_nothing_changes_on_github
+
+#### Scenario: The two agree
+- **WHEN** they give the same step, or neither does anything
+- **THEN** nothing is written
+- **TEST** tests/workflows/test_table_compare.py::test_c4_two_that_agree_give_none
+- **TEST** tests/workflows/test_table_compare.py::test_c4_what_does_nothing_is_the_same_whatever_it_is_called
+
+#### Scenario: Today's step goes on
+- **GIVEN** a repository at `compare`, and a comparison that fails
+- **WHEN** the sweep passes over an item
+- **THEN** it is compared before the act, and the calls of GitHub are the ones it makes in a repository at `today`
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_sweep_compares_right_before_its_own_step_and_takes_that_one
+- **TEST** tests/workflows/test_table_compare.py::test_c4_so_does_the_pass_that_starts_a_missed_one
+
+#### Scenario: The facts could not be read
+- **WHEN** GitHub refuses, fails or limits the read
+- **THEN** the table's step is a wait, the line shows each fact as `unknown`, and the job does not fail
+- **TEST** tests/workflows/test_table_compare.py::test_c4_facts_that_could_not_be_read_are_a_wait_and_exit_0
+
+### Requirement: Each repository says what decides its next step
+`decision-engine`, in a repository's entry of `repos.yml`, SHALL be `today` when absent. The configuration's check SHALL take `today` and `compare` and refuse any other value, `table` among them until the switch is there; a value it did not refuse and that is not known SHALL count as `today`, with a warning. Where it is not `table`, the script that carries out the table's step SHALL read and carry out nothing.
+
+#### Scenario: The setting is read
+- **WHEN** an entry has no value, one of the three, or another
+- **THEN** it is `today`, that one, or `today` with a warning
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_setting_is_today_unless_the_entry_says
+
+#### Scenario: The setting is checked
+- **WHEN** a repository's entry says `table`, or a word that is none of them
+- **THEN** the check fails and names the repository
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_check_takes_today_and_compare_and_refuses_table_until_the_switch
+
+#### Scenario: The carrier is asked where the table does not decide
+- **WHEN** `step_run.py run` is called for a repository at `today` or `compare`
+- **THEN** it says so, and GitHub is not called
+- **TEST** tests/workflows/test_table_compare.py::test_c4_the_carrier_does_nothing_where_the_table_does_not_decide
+
 ### Requirement: The table is one of the engine's controls
-A change to the table, to the facts, to their boundary or to the longest times SHALL be judged at its merge as a change to the engine's controls: the second review is asked for it by name.
+A change to the table, to the script that carries its step out, to the facts, to their boundary or to the longest times SHALL be judged at its merge as a change to the engine's controls: the second review is asked for it by name.
 
 #### Scenario: One of them changes alone
 - **WHEN** a pull request changes one of those files and widens nothing

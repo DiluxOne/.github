@@ -73,6 +73,12 @@ exclude:
 #                  (#1303): `warn` or `required`.
 #   behaviour-description  its exception to org.yml `behaviour-description`
 #                  (#2039): `warn` or `required`.
+#   decision-engine  what decides an item's next step (#2029): `today` when
+#                  absent (the passes of scripts/autopilot.py), or `compare`:
+#                  they still decide and act, and the hourly sweep writes
+#                  each time the table (scripts/step_table.py) says another
+#                  step, in its artifact `table-differences-<repository>`.
+#                  `table` is refused until the switch is there (#1984).
 #   agents         `false`: a repository agents do not work in (#1303), so
 #                  the coherence check (scripts/agent-instructions.py) does
 #                  not ask it for an AGENTS.md and a CLAUDE.md, nor reads
@@ -103,6 +109,7 @@ repos:
       - "/scripts/facts.py @soydiloreto"
       - "/scripts/facts-boundary.py @soydiloreto"
       - "/scripts/step_table.py @soydiloreto"
+      - "/scripts/step_run.py @soydiloreto"
       - "/policy/waits.yml @soydiloreto"
       - "/tests/table/ @soydiloreto"
     dependabot:

@@ -16,8 +16,8 @@ Pure: it reads no GitHub, no file and no clock. `waits` is facts.waits()'s
 (policy/waits.yml), `steps` the board's key of that name ({} with none).
 `step` is one of STEPS; `why`, of a round alone, one of WHYS; `fact` and
 `since` name what a wait or an ask lacks, and since when; `reason` says it in
-words. A `now` that is no time raises ValueError. Nothing calls it yet: P3 of
-#1984 compares it with today's steps, P4 carries out what it says.
+words. A `now` that is no time raises ValueError. scripts/step_run.py calls it:
+beside today's step in a repository at `decision-engine: compare` (#2029).
 
 ROWS holds the table, one list for each kind of item. The first row whose
 facts (`when`) all answer as it asks gives the step. An answer that did not

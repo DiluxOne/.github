@@ -1,5 +1,5 @@
-"""The controls #2027 and #2028 add (the facts, their boundary, the longest
-times, the table of the next step and its data) are a person's, as the others are: `person-only` in
+"""The controls #2027, #2028 and #2029 add (the facts, their boundary, the longest
+times, the table of the next step, its data and its carrier) are a person's, as the others are: `person-only` in
 policy/autonomy.yml and lines of their own in this repository's CODEOWNERS.
 The sync writes that file from repos.yml in every repository, so these lines
 are declared in this repository's entry there (`code-owners`): the sync keeps
@@ -15,7 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 OWNERS = ".github/CODEOWNERS"
-CONTROLS = ("scripts/facts.py", "scripts/facts-boundary.py", "scripts/step_table.py", "policy/waits.yml", "tests/table/retired.yml", "tests/table/bugs.yml")
+CONTROLS = ("scripts/facts.py", "scripts/facts-boundary.py", "scripts/step_table.py", "scripts/step_run.py", "policy/waits.yml", "tests/table/retired.yml", "tests/table/bugs.yml")
 SHARED, OWN = "* @boss\n", ["/a.py @boss", "/b/ @boss"]
 CONF = {"files": {OWNERS: SHARED}, "repos": {".github": {"kinds": [], "code-owners": OWN}, "other": {"kinds": []}}}
 

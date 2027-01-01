@@ -4,7 +4,7 @@ Each repository of `repos:` holds everything the organisation says of it:
 `kinds`, `project` (its public Project's number), `design-system`, `repro`,
 `merge-queue`, `pre-pr`, `who-decides` (#588), `dependabot`, `callers` (the values of its
 callers' inputs, over `callers: defaults`), `required-checks` (#842), `agents` (#1303),
-`behaviour-description` (#2039),
+`behaviour-description` (#2039), `decision-engine` (#2029),
 `code-owners` (#2027: lines its CODEOWNERS has after the shared ones, `files_of`) and
 `canary` (#1445: `true` on one or two repositories that get a release first,
 `canaries(conf)`; `canary_problems` refuses more, or the test repository,
@@ -19,7 +19,7 @@ refuses that shape here.
 # The attributes an entry holds, beside `kinds`; each was a top-level map
 # keyed by repository before #562 (`project` was `projects`).
 ATTRIBUTES = ("project", "design-system", "repro", "merge-queue", "pre-pr", "who-decides", "dependabot", "callers", "required-checks", "agents", "instruction-coherence", "behaviour-description",
-              "canary", "code-owners")
+              "decision-engine", "canary", "code-owners")
 CODEOWNERS = ".github/CODEOWNERS"
 # The most canaries a release goes to first (#1445).
 MAX_CANARIES = 2
