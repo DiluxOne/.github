@@ -291,8 +291,12 @@ def test_c2_a_removed_test_or_requirement(tmp_path):
     assert code == 1 and '"It greets a person by name"' in out, out
     again = tmp_path / "again"
     again.mkdir()
-    code, out = check(repo(again, {**gone, SPEC: described(LEAVES)}), body())
+    root = repo(again, {**gone, SPEC: described(LEAVES)})
+    code, out = check(root, body('Behaviour: removed "It greets a person by name", nobody is greeted any more'))
     assert code == 0, out
+    # Without the line, the requirement that went is asked for.
+    code, out = check(root, body())
+    assert code == 1 and '"It greets a person by name"' in only(out, "error"), out
 
 
 def test_c2_what_changed_on_main_since_is_not_this_changes(tmp_path):
@@ -361,7 +365,7 @@ def test_c3_what_no_behaviour_comes_from_asks_for_nothing(tmp_path):
     issue forms, and in a product its CI: nothing is asked, with no line."""
     quiet = ("tests/test_app.py", "README.md", "docs/guide.md", "docs/shot.png", "LICENSE", "composer.lock", "web/package-lock.json",
              "languages/app-es_ES.po", ".github/ISSUE_TEMPLATE/bug.yml", ".github/workflows/ci.yml", "readme.txt")
-    root = repo(tmp_path, {**{path: "x\n" for path in quiet}, SPEC: described(LEAVES)})
+    root = repo(tmp_path, {**{path: "x\n" for path in quiet}, SPEC: described(GREETS.replace("SHALL greet with", "SHALL greet\nwith"), LEAVES)})
     code, out = check(root, body())
     assert code == 0 and "Nothing is asked" in out and not findings(out, "warning"), out
     code, out, _ = conventions(root, body(), "required")
@@ -460,7 +464,7 @@ def test_c4_a_scenario_with_no_test_line_and_a_requirement_with_no_scenario(tmp_
     for n, (text, scenario) in enumerate(((old, True), (bare, True), (alone, False))):
         assert text != GREETS
         (tmp_path / str(n)).mkdir()
-        code, out = check(repo(tmp_path / str(n), {**SHOUT, SPEC: described(text, LEAVES)}), body())
+        code, out = check(repo(tmp_path / str(n), {**SHOUT, SPEC: described(text, LEAVES)}), body('Behaviour: removed "A name is given", x'))
         assert code == 1, (text, out)
         said = only(out, "error")
         assert '"It greets a person by name"' in said and form in said and ('"A name is given"' in said) == scenario, said
@@ -507,7 +511,7 @@ def test_c4_a_requirement_the_change_leaves_as_it_was_is_asked_nothing(tmp_path)
 
 def test_c4_what_it_prints_is_held_to_a_few(tmp_path):
     many = [naming(f"tests/test_app.py::test_gone_{n}").replace("by name", f"by name, way {n}") for n in range(50)]
-    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(*many, LEAVES)}), body())
+    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(GREETS.replace("SHALL greet", "SHALL greet, in capitals,"), *many, LEAVES)}), body())
     said = findings(out, "error")
     assert code == 1 and len(said) == 21 and "30 more" in said[-1] and len(out.splitlines()) == 21, out
 
@@ -660,13 +664,98 @@ def test_c8_the_validator_is_pinned_and_the_workflows_run_it():
     assert "scripts/openspec/**" in person
 
 
+# --- what goes from a description is said (#2042) ---------------------------------
+
+TWICE = """
+#### Scenario: Twice
+- **WHEN** the app is asked twice
+- **THEN** it greets twice
+- **TEST** tests/test_app.py::test_greets_by_name
+"""
+OTHER = "openspec/specs/farewell/spec.md"
+
+
+def test_removed_a_requirement_gone_is_an_error_unless_a_line_names_it(tmp_path):
+    """Whatever files changed: here, only openspec/."""
+    root = repo(tmp_path, {SPEC: described(GREETS)})
+    code, out = check(root, body())
+    said = only(out, "error")
+    assert code == 1 and len(out.splitlines()) == 1, out
+    assert '"It says goodbye"' in said and SPEC in said and 'Behaviour: removed "<requirement or scenario>", <why>' in said, said
+    assert "Someone leaves" not in said, "a requirement's error is its scenarios' too"
+    code, out = check(root, body('Behaviour: removed "It says goodbye", nobody leaves'))
+    assert code == 0 and not findings(out, "error"), out
+    for line in ('Behaviour: removed "It greets a person by name", x', 'Behaviour: removed "It says goodbye"', "Behaviour: none, words",
+                 'Behaviour: corrected "It says goodbye", x', 'Behaviour: removed "Someone leaves", x'):
+        assert '"It says goodbye"' in only(check(root, body(line))[1], "error"), line
+    code, out, kept = conventions(root, body(), "required")
+    assert code == 1 and re.fullmatch(r"description\t.*It says goodbye.*\n", kept), out
+
+
+def test_removed_a_scenario_gone_is_an_error_unless_a_line_names_it_or_its_requirement(tmp_path):
+    root = repo(tmp_path, {**SHOUT, SPEC: described(GREETS, LEAVES)}, {**BASE, SPEC: described(GREETS + TWICE, LEAVES)})
+    code, out = check(root, body())
+    said = only(out, "error")
+    assert code == 1 and '"Twice"' in said and '"It greets a person by name"' in said, out
+    for name in ("Twice", "It greets a person by name"):
+        assert check(root, body(f'Behaviour: removed "{name}", once is enough'))[0] == 0, name
+    for name in ("A name is given", "It says goodbye"):
+        assert check(root, body(f'Behaviour: removed "{name}", once is enough'))[0] == 1, name
+
+
+def test_removed_what_only_moved_is_not_gone(tmp_path):
+    base = {**BASE, SPEC: described(GREETS + TWICE, LEAVES)}
+    for n, change in enumerate(({SPEC: described(GREETS + TWICE), OTHER: described(LEAVES)},
+                                {**SHOUT, SPEC: described(GREETS, LEAVES + TWICE), "tests/test_app.py": SHOUT["tests/test_app.py"].replace("'Bye'", "'Bye!'")})):
+        (tmp_path / str(n)).mkdir()
+        code, out = check(repo(tmp_path / str(n), change, base), body())
+        assert code == 0 and not findings(out, "error"), out
+    # A scenario another requirement already had is not where this one went.
+    (tmp_path / "same").mkdir()
+    both = {**BASE, SPEC: described(GREETS + TWICE, LEAVES + TWICE)}
+    code, out = check(repo(tmp_path / "same", {SPEC: described(GREETS, LEAVES + TWICE)}, both), body('Behaviour: corrected "It greets a person by name", once'))
+    assert code == 1 and '"Twice"' in only(out, "error"), out
+
+
+def test_removed_a_requirement_renamed_says_what_became_of_the_old_name(tmp_path):
+    root = repo(tmp_path, {**SHOUT, SPEC: described(GREETS.replace("It greets a person by name", "It greets in capitals"), LEAVES)})
+    code, out = check(root, body())
+    assert code == 1 and '"It greets a person by name"' in only(out, "error"), out
+    assert check(root, body('Behaviour: removed "It greets a person by name", it is now "It greets in capitals"'))[0] == 0
+
+
+def test_removed_is_asked_beside_any_other_finding(tmp_path):
+    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(GREETS)}), body())
+    said = findings(out, "error")
+    assert code == 1 and len(said) == 2 == len(out.splitlines()), out
+    assert '"It says goodbye"' in said[0] and '"It greets a person by name"' in said[1], out
+
+
+def test_removed_what_a_merge_of_main_dropped_is_named(tmp_path):
+    """Main's own requirement, lost when the branch merged main: the merge
+    base is then main, so it is this change that takes it out."""
+    waves = LEAVES.replace("It says goodbye", "It waves")
+    root = repo(tmp_path, {"README.md": "Hi.\n"})
+    git(root, "checkout", "-q", "main")
+    write(root, {SPEC: described(GREETS, LEAVES, waves)})
+    git(root, "commit", "-qam", "feat: it waves")
+    git(root, "checkout", "-q", "feat/a-thing")
+    assert check(root, body())[0] == 0
+    git(root, "merge", "-q", "--no-ff", "--no-commit", "main")
+    write(root, {SPEC: BASE[SPEC]})
+    git(root, "add", "-A")
+    git(root, "commit", "-q", "-m", "Merge main")
+    code, out = check(root, body())
+    assert code == 1 and '"It waves"' in only(out, "error"), out
+
+
 # --- C10: a requirement is named by what the product does ------------------------
 
 def test_c10_a_requirement_named_by_an_issue_or_a_criterion_is_refused(tmp_path):
     names = ("It greets as #12 asks", "acme/product#12", "Issue 12: greetings", "issue #12", "What https://github.com/acme/product/issues/12 asks",
              "C1", "It greets (C10)", "Criterion 1", "The criterion C2 holds")
     named = [GREETS.replace("It greets a person by name", name) for name in names]
-    root = repo(tmp_path, {**SHOUT, SPEC: described(*named, LEAVES)})
+    root = repo(tmp_path, {**SHOUT, SPEC: described(GREETS.replace("SHALL greet", "SHALL greet, in capitals,"), *named, LEAVES)})
     code, out = check(root, body())
     said = findings(out, "error")
     assert code == 1 and len(said) == len(names), out
@@ -678,7 +767,7 @@ def test_c10_a_requirement_named_by_an_issue_or_a_criterion_is_refused(tmp_path)
 
 def test_c10_a_corrected_line_never_answers_for_a_name(tmp_path):
     root = repo(tmp_path, {SPEC: described(GREETS.replace("It greets a person by name", "C1"), LEAVES)})
-    code, out = check(root, body('Behaviour: corrected "C1", it greets'))
+    code, out = check(root, body('Behaviour: corrected "C1", it greets', 'Behaviour: removed "It greets a person by name", renamed'))
     assert code == 1 and '"C1"' in only(out, "error"), out
 
 
@@ -687,7 +776,7 @@ def test_c10_a_name_that_lasts_is_taken(tmp_path):
     named as it likes: only a requirement's name is read."""
     names = ("It greets 12 people at once", "An issue is greeted once", "The A4 and the AC12 pages", "The colour #12ab34 is kept", "Every criterion is ticked", "In C# 12")
     named = [GREETS.replace("It greets a person by name", name).replace("A name is given", "C1 of #12") for name in names]
-    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(*named, LEAVES)}), body())
+    code, out = check(repo(tmp_path, {**SHOUT, SPEC: described(GREETS.replace("SHALL greet", "SHALL greet, in capitals,"), *named, LEAVES)}), body())
     assert code == 0 and not findings(out, "error"), out
 
 

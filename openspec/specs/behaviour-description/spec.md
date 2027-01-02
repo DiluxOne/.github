@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What a repository says of how it behaves stays true: a pull request that changes a behaviour changes the requirement that describes it, so the next change starts from a description that holds. Each requirement names the tests that prove it. `scripts/openspec.py check` asks both, in the conventions check and in the local review, and its `validate` runs OpenSpec's own validator.
+What a repository says of how it behaves stays true: a pull request that changes a behaviour changes the requirement that describes it, so the next change starts from a description that holds. Each requirement names the tests that prove it. `scripts/openspec.py check` asks both, in the conventions check and in the local review, and its `validate` runs OpenSpec's own validator. Its `merge` keeps what two pull requests wrote of the same description when the autopilot brings a branch in step with main.
 
 ## Requirements
 
@@ -80,7 +80,7 @@ A pull request that adds or changes a requirement SHALL touch at least one of th
 - **TEST** tests/workflows/test_openspec_check.py::test_c4_a_corrected_line_never_answers_for_a_test_that_is_not_there
 
 ### Requirement: A change that alters no behaviour is asked for nothing
-A pull request that alters no behaviour SHALL be asked nothing of `openspec/`: with no line at all when every file it touches is one no behaviour comes from (`policy/behaviour.yml`), and otherwise when a line of its description's What changes says why, `Behaviour: none, <reason>`. A path in no list of that file SHALL count as behaviour.
+A pull request that alters no behaviour SHALL be asked nothing of `openspec/`: with no line at all when every file it touches is one no behaviour comes from (`policy/behaviour.yml`), and otherwise when a line of its description's What changes says why, `Behaviour: none, <reason>`. A path in no list of that file SHALL count as behaviour. A requirement or a scenario that is gone is asked for all the same, whatever files changed.
 
 #### Scenario: The pull request says why
 - **WHEN** a pull request changes code and says `Behaviour: none, <reason>` under What changes
@@ -101,6 +101,56 @@ A pull request that alters no behaviour SHALL be asked nothing of `openspec/`: w
 - **WHEN** a pull request changes a workflow
 - **THEN** it counts as behaviour in the organisation's central repository, and as plain CI in any other
 - **TEST** tests/workflows/test_openspec_check.py::test_c3_a_workflow_is_the_product_only_in_the_central_repository
+
+### Requirement: Nothing described goes in silence
+When a requirement of the merge base is in no description at the head, or a scenario is gone from a requirement that stays and did not move to another, the check SHALL give an error that names it, whatever files changed, unless a line `Behaviour: removed "<requirement or scenario>", <why>` under What changes names it. The line of a requirement answers for its scenarios. A requirement that is renamed is one that went and one that came.
+
+#### Scenario: A requirement is gone
+- **WHEN** a pull request takes a requirement out of `openspec/`, and no `removed` line names it
+- **THEN** the check gives an error that names it and the line that answers for it; with that line, it passes
+- **TEST** tests/workflows/test_openspec_check.py::test_removed_a_requirement_gone_is_an_error_unless_a_line_names_it
+- **TEST** tests/workflows/test_openspec_check.py::test_removed_a_requirement_renamed_says_what_became_of_the_old_name
+
+#### Scenario: A scenario of a requirement that stays is gone
+- **WHEN** a requirement loses a scenario
+- **THEN** the check gives an error that names both, unless a `removed` line names the scenario or its requirement
+- **TEST** tests/workflows/test_openspec_check.py::test_removed_a_scenario_gone_is_an_error_unless_a_line_names_it_or_its_requirement
+
+#### Scenario: It only moved
+- **WHEN** a requirement moves to another description, or a scenario to another requirement
+- **THEN** nothing is asked of it
+- **TEST** tests/workflows/test_openspec_check.py::test_removed_what_only_moved_is_not_gone
+
+#### Scenario: A merge of main dropped it
+- **WHEN** a branch merges main and leaves out a requirement main had
+- **THEN** the check names it, as one this pull request takes out
+- **TEST** tests/workflows/test_openspec_check.py::test_removed_what_a_merge_of_main_dropped_is_named
+
+### Requirement: A merge of main keeps what both sides described
+When the autopilot merges main into a branch and git leaves `openspec/specs/<capability>/spec.md` in conflict, it SHALL merge it by requirement and scenario, never by line: what one side alone added, changed or took out is kept, once. What both changed differently, or one took out and the other changed, SHALL be left to the agent, named, with main's text for it; the merged text is saved in `.dx-io/merged/`. Any other file merges as before.
+
+#### Scenario: Two pull requests touch the same description
+- **GIVEN** a pull request that added to a description and is merged
+- **WHEN** a second one, which touched the same description, is brought in step with main
+- **THEN** it keeps what the first one wrote, and its own
+- **TEST** tests/workflows/test_openspec_autopilot.py::test_c7_both_add_a_requirement_and_both_stay
+- **TEST** tests/workflows/test_openspec_autopilot.py::test_c7_a_scenario_main_added_stays_in_its_own_requirement
+
+#### Scenario: Both changed the same scenario
+- **WHEN** both sides reword the same scenario, each its own way
+- **THEN** the branch stays as it was, the scenario is named, and the agent is told to keep what main has and work the branch's own change into it
+- **TEST** tests/workflows/test_openspec_autopilot.py::test_c7_both_reword_the_same_scenario_and_it_is_left_named
+- **TEST** tests/workflows/test_openspec_autopilot.py::test_c7_both_conflict_notes_say_to_keep_what_main_has
+
+#### Scenario: Another file is in conflict
+- **WHEN** the description merges whole and another file does not
+- **THEN** the merged description is saved for the agent, who makes the merge again
+- **TEST** tests/workflows/test_openspec_autopilot.py::test_c7_a_description_merged_whole_beside_another_conflict_is_saved
+
+#### Scenario: A side has no text to merge
+- **WHEN** one side deleted the description, or it is a link or no text
+- **THEN** it is left whole to the agent
+- **TEST** tests/workflows/test_openspec_autopilot.py::test_c7_what_cannot_be_merged_by_requirement_is_left_whole
 
 ### Requirement: A none answers for a changed test by naming its requirement
 When the test of a described requirement changed, a `none` line that quotes that requirement SHALL answer for it; one that quotes no requirement SHALL leave a warning that names it, never an error, and one that quotes another requirement SHALL leave the error.
