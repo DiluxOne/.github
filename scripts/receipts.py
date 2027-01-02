@@ -707,7 +707,15 @@ class NotWritten(RuntimeError):
         super().__init__(f"{', '.join(self.keys)} not written after {attempts} attempts, the comment kept changing")
 
 
-def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=None, rand=None):
+def stale_seal(body, seal):
+    """True when the board just read carries the seal's mark while the
+    context gathered for the write has no seal (#1791): the seal landed
+    after the context was gathered, and rendering from it would take the
+    mark and its G2 row off the board. Pure."""
+    return not seal and SEAL_MARK in (body or "")
+
+
+def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=None, rand=None, fresh=None):
     """Write the job's `changes` on a board with a compare-and-swap (#1441).
     read(check) gives (comment id, body, updated_at), None as the id when
     there is no board (check: the read just before or after the write); patch(id, text) writes it (creates it when the id is None);
@@ -718,9 +726,11 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
     writer wrote over (a lost update) is written again. `changes` may be a
     callable of the fresh state (the migration's), applied as set_keys; an
     empty result writes nothing, and so does a text equal to the body just
-    read (#1630 C2). A state edited by hand raises HandEdited;
-    after `attempts`, NotWritten. Returns the state written. Pure but for
-    read, patch, nap and rand."""
+    read (#1630 C2). `fresh(body)`, when given, is called on each attempt
+    with the body just read, before `render` (#1791: the caller gathers its
+    context again when it went stale). A state edited by hand raises
+    HandEdited; after `attempts`, NotWritten. Returns the state written.
+    Pure but for read, patch, fresh, nap and rand."""
     nap = nap or time.sleep
     rand = rand or random.random
     first = None
@@ -740,6 +750,8 @@ def write_board(read, patch, render, changes, *, attempts=BOARD_ATTEMPTS, nap=No
             ch = changes
             first = st if first is None else first
             want = merge_changes(st, first, ch)
+        if fresh:
+            fresh(body)
         text = render(want)
         # #1630 C2: the text already on GitHub is not written again, nor
         # read again: what a write would leave there is there.
@@ -1788,6 +1800,9 @@ Normal
     check("the board starts with its marker", b.startswith(BOARD), True)
     check("the board shows the seal", "PRD sealed" in b and s["prd_sha256"][:12] in b, True)
     check("#715: a sealed board carries the seal's mark, after the board's", b.startswith(f"{BOARD}\n{SEAL_MARK}\n"), True)
+    check("#1791: a sealed board with no seal gathered is stale", stale_seal(b, None), True)
+    check("#1791: a sealed board with its seal gathered is not stale", stale_seal(b, {"at": "x"}), False)
+    check("#1791: an unsealed board is never stale", stale_seal(BOARD, None), False)
     check("#715: an unsealed board carries no seal mark", SEAL_MARK in board_text(7, True, None, None, None, ["lane:platform", "accepted-by:policy"]), False)
     a = {"pr": 12, "url": "https://github.com/o/r/pull/12", "draft": True, "state": "OPEN", "done": 1, "total": 3, "run": "https://github.com/o/r/actions/runs/9"}
     ab = board_text(7, True, s, None, a)
@@ -2562,10 +2577,19 @@ def _main(argv):
         if not is_pr and mode != "migrate":
             ctx.append(gather())
 
+        def refresh(body):
+            """#1791: a board that carries the seal's mark while the context
+            gathered has no seal was sealed after the gather; gather again,
+            so the write keeps the mark and its G2 row. Only then is
+            anything read again."""
+            if not is_pr and ctx and stale_seal(body, ctx[0][1]):
+                ctx[0] = gather()
+
         def put(changes):
             """The job's changes written with the compare-and-swap (#1441);
             HandEdited and NotWritten end in main."""
-            return write_board(board_reader(repo, number), lambda c, text: put_board(repo, number, c, text), render, changes)
+            return write_board(board_reader(repo, number), lambda c, text: put_board(repo, number, c, text), render, changes,
+                               fresh=refresh)
         if mode == "board":
             print(render(state))
             return 0
