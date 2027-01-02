@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from steps import run as run_step, step
-from test_role_read_tries_1977 import BAD, FAKE_GH, deciders, ok, role
+from test_role_read_tries_1977 import BAD, FAKE_GH, deciders, failed, ok, role
 
 ROOT = Path(__file__).resolve().parents[2]
 BOT = "dilux-bot[bot]"
@@ -139,3 +139,19 @@ def test_c4_the_ready_check_never_takes_a_login_it_cannot_read_for_a_stranger(tm
     assert ran.code == 1, ran.stdout + ran.stderr
     assert "::error::Who decides could not be read; nothing said on the issue." in ran.stdout
     assert not [c for c in ran.of("gh") if c[:1] == ["issue"]], ran.calls
+
+
+# C5
+
+
+def test_c5_the_rate_limit_ends_the_list_with_the_time_of_the_reset(tmp_path):
+    spent = failed("403 Forbidden", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n")
+    for before in ({"ana": [role("admin")]}, {"ana": [role("admin")], "bea": [BAD]}, {"ana": [BAD]}, {}):
+        for more in ((), ("--whole",)):
+            if more and [BAD] in before.values():
+                continue  # It ended before the limit, at the login not read.
+            ran, lines, reads = listed(tmp_path, {**before, "cai": [spent], "dan": [role("admin")]}, *more)
+            assert ran.returncode == 3, (before, more, ran.stdout, ran.stderr)
+            assert lines[-1] == "rate_limited=1900000000"
+            assert reads.count("cai") == 1 and "dan" not in reads
+            assert "GitHub's API rate limit is spent" in ran.stderr and "@cai is left out" not in ran.stderr
