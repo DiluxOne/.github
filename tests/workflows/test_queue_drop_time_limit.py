@@ -43,14 +43,12 @@ class World:
     def gh(self, *args, **kw):
         path = args[1]
         self.calls.append(path)
-        if "actions/runs?event=merge_group" in path:
-            return json.dumps({"workflow_runs": self.runs})
-        if "/actions/runs/" in path and "/jobs" in path:
-            return json.dumps([{"jobs": page} for page in self.jobs[int(path.split("/")[5])]])
-        if path.endswith("/annotations") and int(path.split("/")[4]) in self.said:
-            return json.dumps([{"message": self.said[int(path.split("/")[4])]}])
-        if path.endswith("/logs") and int(path.split("/")[5]) in self.logs:
-            return self.logs[int(path.split("/")[5])]
+        answers = {f"repos/{REPO}/actions/runs?event=merge_group&per_page=100": json.dumps({"workflow_runs": self.runs})}
+        answers.update({f"repos/{REPO}/actions/runs/{i}/jobs?per_page=100": json.dumps([{"jobs": page} for page in pages]) for i, pages in self.jobs.items()})
+        answers.update({f"repos/{REPO}/check-runs/{i}/annotations": json.dumps([{"message": said}]) for i, said in self.said.items()})
+        answers.update({f"repos/{REPO}/actions/jobs/{i}/logs": log for i, log in self.logs.items()})
+        if path in answers:
+            return answers[path]
         raise RuntimeError(f"HTTP 403: {path}")
 
 
