@@ -87,7 +87,7 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 #### Scenario: What the merge decision waited for is not over
 - **GIVEN** a merge decision that ended in a wait
 - **WHEN** a check still runs or failed, the review or the verdict is not in, or a round works on the pull request
-- **THEN** the step is the one for that, never to decide again
+- **THEN** the step is the one for that check, review, verdict or round, whatever the decision said
 - **TEST** tests/workflows/test_table_past_longest.py::test_a_decision_that_ended_in_a_wait_comes_after_what_it_may_wait_for
 
 #### Scenario: The merge decision is not made yet
