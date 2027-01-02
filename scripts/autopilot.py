@@ -13079,7 +13079,9 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     refused pull request `pr` at `head` for a finding a round can fix
     (fixable_refusal): `autopilot:continue` on the issue it closes, whose
     run's next-step answers `fix`, and on its board `refusal_fix_head`,
-    `_kind`, `_why` and the rounds spent then (`_rounds`), with EXTRA
+    `_kind`, `_why`, the rounds spent then (`_rounds`) and when the last
+    round had started then (`_started`, #2081: a round with no push spends
+    no `rounds`, merge-method.py refusal_round_ran), with EXTRA
     (C4's test and checks); once per head and kind (#1782: the kinds asked
     at the head in `refusal_fix_kinds`) and only while rounds are left
     under `cap`. Returns `asked` (asked now, or already at this head and
@@ -13097,7 +13099,9 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
         # a new reason from the old one: the same head, as before.
         if board.get("refusal_fix_kind") in (kind, None, ""):
             asked_at = board.get("refusal_fix_rounds")
-            return "asked" if isinstance(asked_at, int) and done <= asked_at else ""
+            if not isinstance(asked_at, int) or done > asked_at:
+                return ""
+            return "" if _merge_method().refusal_round_ran(board, head, datetime.datetime.now(datetime.timezone.utc)) else "asked"
         # #1782: the same head refused for a new reason gets its own round;
         # a reason already asked at this head is a person's, so a refusal
         # alternating at a head that never moves asks no rounds without end
@@ -13114,7 +13118,7 @@ def refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap=None,
     if issue and "autopilot:continue" not in (issue_labels or []):
         gh("issue", "edit", str(issue), "--repo", repo, "--add-label", "autopilot:continue")
     set_board(repo, pr, "pr", refusal_fix_head=head, refusal_fix_kind=kind, refusal_fix_kinds=kinds, refusal_fix_why=one_line(why, 500),
-              refusal_fix_rounds=done, **(extra or {}))
+              refusal_fix_rounds=done, refusal_fix_started=str(board.get("round_started") or ""), **(extra or {}))
     return "asked"
 
 

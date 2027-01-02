@@ -388,7 +388,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    round can fix (#1345: a criterion the review does not find met, a
    description that does not match, a criterion's test no required check
    runs, which the round is told with the checks there are), once per head
-   (`autopilot.py refusal-fix`); a description edited after the review
+   (`autopilot.py refusal-fix`), and a round that ends with nothing pushed
+   has run too (#2081: another round started since the ask, and it is
+   over): the same refusal at that head is a person's, or a stop with its
+   questions, never a round still to come; a description edited after the review
    asks for a full review of it, once per change (`autopilot.py
    rereview`: `review:full`, then the body written back with a hidden
    mark toggled, so the edit's review reads the new text). The rounds spent, it is a person's merge. Its prompt reaches the agent as a file the

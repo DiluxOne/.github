@@ -6,6 +6,7 @@ pull request's board once per head and asks for the continue, whose
 next-step answers `fix`; a criterion whose test no required check runs is
 told which test and which checks exist (C4). A description changed after
 the review asks for a full review of it, once per change (C5)."""
+import datetime
 import importlib.util
 import sys
 from pathlib import Path
@@ -97,6 +98,60 @@ def test_refusal_fix_asks_for_one_round_per_head(ap, monkeypatch):
     assert ap.refusal_fix_apply(REPO, 9, NEWER, why, {"rounds": 3}, 7, [], cap=3) == ""
     # A refusal no round fixes: a person.
     assert ap.refusal_fix_apply(REPO, 9, NEWER, "the review is blocking", {}, 7, [], cap=3) == ""
+
+
+# #2081: the continue the ask starts is a run, never in `rounds`: a round that
+# pushed nothing is known by when the last round started, and by its end.
+
+WHY = "the review does not find C1 met (G6)"
+EARLIER, LATER = "2026-12-18T08:00:00Z", "2026-12-19T08:00:00Z"
+NO_PUSH = {"rounds": 1, "refusal_fix_head": HEAD, "refusal_fix_kind": "criteria", "refusal_fix_rounds": 1,
+           "refusal_fix_started": EARLIER, "round_started": LATER}
+
+
+def still_to_come():
+    """Boards, asked at HEAD, whose round did not end yet, by what they say."""
+    at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"not started": dict(NO_PUSH, round_started=EARLIER),
+            "under way": dict(NO_PUSH, round_running={"run": 1, "url": "u", "at": at}),
+            "lost": dict(NO_PUSH, lost_round={"url": "u", "count": 1}),
+            "sent back after a silent end": dict(NO_PUSH, silent_retry=HEAD),
+            "asked before the board kept it": {k: v for k, v in NO_PUSH.items() if k != "refusal_fix_started"}}
+
+
+def test_the_ask_keeps_when_the_last_round_had_started(ap, monkeypatch):
+    w = Writes(ap, monkeypatch)
+    for board, kept in (({"rounds": 1}, ""), ({"rounds": 1, "round_started": EARLIER}, EARLIER)):
+        assert ap.refusal_fix_apply(REPO, 9, HEAD, WHY, board, 7, [], cap=3) == "asked"
+        assert w.boards[-1]["refusal_fix_started"] == kept
+        # The board as the ask left it: its round is still to come.
+        assert ap.refusal_fix_apply(REPO, 9, HEAD, WHY, {**board, **w.boards[-1]}, 7, [], cap=3) == "asked"
+
+
+def test_a_round_that_ran_and_pushed_nothing_is_over(ap, monkeypatch):
+    w = Writes(ap, monkeypatch)
+    for board in (NO_PUSH, dict(NO_PUSH, refusal_fix_started=""), dict(NO_PUSH, silent_retry=NEWER)):
+        assert ap.refusal_fix_apply(REPO, 9, HEAD, WHY, board, 7, ["autopilot:continue"], cap=3) == "", board
+    # Nothing more is asked at that head for it; a new head has its round.
+    assert not w.calls and not w.boards
+    assert ap.refusal_fix_apply(REPO, 9, NEWER, WHY, NO_PUSH, 7, [], cap=3) == "asked"
+    assert w.boards[-1]["refusal_fix_started"] == LATER
+
+
+def test_a_round_that_did_not_end_is_still_to_come(ap, monkeypatch):
+    w = Writes(ap, monkeypatch)
+    for what, board in still_to_come().items():
+        assert ap.refusal_fix_apply(REPO, 9, HEAD, WHY, board, 7, [], cap=3) == "asked", what
+    assert not w.calls and not w.boards
+
+
+def test_the_sweep_takes_no_decision_again_for_a_round_asked_at_the_head(ap):
+    # A round the infrastructure ended is started again from the issue's board:
+    # meanwhile the pull request's board reads as a round that ran, and the
+    # sweep itself does not ask its decision at that head for it.
+    green = {"isDraft": False, "headRefOid": HEAD, "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"state": "SUCCESS", "contexts": {
+        "pageInfo": {"hasNextPage": False}, "nodes": [{"__typename": "CheckRun", "name": "unit / Unit", "status": "COMPLETED", "conclusion": "SUCCESS"}]}}}}]}}
+    assert ap.decision_rerun(green, NO_PUSH, "a" * 40)[0] == ""
 
 
 def test_the_description_that_does_not_match_gets_its_round(ap, monkeypatch):
@@ -195,6 +250,18 @@ def test_the_board_waits_on_the_round(wt):
     # Its round ran at this head: the decision's own again.
     assert wt.blocker(item(dict(asked, rounds=2)), rounds=3) != (wt.FIX_ROUND, wt.AUTOPILOT)
     assert wt.blocker(item(asked, head=NEWER), rounds=3) != (wt.FIX_ROUND, wt.AUTOPILOT)
+
+
+def test_the_board_says_the_round_is_over_when_the_decision_does(wt):
+    def said(board):
+        item = {"number": 9, "isDraft": False, "author": {"login": BOT}, "labels": {"nodes": [{"name": "autopilot"}]},
+                "commits": {"nodes": [{"commit": {"oid": HEAD, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
+        wt.board_of = lambda item, read_all=None: (dict(board), True)
+        return wt.blocker(item, rounds=3)
+
+    assert said(NO_PUSH) == ("a person's merge", wt.MAINTAINER)
+    for what, board in still_to_come().items():
+        assert said(board) == (wt.FIX_ROUND, wt.AUTOPILOT), what
 
 
 def test_the_continue_reads_the_finding_from_the_board(ap):
