@@ -148,6 +148,17 @@ def test_2021_any_other_200_without_a_role_is_still_no_answer(tmp_path):
         assert "no access" not in ran.stdout + ran.stderr
 
 
+def test_2021_a_200_with_neither_role_name_nor_permission_is_read_again(tmp_path):
+    for body in ("{}", '{"user": {"login": "ana"}}'):
+        ran, reads = may(tmp_path, ok(body))
+        assert (ran.returncode, reads) == (2, 3), (body, ran.stdout, ran.stderr)
+        assert "@ana's role could not be read on 3 tries: HTTP 200: its answer has no `role_name`" in ran.stdout
+        assert "no access" not in ran.stdout + ran.stderr
+        # A try that then answers decides.
+        ran, reads = may(tmp_path, ok(body), role("write"))
+        assert (ran.returncode, reads) == (0, 2), (body, ran.stdout, ran.stderr)
+
+
 def test_c5_the_rate_limit_ends_the_read_at_once(tmp_path):
     limits = (failed("403 Forbidden", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"),
               failed("429 Too Many Requests", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"))
