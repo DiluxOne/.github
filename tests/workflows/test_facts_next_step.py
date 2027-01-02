@@ -4,6 +4,7 @@ its whole repository say the same. What GitHub refuses, or gives as something
 that cannot be parsed, makes a fact `unknown` with why, never `no`."""
 import functools
 import importlib.util
+import json
 import sys
 from pathlib import Path
 
@@ -76,6 +77,15 @@ def check(name, how="SUCCESS", when=(WHEN, WHEN), **suite):
 
 def verdict(how, when=(WHEN, WHEN), app="dilux-gate"):
     return check("Merge verdict", how, when, app=app)
+
+
+def main_of(total, **at):
+    """The TOTAL checks of the default branch's head, all green but those of
+    AT: {name: (its place, how it ended, and its suite's)}."""
+    checks = [check(f"check {n}") for n in range(1, total + 1)]
+    for name, (place, how, *suite) in at.items():
+        checks[place - 1] = check(name, how, **(suite[0] if suite else {}))
+    return checks
 
 
 def checklist(done, total):
@@ -228,6 +238,14 @@ CASES = {
     "main_red: another workflow's": (2, "no", None, lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=[check("unit", "FAILURE", workflow="Nightly")])),
     "main_red: a pull request's run filed there": (2, "no", None, lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=[check("unit", "FAILURE", event="workflow_run")])),
     "main_red: it runs there": (2, "pending", ["unit"], lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=[check("unit", None)])),
+    # More checks there than a page, or than the first and the last one (#2117).
+    "main_red: green there, the 150th of 200": (2, "no", None, lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=main_of(200, unit=(150, "SUCCESS")))),
+    "main_red: red there, the 150th of 300": (2, "yes", ["unit"], lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=main_of(300, unit=(150, "FAILURE")))),
+    "main_red: green there, the 250th of 300": (2, "no", None, lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=main_of(300, unit=(250, "SUCCESS")))),
+    "main_red: it runs there, the 1,100th of 1,200": (2, "pending", ["unit"], lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=main_of(1200, unit=(1100, None)))),
+    "main_red: none of 450 there is its": (2, "no", None, lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=main_of(450))),
+    "main_red: a pull request's run filed there, the 150th of 300": (2, "no", None, lambda: world({}, {"checks": [check("unit", "FAILURE")]}, main=main_of(
+        300, unit=(150, "FAILURE", {"event": "workflow_run"})))),
     "verdict: none there": (2, "yes", "none", lambda: world({}, {})),
     "verdict: it passed": (2, "yes", None, lambda: world({}, {"checks": [check("unit"), verdict("SUCCESS")]})),
     "verdict: it alone has not ended": (2, "pending", None, lambda: world({}, {"checks": [check("unit"), verdict(None)]})),
@@ -307,7 +325,7 @@ def fields():
 # is told from is all there: a no there would be a wrong one.
 MISREAD = ["stop_over: answered", "stop_over: by GitHub's limit", "stop_over: by a rule of an older engine", "complete: answered", "split: done on GitHub alone", "core: a ready one holds it",
            "dependabot: merged", "dependabot: an older one is there", "named_by: merged", "closed_by_person: it was", "sync: a run's", "issue_accepted: by body and branch",
-           "criteria: all", "runs: spent", "drop_rounds: spent", "failure: GitHub's limit", "main_red: red there too", "verdict: another check ended since", "judged: the Spec was sealed since", "judged: an empty range"]
+           "criteria: all", "runs: spent", "drop_rounds: spent", "failure: GitHub's limit", "main_red: red there too", "main_red: red there, the 150th of 300", "verdict: another check ended since", "judged: the Spec was sealed since", "judged: an empty range"]
 
 
 @pytest.mark.parametrize("what", MISREAD)
@@ -362,6 +380,61 @@ def test_c3_what_an_item_names_and_was_not_read_is_unknown():
         found = mod.read_item(REPO, number, gh, NOW)
         assert {name for name in found if found[name] != was[name]} == names, what
         assert all(found[name]["state"] == "unknown" and "504" in found[name]["value"] for name in names), what
+
+
+def red_with_main(checks, pull=None):
+    return world({}, {"checks": [check("unit", "FAILURE")], **(pull or {})}, main=checks)
+
+
+def both(there, gh):
+    """`main_red` of pull request 2 read alone by GH(how many were asked) and
+    in its whole repository."""
+    def through():
+        asked = []
+
+        def call(args, input=None):
+            asked.append(json.loads(input)["query"])
+            return gh(asked, there.gh(args, input=input))
+        return call
+    mod = facts()
+    return [mod.read_item(REPO, 2, through(), NOW)["main_red"], mod.read_repository(REPO, through(), NOW)[2]["main_red"]]
+
+
+def test_a_default_branch_that_moved_between_two_pages_is_unknown_never_of_two_commits():
+    """#2117: the page that has the red check is of another commit."""
+    def moved(asked, answer):
+        return answer.replace(f'"oid": "{head(0)}"', f'"oid": "{head(9)}"') if "main0:" in asked[-1] else answer
+    there = red_with_main(main_of(300, unit=(150, "FAILURE")))
+    assert [found["state"] for found in both(there, lambda asked, answer: answer)] == ["yes", "yes"]
+    for found in both(there, moved):
+        assert found["state"] == "unknown" and "moved" in found["value"], found
+
+
+def test_a_page_of_the_default_branchs_checks_that_fails_is_unknown_with_why():
+    def failed(asked, answer):
+        if "main0:" in asked[-1]:
+            raise RuntimeError("gh: HTTP 504")
+        return answer
+    for found in both(red_with_main(main_of(300, unit=(150, "FAILURE"))), failed):
+        assert found["state"] == "unknown" and "504" in found["value"], found
+
+
+def test_more_checks_there_than_are_ever_read_are_unknown_never_a_no():
+    for found in both(red_with_main(main_of(1400, unit=(1250, "FAILURE"))), lambda asked, answer: answer):
+        assert found["state"] == "unknown" and "not read" in found["value"], found
+
+
+@pytest.mark.parametrize("pull,asks", [({"checks": [check("unit")]}, False), ({"checks": [check("Merge verdict", "FAILURE")]}, False), ({"checks": None}, False),
+                                       ({}, True), ({"checks": [check(f"own {n}") for n in range(250)]}, True)],
+                         ids=["green", "only the engine's own is red", "none yet", "red", "its own unread"])
+def test_the_rest_of_the_default_branchs_checks_is_asked_for_only_where_it_is_needed(pull, asks):
+    sent = []
+
+    def seen(asked, answer):
+        sent.append("main0:" in asked[-1])
+        return answer
+    both(red_with_main(main_of(300), pull), seen)
+    assert any(sent) is asks
 
 
 def test_with_no_engine_told_whether_an_older_one_stopped_it_is_unknown(monkeypatch):

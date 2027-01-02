@@ -51,8 +51,13 @@ page of a kind, one for the seals and one for what a first page left short
 (checks past 100, a board that is not among the first or the last comments)
 and the items named that are not among those read, and one more for what only
 those comments name: 11 at most for 25 pull requests and 50 issues
-(tests/workflows/test_facts_budget_repository.py). A page GitHub does not answer is asked for again in smaller ones, and a rate
-limit ends the read.
+(tests/workflows/test_facts_budget_repository.py). The checks of the default
+branch's head are read whole too, but only where a pull request needs them, a
+red check of its own or checks of its own still unread (#2117): the first 100
+and the last with the item or the page, the next 100 in that same query for
+what was left short, and one more point for each 100 past 300, up to about
+1,200 (REST_ROUNDS); past that they are unread. A page GitHub does not answer
+is asked for again in smaller ones, and a rate limit ends the read.
 
 Environment: GH_TOKEN, for `read` alone.
 """
@@ -287,7 +292,7 @@ LAST_CHECKS = "lastContexts: contexts(last: 100) { " + CHECKS + " }"
 RECEIPT = "object(expression: %s) { ... on Tree { entries { name object { ... on Blob { text isTruncated } } } } }"
 OWNERS = "\n".join(f'owners{i}: object(expression: "HEAD:{path}") {{ ... on Blob {{ text isTruncated }} }}' for i, path in enumerate(deciders.CODEOWNERS))
 AROUND = ("collaborators(first: 100) { pageInfo { hasNextPage } edges { permission node { login } } }\n"
-          "defaultBranchRef { name target { ... on Commit { statusCheckRollup { contexts(first: 100) { " + CHECKS + " } } } } }\n" + OWNERS)
+          "defaultBranchRef { name target { ... on Commit { oid statusCheckRollup { contexts(first: 100) { totalCount " + CHECKS + " } " + LAST_CHECKS + " } } } }\n" + OWNERS)
 # An item another one names, read by its number. One whole, beside an item
 # read alone: what an acceptance is told from, or whether it holds the core.
 # Beside a repository's own, whose open items are all read, only whether it is
@@ -417,6 +422,25 @@ def shortfall(node, kind):
     return out
 
 
+def main_short(repository, items):
+    """The default branch's head commit, when more of its checks exist than
+    were read and a pull request of ITEMS ({number: (kind, node)}) needs them:
+    it has a red check of its own, or checks still unread that may be (#2117).
+    Else None: nothing else asks for them."""
+    def needs(node):
+        try:
+            return any(own_red(node))
+        except (Unread, *STRANGE):
+            return False  # Its own checks could not be told: main's say nothing.
+    try:
+        commit = table(repository, "defaultBranchRef", "target")
+        short_of = nodes(commit, "statusCheckRollup", "contexts")[1]
+        # Without its SHA, a later page could be another commit's.
+        return commit if short_of and text(commit, "oid") and any(kind == PULL and needs(node) for kind, node in items.values()) else None
+    except (Unread, *STRANGE):
+        return None
+
+
 class Named:
     """What the items read name and is not at hand, for the one query that
     reads it: the NUMBERS of items, WHOLE or only whether each is closed; the
@@ -483,20 +507,25 @@ def named_by_items(items, repo, whole):
     return out
 
 
-def fill(gh, repo, items, named):
+def fill(gh, repo, items, named, main=None):
     """Reads what the first pages left short, and what is NAMED, in one query
     for all of them, again while a list is short. ITEMS: {number: (kind,
-    node)}. What cannot be read stays unread, with why. What NAMED gives."""
+    node)}; MAIN: the default branch's head commit, when its checks are asked
+    for too (main_short). What cannot be read stays unread, with why. What
+    NAMED gives."""
     more, given = {}, named.given({}, repo)
-    for number, (kind, node) in items.items():
-        for what in shortfall(node, kind):
-            conn = node["comments"] if what == "comments" else rollup_of(node)["contexts"]
-            try:
-                cursor, total = text(conn, "pageInfo", "endCursor"), number_at(conn, "totalCount")
-            except Unread:
-                continue
-            if cursor and total:
-                more[(number, what)] = {"conn": conn, "cursor": cursor, "node": node, "got": [], "left": total - len(conn["nodes"])}
+    # Each list that is short, and the commit its pages must be of.
+    short_ones = [(number, what, node["comments"] if what == "comments" else rollup_of(node)["contexts"], node.get("headRefOid"))
+                  for number, (kind, node) in items.items() for what in shortfall(node, kind)]
+    if main is not None:
+        short_ones.append((0, "main", main["statusCheckRollup"]["contexts"], main["oid"]))
+    for number, what, conn, oid in short_ones:
+        try:
+            cursor, total = text(conn, "pageInfo", "endCursor"), number_at(conn, "totalCount")
+        except Unread:
+            continue
+        if cursor and total:
+            more[(number, what)] = {"conn": conn, "cursor": cursor, "oid": oid, "got": [], "left": total - len(conn["nodes"])}
     asked_too = named.asked()
     for _ in range(REST_ROUNDS):
         if not more and not asked_too:
@@ -510,6 +539,8 @@ def fill(gh, repo, items, named):
                 # By its kind: one request, not one for each kind it may be.
                 field = "issue" if items[number][0] == ISSUE else "pullRequest"
                 asked.append(f"{key}: {field}(number: {int(number)}) {{ comments{page} {{ pageInfo {{ hasNextPage endCursor }} {COMMENT} }} }}")
+            elif what == "main":
+                asked.append(f"{key}: defaultBranchRef {{ target {{ ... on Commit {{ oid statusCheckRollup {{ contexts{page} {{ {CHECKS} }} }} }} }} }}")
             else:
                 asked.append(f"{key}: pullRequest(number: {int(number)}) {{ commits(last: 1) {{ nodes {{ commit {{ oid statusCheckRollup {{ contexts{page} {{ {CHECKS} }} }} }} }} }} }}")
         try:
@@ -524,13 +555,14 @@ def fill(gh, repo, items, named):
             conn = one["conn"]
             try:
                 got = at(data, "repository", f"{what}{number}")
-                if what == "contexts":
-                    commit = at(got, "commits", "nodes", 0, "commit")
-                    if at(commit, "oid") != at(one["node"], "headRefOid"):
-                        raise Unread("its head moved while its checks were read")
+                if what != "comments":
+                    commit = at(got, "target") if what == "main" else at(got, "commits", "nodes", 0, "commit")
+                    if at(commit, "oid") != at(one["oid"]):
+                        raise Unread("the default branch moved while its checks were read" if what == "main" else "its head moved while its checks were read")
                     got = at(commit, "statusCheckRollup")
-                page = nodes(got, what)[0]
-                info = at(got, what, "pageInfo") or {}
+                listed = "comments" if what == "comments" else "contexts"
+                page = nodes(got, listed)[0]
+                info = at(got, listed, "pageInfo") or {}
                 info = info if isinstance(info, dict) else {}
             except (Unread, *STRANGE) as why:
                 conn["unread"] = why if isinstance(why, Unread) else Unread("more of it could not be parsed")
@@ -634,18 +666,24 @@ def main_checks(repository):
     return {key: "runs" if not one["done"] else "red" if one["red"] and one["how"] not in ("CANCELLED", "STALE") else "green" for key, one in last.items()}, more
 
 
+def tried(read):
+    """What READ gives, or the Unread that says why it gave nothing."""
+    try:
+        return read()
+    except Unread as why:
+        return why
+    except STRANGE:
+        return Unread("it could not be parsed")
+
+
 def around_of(repository, repo, now):
     """What every fact of REPO may need beside the item: who decides there,
-    its CODEOWNERS and its collaborators, its default branch and what is red
-    there, the policy and the engine in force, each Unread when it was not
-    read; and NOW."""
-    def tried(read):
-        try:
-            return read()
-        except Unread as why:
-            return why
-        except STRANGE:
-            return Unread("it could not be parsed")
+    its CODEOWNERS and its collaborators, its default branch, the policy and
+    the engine in force, each Unread when it was not read; and NOW. What is
+    red at the default branch (`main`) is told once `fill` read the rest of
+    its checks: here its two windows are put in one."""
+    def both():
+        windows(at(repository, "defaultBranchRef", "target", "statusCheckRollup") or {}, "contexts", "lastContexts")
 
     def owners():
         for i in range(len(deciders.CODEOWNERS)):
@@ -662,8 +700,9 @@ def around_of(repository, repo, now):
         for i in range(len(at(found, "edges") or [])):
             roles[(text(found, "edges", i, "node", "login") or "").lower()] = (text(found, "edges", i, "permission") or "").lower()
         return roles, bool((at(found, "pageInfo") or {}).get("hasNextPage"))
+    tried(both)  # What could not be told of them is said by main_checks.
     return {"repo": repo, "value": who_decides(repo), "owners": tried(owners), "roles": tried(roles), "test identity": tried(lambda: test_identity(repo)),
-            "default": tried(lambda: text(repository, "defaultBranchRef", "name")), "main": tried(lambda: main_checks(repository)),
+            "default": tried(lambda: text(repository, "defaultBranchRef", "name")), "main": Unread("the default branch's checks were not read"),
             "policy": policy_in_force(), "now": stamp(now), "others": {}, "commits": {}, "lane": None}
 
 
@@ -1837,8 +1876,10 @@ def put_seals(node, read):
 
 def read_item(repo, number, gh, now):
     """The facts of one item, for 1 point, and 1 more when it names another.
-    What lies between the first and the last 100 of a long list is not read,
-    and what needs it is unknown."""
+    What lies between the first and the last 100 of a long list of its own is
+    not read, and what needs it is unknown. Of the default branch's checks it
+    is, in the query for what the item names, where a red check of the item's
+    asks for them (main_short)."""
     kind, node, around = None, None, {}
     try:
         data = ask(gh, ITEM, {**owner_name(repo), "number": int(number), "receipts": f"{receipts.BRANCH}:issues/{int(number)}"})
@@ -1850,7 +1891,9 @@ def read_item(repo, number, gh, now):
         put_seals(node, lambda: at(data, "repository", "receipts"))
         closing_pulls(node, repo)
         prepared(node, kind)
-        around.update(fill(gh, repo, {}, named_by_items({int(number): (kind, node)}, repo, True)))
+        mine = {int(number): (kind, node)}
+        around.update(fill(gh, repo, {}, named_by_items(mine, repo, True), main_short(data["repository"], mine)))
+        around["main"] = tried(lambda: main_checks(data["repository"]))
         around["others"][int(number)] = node
     except Unread as why:
         node = why
@@ -1911,7 +1954,8 @@ def read_repository(repo, gh, now):
         gh = spent
     items = {**{n: (ISSUE, prepared(node, ISSUE)) for n, node in issues.items()}, **{n: (PULL, prepared(node, PULL)) for n, node in pulls.items()}}
     named = named_by_items(items, repo, False)
-    around.update(fill(gh, repo, items, named))
+    around.update(fill(gh, repo, items, named, main_short(first, items)))
+    around["main"] = tried(lambda: main_checks(first))
     # A board or a record found only now, among the comments read after the
     # first page, may name one more.
     late = named_by_items(items, repo, False)
@@ -1957,21 +2001,23 @@ def read_head(repo, number, gh):
 
 def waits(path=WAITS):
     """policy/waits.yml: {"default": minutes, "facts": {name: minutes, `none`
-    or {"after-reset": minutes}}, "tried": {name: minutes}}, the last what a
-    step tried for that fact gets where it is not the fact's own time.
-    ValueError on one it does not know."""
+    or {"after-reset": minutes}}, "tried": {name: minutes}, "unread": {name:
+    minutes}}: `tried` is what a step tried for that fact gets, and `unread`
+    how long the fact is waited for while it could not be told, each where it
+    is not the fact's own time. ValueError on one it does not know."""
     def minutes(value):
         return isinstance(value, int) and not isinstance(value, bool) and value > 0
     if not os.path.exists(path):
         raise ValueError(f"{path} is not there")
     conf = policy.load_yaml(path)
     if isinstance(conf, dict):
-        conf = {"tried": {}, **conf}
-    if not isinstance(conf, dict) or set(conf) != {"default", "facts", "tried"} or not minutes(conf["default"]) or not all(isinstance(conf[k], dict) for k in ("facts", "tried")):
-        raise ValueError(f"{path}: `default` (minutes), `facts` and `tried` are what it holds")
-    for name, value in conf["tried"].items():
-        if name not in FACTS or not minutes(value):
-            raise ValueError(f"{path}: tried: {name}: {value!r}: a fact and its minutes are what it holds")
+        conf = {"tried": {}, "unread": {}, **conf}
+    if not isinstance(conf, dict) or set(conf) != {"default", "facts", "tried", "unread"} or not minutes(conf["default"]) or not all(isinstance(conf[k], dict) for k in ("facts", "tried", "unread")):
+        raise ValueError(f"{path}: `default` (minutes), `facts`, `tried` and `unread` are what it holds")
+    for key in ("tried", "unread"):
+        for name, value in conf[key].items():
+            if name not in FACTS or not minutes(value):
+                raise ValueError(f"{path}: {key}: {name}: {value!r}: a fact and its minutes are what it holds")
     for name, value in conf["facts"].items():
         if name not in FACTS:
             raise ValueError(f"{path}: {name} is no fact")

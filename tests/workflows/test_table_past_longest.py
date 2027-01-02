@@ -185,6 +185,33 @@ def test_c9_what_has_no_longest_time_is_waited_for_and_asked_of_nobody(name):
     assert (got["step"], got["fact"]) == ("wait", "accepted_by_decider"), got
 
 
+def test_a_main_red_that_could_not_be_told_is_waited_for_only_so_long():
+    """#2117: a check red on the default branch too, or that runs there, is
+    waited for as long as it takes; one nobody could tell, for its `unread`
+    time, then a person is asked, once."""
+    mod, minutes = table(), longest().get("unread", {}).get("main_red")
+    assert longest()["facts"]["main_red"] == "none" and minutes == longest()["default"]
+    red = {"checks_green": {"state": "no", "value": ["unit"]}, "failure": {"state": "yes", "value": {"why": "own", "checks": ["unit"]}}}
+    for state in ("yes", "pending"):
+        facts = item(mod, PULL, {**red, "main_red": {"state": state, "value": ["unit"], "since": stamp(LONG_AGO)}})
+        got = mod.decide(facts, longest(), {}, NOW)
+        assert (got["step"], got["fact"]) == ("wait", "main_red") and "no longest time" in got["reason"], got
+    facts = item(mod, PULL, {**red, "main_red": {"state": "unknown", "value": "HTTP 502"}})
+    # It says no since: the wait the board wrote is what it counts from.
+    for ago, want in ((0, "wait"), (minutes - 1, "wait"), (minutes, "ask")):
+        got = mod.decide(facts, longest(), written(mod, facts, "wait", NOW - datetime.timedelta(minutes=ago)), NOW)
+        assert (got["step"], got["fact"]) == (want, "main_red"), (ago, got)
+    got = mod.decide(facts, longest(), written(mod, facts, "ask", LONG_AGO), NOW)
+    assert got["step"] == "wait" and "a person was asked" in got["reason"], got
+    # A file that lacks it, or says a state there is not, tells no more.
+    for one in (None, {"state": "perhaps", "since": stamp(LONG_AGO)}):
+        facts["main_red"] = one
+        assert mod.decide(facts, longest(), written(mod, facts, "wait", LONG_AGO), NOW)["step"] == "ask", one
+    # A policy with no `unread` is one where it waits as before.
+    facts["main_red"] = fact("unknown", "HTTP 502", LONG_AGO)
+    assert mod.decide(facts, {k: v for k, v in longest().items() if k != "unread"}, {}, NOW)["step"] == "wait"
+
+
 @pytest.mark.parametrize("name", ["model_limited", "rate_limited"])
 @pytest.mark.parametrize("job,step", [("review", "review"), ("decision", "decide"), ("fix", "start"), (None, "start")])
 def test_c9_a_limit_counts_from_its_reset_and_runs_the_job_it_stopped(name, job, step):

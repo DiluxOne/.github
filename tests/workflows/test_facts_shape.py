@@ -82,7 +82,8 @@ def test_what_was_not_read_is_unknown_and_never_a_no(how):
     # Longer lists than a first page, so that what follows it is read too.
     talk = [gh.comment(f"word {n}", by="ana") for n in range(30)]
     checks = [{"name": name, "status": "COMPLETED", "conclusion": "SUCCESS"} for name in ["tests", *(f"c{n}" for n in range(120))]]
-    mod, fake = facts(), world({"comments": [*talk, gh.board_comment({"core_wait": 2}), *talk]}, {"checks": checks})
+    mod, fake = facts(), world({"comments": [*talk, gh.board_comment({"core_wait": 2}), *talk]}, {"checks": [*checks, {"name": "unit", "status": "COMPLETED", "conclusion": "FAILURE"}]},
+                               main=[{"name": f"m{n}", "status": "COMPLETED", "conclusion": "SUCCESS"} for n in range(250)])
     was = {n: read(fake, n) for n in (1, 2)}
     assert mod.read_repository(REPO, fake.gh, NOW) == was
     met = set()
@@ -312,12 +313,16 @@ def test_waits_names_only_facts(tmp_path):
     assert conf["default"] == 180 and conf["facts"], conf
     assert set(conf["facts"]) <= set(mod.FACTS)
     assert set(conf["tried"]) <= set(mod.FACTS) and conf["tried"]["merge_state"] > conf["facts"]["merge_state"]
+    # Red on the default branch too has no longest time; not told, it has.
+    assert set(conf.get("unread", {})) <= set(mod.FACTS) and (conf["facts"]["main_red"], conf.get("unread", {}).get("main_red")) == ("none", conf["default"])
     (tmp_path / "waits.yml").write_text("default: 180\nfacts: {}\n", encoding="utf-8")
-    assert mod.waits(str(tmp_path / "waits.yml"))["tried"] == {}, "a policy with no `tried` says none"
+    assert [mod.waits(str(tmp_path / "waits.yml"))[key] for key in ("tried", "unread")] == [{}, {}], "a policy with no `tried`, nor `unread`, says none"
     assert conf["facts"]["blocked"] == "none" and set(conf["facts"]["model_limited"]) == {"after-reset"}
     for wrong in ("default: 180\nfacts: {nothing_of_it: 5}\n", "default: 180\nfacts: {open: soon}\n", "default: 180\nfacts: {open: {after: 5}}\n",
                   "default: none\nfacts: {}\n", "facts: {}\n", "default: 180\nfacts: {open: 0}\n",
-                  "default: 180\nfacts: {}\ntried: {nothing_of_it: 5}\n", "default: 180\nfacts: {}\ntried: {open: none}\n", "default: 180\nfacts: {}\nother: {}\n"):
+                  "default: 180\nfacts: {}\ntried: {nothing_of_it: 5}\n", "default: 180\nfacts: {}\ntried: {open: none}\n", "default: 180\nfacts: {}\nother: {}\n",
+                  "default: 180\nfacts: {}\nunread: {nothing_of_it: 5}\n", "default: 180\nfacts: {}\nunread: {open: none}\n", "default: 180\nfacts: {}\nunread: {open: 0}\n",
+                  "default: 180\nfacts: {}\nunread: 5\n"):
         (tmp_path / "waits.yml").write_text(wrong, encoding="utf-8")
         with pytest.raises(ValueError):
             mod.waits(str(tmp_path / "waits.yml"))

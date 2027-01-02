@@ -38,10 +38,11 @@ def facts():
     return mod
 
 
-def busy(pulls=25, issues=50):
+def busy(pulls=25, issues=50, main=()):
     """A repository as busy as C10 says: every item with a board and labels,
     a pull request with more checks than one page, an issue whose board is
-    not among its first nor its last comments."""
+    not among its first nor its last comments; and MAIN, the checks of its
+    default branch's head."""
     import fake_github as gh
     items, sealed = [], {}
     talk = [gh.comment(f"word {n}", by="ana") for n in range(30)]
@@ -56,10 +57,14 @@ def busy(pulls=25, issues=50):
                              checks=[{"name": f"check {i}", "status": "COMPLETED", "conclusion": "SUCCESS"} for i in range(129)]
                              + [{"name": "the last", "status": "IN_PROGRESS"}] if n == MANY_CHECKS else [{"name": "tests", "status": "COMPLETED", "conclusion": "SUCCESS"}],
                              suites=[{"path": ".github/workflows/ci.yml"}]))
-    return gh.FakeGitHub({REPO: gh.repository(items, rules=[{"contexts": ["tests"]}, {"workflows": [".github/workflows/ci.yml"]}], seals=sealed)})
+    return gh.FakeGitHub({REPO: gh.repository(items, rules=[{"contexts": ["tests"]}, {"workflows": [".github/workflows/ci.yml"]}], seals=sealed, main=main)})
 
 
-def busier(pulls=25, issues=50):
+def checks_of_main(total):
+    return [{"name": f"check {c}", "status": "COMPLETED", "conclusion": "SUCCESS"} for c in range(total)]
+
+
+def busier(pulls=25, issues=50, main=None):
     """As busy, with all that the facts of #2059 read: red checks, pull
     requests GitHub did not link or whose issue closed, stops, an empty range
     judged, issues that wait for the core, and a lane's whose Dependabot pull
@@ -89,8 +94,8 @@ def busier(pulls=25, issues=50):
                              comments=[*talk, gh.board_comment({"description_mismatch_head": head}, "PullRequest"), record, *talk],
                              checks=[{"name": f"check {c}", "status": "COMPLETED", "conclusion": "FAILURE" if c == 128 else "SUCCESS"} for c in range(129)],
                              suites=[{"path": ".github/workflows/ci.yml"}]))
-    main = [{"name": f"check {c}", "status": "COMPLETED", "conclusion": "SUCCESS"} for c in range(129)]
-    return gh.FakeGitHub({REPO: gh.repository(items, rules=[{"contexts": ["check 1"]}, {"workflows": [".github/workflows/ci.yml"]}], seals=sealed, main=main[-100:])})
+    main = checks_of_main(129)[-100:] if main is None else main
+    return gh.FakeGitHub({REPO: gh.repository(items, rules=[{"contexts": ["check 1"]}, {"workflows": [".github/workflows/ci.yml"]}], seals=sealed, main=main)})
 
 
 def test_c10_a_busy_repository_takes_eleven_points_and_no_rest():
@@ -115,6 +120,27 @@ def test_c10_one_item_takes_a_point_and_one_more_for_what_it_names(number):
     world.points = 0
     assert mod.read_item(REPO, number, world.gh, NOW) == whole
     assert world.points == (2 if number > 1000 else 1) and world.rest == []
+
+
+@pytest.mark.parametrize("made", ["busy", "busier"])
+def test_a_default_branch_of_300_checks_costs_no_point_more(made):
+    """#2117: its first 100 and its last with the items, the 100 between them
+    in the query for what was left short; past 300, a point for each 100."""
+    mod = facts()
+    for total, most in ((300, MOST), (500, MOST + 2)):
+        world = (busy if made == "busy" else busier)(main=checks_of_main(total))
+        found = mod.read_repository(REPO, world.gh, NOW)
+        # The one left short is told too, and none waits for what was not read.
+        assert {item["main_red"]["state"] for item in found.values() if "main_red" in item} == {"no"}
+        assert world.points <= most and world.rest == [], world.queries
+
+
+@pytest.mark.parametrize("total,points", [(100, 2), (300, 2), (301, 3), (1200, 11), (5000, 11)])
+def test_one_pull_request_with_a_red_check_reads_the_default_branchs_at_this_cost(total, points):
+    """#2117: and never more than REST_ROUNDS pages of it."""
+    mod, world = facts(), busier(main=checks_of_main(total))
+    assert mod.read_item(REPO, 1002, world.gh, NOW)["main_red"]["state"] == ("no" if total <= 1200 else "unknown")
+    assert world.points == points and world.rest == []
 
 
 def test_c10_more_items_cost_more_pages_not_a_read_each():

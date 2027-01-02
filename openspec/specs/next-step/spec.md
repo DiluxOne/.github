@@ -84,6 +84,15 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **TEST** tests/workflows/test_facts_next_step.py::test_c3_a_new_fact_that_was_not_read_is_unknown_with_why_never_no
 - **TEST** tests/workflows/test_facts_next_step.py::test_c3_what_an_item_names_and_was_not_read_is_unknown
 
+#### Scenario: The default branch has more checks than one page
+- **GIVEN** a pull request with a red check, and a default branch whose head has more than 100 checks
+- **WHEN** its facts are read
+- **THEN** `main_red` is told from all of them, page after page, and is `unknown`, with why, when a page fails, the branch moved meanwhile, or there are more than are ever read
+- **TEST** tests/workflows/test_facts_next_step.py::test_a_new_fact_says_what_the_item_is_alone_and_in_its_repository
+- **TEST** tests/workflows/test_facts_next_step.py::test_a_default_branch_that_moved_between_two_pages_is_unknown_never_of_two_commits
+- **TEST** tests/workflows/test_facts_next_step.py::test_a_page_of_the_default_branchs_checks_that_fails_is_unknown_with_why
+- **TEST** tests/workflows/test_facts_next_step.py::test_more_checks_there_than_are_ever_read_are_unknown_never_a_no
+
 #### Scenario: What it is given is no fact
 - **WHEN** the file lacks a fact, or holds a state or a value the table does not know
 - **THEN** the step is a wait for that fact
@@ -162,6 +171,15 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** GitHub did not start a workflow its base requires, or that could not be read
 - **THEN** the workflow runs again once, and then a person is asked once; its merge state, checks, review or decision, unread alone, are neither a wait nor a question
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_a_pull_request_of_somebody_else_asks_only_for_a_workflow_that_did_not_start
+
+### Requirement: A fact that could not be told has a longest time of its own
+A fact that is `unknown` SHALL be waited for its time in `unread:` of `policy/waits.yml`, where it has one, in place of its own longest time.
+
+#### Scenario: Whether its red check is red on the default branch too could not be told
+- **GIVEN** a pull request with a red check, whose `main_red` is `unknown`
+- **WHEN** 180 minutes went by (`unread:` in `policy/waits.yml`)
+- **THEN** a person is asked, once, while a check that is red on the default branch too, or still runs there, is waited for as long as it takes
+- **TEST** tests/workflows/test_table_past_longest.py::test_a_main_red_that_could_not_be_told_is_waited_for_only_so_long
 
 ### Requirement: The table is compared with today's step and changes nothing
 In a repository whose `decision-engine` is `compare`, the hourly sweep SHALL ask the table for the step of each item its passes decide on, right before they act or where they leave it, and SHALL add one line to `table-differences.jsonl` when the two differ: both answers with their reasons, and the state of each fact, never its value. Only today's step SHALL be carried out, whatever becomes of the comparison.

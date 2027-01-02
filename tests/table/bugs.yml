@@ -19,7 +19,8 @@
 #                    and the head and the digest (`facts`) are the item's own,
 #                    unless they are given: words for the facts as they were
 #                    when that step was tried
-#           expect   the step; with the fact of a wait, the why of a round
+#           expect   the step; with the fact of a wait or of a question, the
+#                    why of a round
 #           job      in the place of item, facts and step: why its state is a
 #                    job's own, inside a run, and no item's. Four are, and the
 #                    test holds that no other says so.
@@ -753,3 +754,12 @@ bugs:
       checks_green: {state: "yes", since: "2026-12-31T11:40:00Z"}
       decision: {state: "no", value: person}
     expect: {step: decide}
+
+  - number: 2117
+    says: its red check could not be looked for on main, whose checks are more than were read, for a day
+    item: pull request
+    facts:
+      checks_green: {state: "no", value: [unit], since: "2026-12-30T12:00:00Z"}
+      failure: {state: "yes", value: {why: own, checks: [unit]}, since: "2026-12-30T12:00:00Z"}
+      main_red: {state: unknown, value: more of `contexts` exist than were read, since: "2026-12-30T12:00:00Z"}
+    expect: {step: ask, fact: main_red}
