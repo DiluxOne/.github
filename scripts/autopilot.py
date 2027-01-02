@@ -318,8 +318,10 @@
                              conventions check (#699; the agent runs it)
   autopilot.py describe FILE What changes, How I tested it and the `Test:`
                              lines rewritten where the review said the
-                             description does not match (#924; the agent
-                             runs it)
+                             description does not match (#924), or to write
+                             a `Behaviour:` line, each one there kept
+                             unless the rewrite answers it (#2043; the
+                             agent runs it)
   autopilot.py supersede N TEXT
                              line N of the description's Decisions log,
                              one the autopilot wrote, struck through with

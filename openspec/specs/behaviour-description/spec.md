@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What a repository says of how it behaves stays true: a pull request that changes a behaviour changes the requirement that describes it, so the next change starts from a description that holds. Each requirement names the tests that prove it. `scripts/openspec.py check` asks both, in the conventions check and in the local review, and its `validate` runs OpenSpec's own validator. Its `merge` keeps what two pull requests wrote of the same description when the autopilot brings a branch in step with main.
+What a repository says of how it behaves stays true: a pull request that changes a behaviour changes the requirement that describes it, so the next change starts from a description that holds. Each requirement names the tests that prove it. `scripts/openspec.py check` asks both, in the conventions check and in the local review, and its `validate` runs OpenSpec's own validator. Its `merge` keeps what two pull requests wrote of the same description when the autopilot brings a branch in step with main. The autopilot reads the description before it specifies a change, corrects it where the code proves it false, and writes it before its pull request is ready.
 
 ## Requirements
 
@@ -184,7 +184,7 @@ A change to a file an agent or the review follows (AGENTS.md, CLAUDE.md, a rule,
 - **TEST** tests/workflows/test_openspec_check.py::test_c9_documentation_nobody_follows_stays_documentation
 
 ### Requirement: The setting says whether an error fails
-Where `behaviour-description` is `required` an error of the check SHALL fail the conventions check; while it is `warn` it SHALL be a warning and the check SHALL pass. The value is the repository's in `repos.yml`, else the organisation's in `org.yml`, and any other value is an error.
+Where `behaviour-description` is `required` an error of the check SHALL fail the conventions check; while it is `warn` it SHALL be a warning and the check SHALL pass. The value is the repository's in `repos.yml`, else the organisation's in `org.yml`, and any other value is an error. The organisation's is `required`; the test repository, whose fixed change describes nothing, is at `warn`.
 
 #### Scenario: It is required
 - **WHEN** the check gives an error in a repository where the setting is `required`
@@ -200,6 +200,108 @@ Where `behaviour-description` is `required` an error of the check SHALL fail the
 - **WHEN** a repository's entry in `repos.yml` sets it
 - **THEN** that value wins over the organisation's
 - **TEST** tests/workflows/test_openspec_check.py::test_mode_is_the_repositorys_else_the_organisations
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_it_is_required_everywhere_but_in_the_test_repository
+
+### Requirement: The Spec starts from the description and follows the code
+The task of an autopilot's Spec SHALL carry, whole, each requirement the PRD touches: one whose name or capability the PRD writes, or that names a file of the PRD's impact map. It SHALL say that the code is what is true, and ask for a line `Behaviour: corrected "<requirement>", <what the code does>` in the Spec's approach for each requirement that is false, which the draft pull request then says under What changes. The other requirements are listed by name.
+
+#### Scenario: The description says one thing and the code another
+- **GIVEN** a requirement the code does not do as it is written
+- **WHEN** the Spec of a change that touches it is written
+- **THEN** the task has that requirement and the rule to follow the code, and the correction the Spec writes is in the pull request from its first description
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_the_specs_task_has_the_descriptions_the_prd_touches_and_follows_the_code
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_the_specs_correction_is_in_the_pull_request_from_its_first_body
+
+#### Scenario: The PRD writes a name
+- **WHEN** the PRD names a requirement or a capability, and no file
+- **THEN** that requirement, or those of that capability, are carried whole
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_a_requirement_or_a_capability_the_prd_writes_is_carried
+
+#### Scenario: A description that is hostile or very large
+- **WHEN** a requirement has a fence, control characters or a size past what the task takes
+- **THEN** it stays data inside one fence, and what does not fit is listed by name, the rest counted
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_what_it_carries_is_data_and_held_to_a_size
+
+#### Scenario: Nothing to carry
+- **WHEN** the repository describes nothing, or its description cannot be read
+- **THEN** the task says so in a line, the second one sending the agent to `openspec/specs/`, and the Spec is written all the same
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_a_repository_that_describes_nothing_or_cannot_be_read_gets_a_line
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_the_spec_job_adds_it_to_the_task_before_the_agent_starts
+
+### Requirement: An autopilot's pull request is ready only with its behaviour described
+Where the setting is `required`, an autopilot's pull request SHALL NOT be marked ready while the check gives an error, nor while OpenSpec's validator refuses a description the change touched, and the reason SHALL say how to answer it. The step that holds the key runs the check alone, on the description GitHub has. What could not be checked SHALL be said and SHALL NOT hold the pull request: the conventions check decides on it.
+
+#### Scenario: A feature in a repository that describes nothing
+- **GIVEN** a repository with no `openspec/`
+- **WHEN** the autopilot finishes a feature
+- **THEN** its pull request is refused until `openspec/specs/` describes what the feature does, as the work's task asks
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_a_feature_is_ready_once_the_description_has_what_it_does
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_the_works_task_asks_for_the_requirements_of_its_criteria
+
+#### Scenario: It describes more than the change does
+- **WHEN** it adds a requirement whose test the change leaves alone, or is not there
+- **THEN** it is refused, and that requirement is named
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_what_the_feature_does_not_do_is_not_described
+
+#### Scenario: No behaviour changes
+- **WHEN** the description says `Behaviour: none, <reason>`
+- **THEN** it is ready, with nothing in `openspec/`
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_a_change_of_no_behaviour_says_why_and_is_ready
+
+#### Scenario: The validator
+- **WHEN** OpenSpec's validator refuses the description, or could not run
+- **THEN** the first is refused with its message, and the second is said and ready
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_a_description_the_validator_refuses_is_not_ready_and_one_it_cannot_read_is
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_a_check_that_could_not_run_is_said_and_refuses_nothing
+
+#### Scenario: The step that holds the key
+- **WHEN** the pull request is marked ready, after the agent or by the round's end
+- **THEN** the check runs again on the description GitHub has, and the validator does not
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_the_one_path_that_marks_it_ready_reads_the_description_on_github
+
+#### Scenario: The setting is warn
+- **WHEN** the repository's setting is `warn`
+- **THEN** what is wrong is said, and the pull request is ready
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_where_the_setting_is_warn_it_is_said_and_goes_on
+
+### Requirement: A correction the pull request says is one it makes
+An autopilot's pull request SHALL NOT be marked ready while a `corrected` line of its description names a requirement the change leaves as it was, or one that does not exist.
+
+#### Scenario: The requirement is as it was
+- **WHEN** the description says a requirement was corrected, and its text did not change
+- **THEN** the pull request is refused and the requirement named, until its text says what the code does
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_it_is_ready_once_the_description_is_corrected
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_the_correction_is_asked_where_it_is_marked_ready_too
+
+### Requirement: A rewrite of the description keeps its Behaviour lines
+When the autopilot rewrites What changes and leaves out a `Behaviour:` line that was there, the line SHALL be put back, unless the rewrite has a line for the same requirement; a `none` that quotes no requirement goes with any line of the rewrite. A rewrite that would hide the lines in an open fence or comment SHALL be refused.
+
+#### Scenario: The rewrite says nothing of it
+- **WHEN** a rewrite has no `Behaviour:` line
+- **THEN** each line the description had stays
+- **TEST** tests/workflows/test_openspec_flow.py::test_c5_a_rewrite_keeps_each_line_but_one_it_answers
+
+### Requirement: The fix round is told how to fix a description
+The task of a fix round after a failed conventions check SHALL say, when an error is about the description of the behaviour, to change the requirement with the code or to write one of the three `Behaviour:` lines, and how.
+
+#### Scenario: The conventions check failed on it
+- **WHEN** an error of the conventions check is about the description
+- **THEN** the round's task has the error, the three lines and the command that writes them
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_a_failed_conventions_check_says_how_to_fix_the_description
+
+### Requirement: The engine's own pull requests say what they do to the behaviour
+Each pull request the engine opens by itself SHALL have a line `Behaviour: none, <reason>` under What changes. A revert SHALL also have a `removed` line for each requirement or scenario it takes out, and a `corrected` one for each it puts back and no test of its own answers for; when the description cannot be read, the revert is opened without them. The line of a security patch SHALL say nothing of the weakness.
+
+#### Scenario: A pull request of the engine
+- **WHEN** the sync, a tool's bump, a release, an adoption, an installation, a family's section, the catalog, the weekly lessons or a security patch opens its pull request
+- **THEN** its description says why no behaviour changes
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_the_pull_requests_the_engine_opens_say_why_no_behaviour_changes
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_a_security_patchs_line_says_nothing_of_the_weakness
+
+#### Scenario: A revert of a described feature
+- **WHEN** a revert takes out a change that added or reworded requirements
+- **THEN** its description names them, and the check passes
+- **TEST** tests/workflows/test_openspec_flow.py::test_c1_a_revert_says_what_it_takes_out_of_the_description
 
 ### Requirement: A check that cannot run is never a pass
 When the check cannot read the commits or a description, or run the validator, it SHALL say so as it says an error, never as a change that is well described.
