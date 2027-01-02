@@ -289,7 +289,12 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    back a test that runs the change on data and shows what is kept or
    restored, named in the Spec's tests (`- Access → <path>`) or by the
    second review, added by the pull request and run green by its
-   required check; a `fix` or `feat` also needs "Test first" green. A
+   required check; a `fix` or `feat` also needs "Test first" green. An
+   Access the first review answers `yes` on a file of
+   `.github/workflows/` asks no test when the second review answers for
+   that file in its place (#2093): it does not block, and it finds the
+   issue asks for each widening of that file it was asked about or read
+   itself, at least one. Any other answer, or none, still asks the test. A
    review's risk or complexity above its lane's `merge` caps asks the
    same evidence there, in any lane (`dependabot-red` among them), never
    a person's merge (#1496): a second review that does not block and the
