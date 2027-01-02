@@ -148,6 +148,17 @@ def test_2021_any_other_200_without_a_role_is_still_no_answer(tmp_path):
         assert "no access" not in ran.stdout + ran.stderr
 
 
+def test_2021_a_200_with_neither_role_name_nor_permission_is_read_again(tmp_path):
+    for body in ("{}", '{"user": {"login": "ana"}}'):
+        ran, reads = may(tmp_path, ok(body))
+        assert (ran.returncode, reads) == (2, 3), (body, ran.stdout, ran.stderr)
+        assert "@ana's role could not be read on 3 tries: HTTP 200: its answer has no `role_name`" in ran.stdout
+        assert "no access" not in ran.stdout + ran.stderr
+        # A try that then answers decides.
+        ran, reads = may(tmp_path, ok(body), role("write"))
+        assert (ran.returncode, reads) == (0, 2), (body, ran.stdout, ran.stderr)
+
+
 def test_c5_the_rate_limit_ends_the_read_at_once(tmp_path):
     limits = (failed("403 Forbidden", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"),
               failed("429 Too Many Requests", "X-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: 1900000000\r\n"))
@@ -183,8 +194,10 @@ def test_c6_the_guard_says_it_could_not_be_read(tmp_path):
 
 
 def test_c7_a_list_with_a_login_it_cannot_read_exits_2_without_it(tmp_path):
+    # The whole list or none (#2021): what a caller asks for when it concludes
+    # something from a login that is not in it.
     answers = {"ana": [role("admin")], "bea": [BAD], "cai": [role("write")]}
-    ran, reads, _ = deciders(tmp_path, ["list", "answer"], answers, stdin="cai\nbea\nana\n")
+    ran, reads, _ = deciders(tmp_path, ["list", "answer", "--whole"], answers, stdin="cai\nbea\nana\n")
     assert ran.returncode == 2, (ran.stdout, ran.stderr)
     lines = ran.stdout.splitlines()
     assert "bea" not in lines
@@ -193,5 +206,5 @@ def test_c7_a_list_with_a_login_it_cannot_read_exits_2_without_it(tmp_path):
     assert lines[:-1] == ["ana"]
     assert [Path(c["args"][-1]).parent.name for c in reads] == ["ana", "bea", "bea", "bea"]
     # Read on the last try, the list is whole.
-    ran, _, _ = deciders(tmp_path, ["list", "answer"], dict(answers, bea=[BAD, BAD, role("write")]), stdin="cai\nbea\nana\n")
+    ran, _, _ = deciders(tmp_path, ["list", "answer", "--whole"], dict(answers, bea=[BAD, BAD, role("write")]), stdin="cai\nbea\nana\n")
     assert (ran.returncode, ran.stdout.splitlines()) == (0, ["ana", "bea", "cai"])

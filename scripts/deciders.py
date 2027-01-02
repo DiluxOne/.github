@@ -29,8 +29,13 @@ widens it. An admin always decides: they can change the setting anyway.
   deciders.py may ACTION LOGIN   exit 0 when LOGIN may (ACTION: answer,
                                  accepted, continue, credits), 1 when not;
                                  prints why, naming who may
-  deciders.py list ACTION        the logins on stdin (one per line) that
-                                 may, one per line
+  deciders.py list ACTION [--whole]
+                                 the logins on stdin (one per line) that
+                                 may, one per line; one whose role could not
+                                 be read is warned about on stderr and left
+                                 out (#2021). With --whole, for a caller that
+                                 concludes something from a login that is not
+                                 in the list, it is the whole list or exit 2
   deciders.py who ACTION         who may, in words, for the bot's comment
   deciders.py --test             self-test
 
@@ -46,7 +51,9 @@ GitHub did not answer (#1977: a 5xx, a 401, no answer at all, a 200 whose
 body is not JSON or has no `role_name`, but for `permission` `none` with an
 empty `role_name`, #2021: no role, an answer) is read up to 3 times,
 DX_SERVER_BACKOFF seconds (5) after the first and twice that after the
-second, and then is that too, never "no access". Exit 3 when a read
+second, and then is that too, never "no access". A `list` with no --whole
+goes on past such a login, and is exit 2 only when it printed nobody or at
+the UNREAD_MAX-th one (#2021). Exit 3 when a read
 got GitHub's API rate limit (#1200: a 403 or 429 whose headers say no call
 is left, or to retry after a while; a 403 without them is a denial), with
 `rate_limited=<reset, epoch seconds>` as its last line: no answer about
@@ -418,6 +425,40 @@ def _api_role(repo, login, run=subprocess.run, sleep=time.sleep):
         sleep(wait)
 
 
+# How many logins a `list` may fail to read before it ends (#2021): each can
+# take about a minute, and autopilot.yml's `prep` job asks more than once.
+UNREAD_MAX = 3
+
+
+def print_list(logins, may, whole=False):
+    """Prints each of LOGINS that MAY(login) allows, one per line (#2021).
+    One whose role could not be read (RuntimeError) is never printed: a
+    warning on stderr names it, and the next one is read. Raises
+    RuntimeError when that leaves no answer: with WHOLE at the first such
+    login, else at the UNREAD_MAX-th, or at the end when nobody was printed
+    (an empty list would say that nobody decides). RateLimited is raised at
+    once."""
+    printed, unread = False, []
+    for login in logins:
+        try:
+            allowed = may(login)
+        except RateLimited:
+            raise
+        except RuntimeError as err:
+            if whole:
+                raise
+            unread.append(f"@{login}")
+            print(f"::warning::@{login} is left out of the list of who decides: {str(err)[:300]}", file=sys.stderr)
+            if len(unread) == UNREAD_MAX:
+                raise RuntimeError(f"the roles of {', '.join(unread)} could not be read; the last one: {err}") from err
+            continue
+        if allowed:
+            print(login)
+            printed = True
+    if unread and not printed:
+        raise RuntimeError(f"nobody of those read may, and the role of {', '.join(unread)} could not be read")
+
+
 class Live:
     """What the decision reads from GitHub, once per run; DECIDERS_FIXTURE
     stands in for it."""
@@ -600,6 +641,35 @@ def self_test():
     check("#1977: gh-wait.sh, when it is the gh, tries each read 3 times, not 4", wrapped, {"3"})
     if old_wait is not None:
         os.environ["DX_SERVER_BACKOFF"] = old_wait
+
+    def list_of(*answers, whole=False):
+        """(what print_list prints, the error's kind, the logins it read,
+        its warnings) over the logins a, b, ...: ANSWERS, one for each, a
+        bool or the error its read raises."""
+        names, read, out, err = "abcdefgh"[:len(answers)], [], io.StringIO(), io.StringIO()
+
+        def may(login):
+            read.append(login)
+            got = answers[names.index(login)]
+            if isinstance(got, Exception):
+                raise got
+            return got
+        kind = ""
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                print_list(names, may, whole)
+            except RuntimeError as e:
+                kind = type(e).__name__
+        return "".join(out.getvalue().split()), kind, "".join(read), err.getvalue().count("::warning::")
+    lost, spent = RuntimeError("HTTP 502"), RateLimited(1900000000, "spent")
+    check("#2021: a list goes on past a login it cannot read, warned about and never printed", list_of(True, lost, True), ("ac", "", "abc", 1))
+    check("#2021: with --whole it ends there", list_of(True, lost, True, whole=True), ("a", "RuntimeError", "ab", 0))
+    check("#2021: nobody printed is no answer when one was not read, and is one when all were",
+          [list_of(False, lost)[:2], list_of(lost)[:2], list_of(False, False)[:2], list_of()[:2]], [("", "RuntimeError")] * 2 + [("", "")] * 2)
+    check("#2021: two logins not read still leave a list; the third ends it",
+          [list_of(True, lost, lost, True), list_of(True, lost, lost, lost, True)], [("ad", "", "abcd", 2), ("a", "RuntimeError", "abcd", 3)])
+    check("#2021: the rate limit ends the list at once, whole or not",
+          [list_of(True, lost, spent, True)[:3], list_of(True, spent, True, whole=True)[:3]], [("a", "RateLimited", "abc"), ("a", "RateLimited", "ab")])
 
     fix = os.path.join(HERE, "fixtures", "deciders")
     owners = open(os.path.join(fix, "CODEOWNERS"), encoding="utf-8").read()
@@ -817,10 +887,11 @@ def main(argv):
             if argv[0] == "who" and len(argv) == 2:
                 print(decide(value, action, "", "none", codeowners, files, acceptor)["who"])
                 return 0
-            if argv[0] == "list" and len(argv) == 2:
-                for login in sorted({l.strip() for l in sys.stdin if l.strip()}):
-                    if not test_identity_refused(login, identity, kinds) and decide(value, action, login, live.role(login), codeowners, files, acceptor)["ok"]:
-                        print(login)
+            if argv[0] == "list" and argv[2:] in ([], ["--whole"]):
+                print_list(sorted({l.strip() for l in sys.stdin if l.strip()}),
+                           lambda login: not test_identity_refused(login, identity, kinds)
+                           and decide(value, action, login, live.role(login), codeowners, files, acceptor)["ok"],
+                           whole=argv[2:] == ["--whole"])
                 return 0
         except RateLimited as err:
             # No answer about anyone (#1200): the caller keeps the label and

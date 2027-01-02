@@ -8452,7 +8452,8 @@ def closed_hold(prs, number, events, accept_ok, answer_ok):
 def closed_hold_read(repo, number, prs, read=None, may=None):
     """closed_hold with its reads (#1538): the issue's timeline (the
     `accepted` labels and the comments, never a comment's text) and who may
-    do each (deciders.py list); neither when nothing holds it before them.
+    do each (deciders.py list --whole: a login not read is never one that
+    does not decide); neither when nothing holds it before them.
     Raises RuntimeError or ValueError when either cannot be read. read and
     may are for the self-test."""
     before = closed_hold(prs, number, [], (), ())
@@ -8460,7 +8461,7 @@ def closed_hold_read(repo, number, prs, read=None, may=None):
         return before
 
     def listed(action, logins):
-        r = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "list", action], env=dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(number)),
+        r = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "list", action, "--whole"], env=dict(os.environ, GITHUB_REPOSITORY=repo, NUMBER=str(number)),
                            input="\n".join(logins) + "\n", capture_output=True, text=True)
         if r.returncode != 0:
             raise RuntimeError(f"who decides could not be read: {(r.stderr or r.stdout).strip()[:200]}")
@@ -24484,7 +24485,7 @@ def main(argv):
             owner, _, name = repo.partition("/")
             data = json.loads(gh("api", "graphql", "-f", f"query={EDITS_QUERY}", "-F", f"o={owner}", "-F", f"n={name}", "-F", f"i={number}"))
             editors = respec_editors(data["data"]["repository"]["issue"]["userContentEdits"]["nodes"] or [], BOT_LOGINS)
-            r = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "list", "answer"], env=dict(os.environ, NUMBER=str(number)),
+            r = subprocess.run([sys.executable, os.path.join(HERE, "deciders.py"), "list", "answer", "--whole"], env=dict(os.environ, NUMBER=str(number)),
                                input="\n".join(e for e in editors if e) + "\n", capture_output=True, text=True)
             if r.returncode != 0:
                 print(f"who decides could not be read ({(r.stderr or r.stdout).strip()[:300]})")
