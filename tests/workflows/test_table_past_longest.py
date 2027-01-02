@@ -189,7 +189,7 @@ def test_a_main_red_that_could_not_be_told_is_waited_for_only_so_long():
     """#2117: a check red on the default branch too, or that runs there, is
     waited for as long as it takes; one nobody could tell, for its `unread`
     time, then a person is asked, once."""
-    mod, minutes = table(), longest()["unread"]["main_red"]
+    mod, minutes = table(), longest().get("unread", {}).get("main_red")
     assert longest()["facts"]["main_red"] == "none" and minutes == longest()["default"]
     red = {"checks_green": {"state": "no", "value": ["unit"]}, "failure": {"state": "yes", "value": {"why": "own", "checks": ["unit"]}}}
     for state in ("yes", "pending"):

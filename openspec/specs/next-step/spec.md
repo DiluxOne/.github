@@ -104,7 +104,7 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **TEST** tests/workflows/test_table_waits.py::test_c2_facts_that_do_not_say_which_kind_it_is_open_no_step
 
 ### Requirement: A wait past its longest time ends in a step or in one question
-Past the longest time of its fact, a wait SHALL give the engine's own steps for that fact, in order, each one once while the head and the facts say the same, each with the whole longest time to change something. With none left, a person SHALL be asked once, with the fact that is missing and since when. A fact whose longest time is `none` SHALL be waited for as long as it takes, and a limit SHALL count from its reset. A fact that could not be told (`unknown`) SHALL be waited for its time in `unread:` of `policy/waits.yml`, where it has one, in place of its own.
+Past the longest time of its fact, a wait SHALL give the engine's own steps for that fact, in order, each one once while the head and the facts say the same, each with the whole longest time to change something. With none left, a person SHALL be asked once, with the fact that is missing and since when. A fact whose longest time is `none` SHALL be waited for as long as it takes, and a limit SHALL count from its reset.
 
 #### Scenario: Nothing changes
 - **WHEN** time goes by, each step is taken and the facts say the same
@@ -115,12 +115,6 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** the item waits for another issue, or for a person who has it already
 - **THEN** it waits, and nobody is asked
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_what_has_no_longest_time_is_waited_for_and_asked_of_nobody
-
-#### Scenario: Whether its red check is red on the default branch too could not be told
-- **GIVEN** a pull request with a red check, whose `main_red` is `unknown`
-- **WHEN** 180 minutes went by (`unread:` in `policy/waits.yml`)
-- **THEN** a person is asked, once, while a check that is red on the default branch too, or still runs there, is waited for as long as it takes
-- **TEST** tests/workflows/test_table_past_longest.py::test_a_main_red_that_could_not_be_told_is_waited_for_only_so_long
 
 #### Scenario: A round for a conflict works on it
 - **GIVEN** a round started for a conflict less than three hours ago (`tried:` in `policy/waits.yml`)
@@ -177,6 +171,15 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** GitHub did not start a workflow its base requires, or that could not be read
 - **THEN** the workflow runs again once, and then a person is asked once; its merge state, checks, review or decision, unread alone, are neither a wait nor a question
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_a_pull_request_of_somebody_else_asks_only_for_a_workflow_that_did_not_start
+
+### Requirement: A fact that could not be told has a longest time of its own
+A fact that is `unknown` SHALL be waited for its time in `unread:` of `policy/waits.yml`, where it has one, in place of its own longest time.
+
+#### Scenario: Whether its red check is red on the default branch too could not be told
+- **GIVEN** a pull request with a red check, whose `main_red` is `unknown`
+- **WHEN** 180 minutes went by (`unread:` in `policy/waits.yml`)
+- **THEN** a person is asked, once, while a check that is red on the default branch too, or still runs there, is waited for as long as it takes
+- **TEST** tests/workflows/test_table_past_longest.py::test_a_main_red_that_could_not_be_told_is_waited_for_only_so_long
 
 ### Requirement: The table is compared with today's step and changes nothing
 In a repository whose `decision-engine` is `compare`, the hourly sweep SHALL ask the table for the step of each item its passes decide on, right before they act or where they leave it, and SHALL add one line to `table-differences.jsonl` when the two differ: both answers with their reasons, and the state of each fact, never its value. Only today's step SHALL be carried out, whatever becomes of the comparison.

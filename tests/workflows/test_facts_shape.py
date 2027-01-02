@@ -314,7 +314,7 @@ def test_waits_names_only_facts(tmp_path):
     assert set(conf["facts"]) <= set(mod.FACTS)
     assert set(conf["tried"]) <= set(mod.FACTS) and conf["tried"]["merge_state"] > conf["facts"]["merge_state"]
     # Red on the default branch too has no longest time; not told, it has.
-    assert set(conf["unread"]) <= set(mod.FACTS) and (conf["facts"]["main_red"], conf["unread"]["main_red"]) == ("none", conf["default"])
+    assert set(conf.get("unread", {})) <= set(mod.FACTS) and (conf["facts"]["main_red"], conf.get("unread", {}).get("main_red")) == ("none", conf["default"])
     (tmp_path / "waits.yml").write_text("default: 180\nfacts: {}\n", encoding="utf-8")
     assert [mod.waits(str(tmp_path / "waits.yml"))[key] for key in ("tried", "unread")] == [{}, {}], "a policy with no `tried`, nor `unread`, says none"
     assert conf["facts"]["blocked"] == "none" and set(conf["facts"]["model_limited"]) == {"after-reset"}
