@@ -1807,6 +1807,36 @@ def test_run_problem(path, head_files, changed, checks, required, decl, pr_type,
 SECOND_BLOCKS = "the second review blocks it"
 
 
+def workflow_access_answered(ask, record):
+    """Whether the second review's RECORD at the head answers for ASK (one
+    of autonomy.asks_of) in its test's place (#2093): an Access the first
+    review answered `yes` on a file of .github/workflows/, whose secrets,
+    permissions and triggers no test of a refused user can show. It does
+    when the record does not block, answers `yes` to at least one `Widens:
+    <that file>: …` and leaves no other of that file, its own reading
+    (`widens`) included, without a `yes`; compared through ask_key, as
+    engine_refusal does. Anything else, a malformed record too, is False:
+    the test is asked. Pure."""
+    if ask.get("reason") != "Access" or not str(ask.get("why")).startswith("the review says so"):
+        return False
+    path = re.sub(r":\d+$", "", str(ask.get("file") or ""))
+    if not (path.startswith(".github/workflows/") and autonomy.WORKFLOW_PATH.match(path)):
+        return False
+    if not isinstance(record, dict) or not record.get("sha") or record.get("blocking") is not False:
+        return False
+    asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
+    own = record.get("widens") if isinstance(record.get("widens"), list) else []
+    about = ask_key(f"{autonomy.ENGINE_WIDENS}{path}:")
+    answers = {}
+    for k, v in asked.items():
+        answers.setdefault(ask_key(k), []).append(v)
+    for w in own:
+        w = str(w).strip()
+        answers.setdefault(ask_key(w if w.startswith(autonomy.ENGINE_WIDENS) else autonomy.ENGINE_WIDENS + w), [])
+    here = [given for key, given in answers.items() if key.startswith(about)]
+    return bool(here) and all(given and all(v == "yes" for v in given) for given in here)
+
+
 def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second):
     """What evidence ASKS (autonomy.asks_of) lack at the head (#1391), one
     line each, [] when every ask is met. A second review: SECOND, its record
@@ -1815,7 +1845,9 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
     proves it (`proves`: {access: true}). A reason's test: named in the
     sealed Spec (reason_tests), else by the second review (`tests`:
     {access: [path]}), added or changed by the pull request, and run green
-    at the head by its required check. A record with no answer
+    at the head by its required check; but not for an Access of the first
+    review on a workflow file the second review answers for
+    (workflow_access_answered, #2093). A record with no answer
     (second_unanswered, #1624) counts as none. Nothing written in the issue,
     the pull request or the code counts. Pure."""
     if not asks:
@@ -1841,6 +1873,10 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
     for a in asks:
         test = a.get("test")
         if not test or test in seen:
+            continue
+        if workflow_access_answered(a, record):
+            # #2093: before `seen`, so another file's Access or Security
+            # still asks for the test.
             continue
         seen.add(test)
         shows = autonomy.TEST_SHOWS.get(test, "it")
