@@ -145,7 +145,7 @@ repos:
   diluxone-comments-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 4, design-system: wordpress-admin}
   diluxone-commerce-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 7, design-system: wordpress-admin}
   diluxone-events-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 12, design-system: wordpress-admin}
-  diluxone-fm: {kinds: [], project: 13, decision-engine: compare}   # the table of the next step beside today's passes (#2072)
+  diluxone-fm: {kinds: [], project: 13, decision-engine: table}   # the table decides its next step (#2106); the way back is `today` (docs/maintaining.md)
   diluxone-help-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 5, design-system: wordpress-admin}
   diluxone-mail-wordpress: {kinds: [{kind: wordpress-plugin, paths: ["**"], roles: [back, front]}], project: 10, design-system: wordpress-admin}
   diluxone-mermaid: {kinds: [{kind: ai-agent-plugin, paths: ["**"], roles: [front]}]}

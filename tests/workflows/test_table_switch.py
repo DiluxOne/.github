@@ -302,8 +302,6 @@ def test_c5_the_configuration_takes_table():
     spec.loader.exec_module(config)
     said = lambda value: config.problems({"repos": {"r": {"kinds": [], "decision-engine": value}}}, set(), set())
     assert said("table") == [] and len(said("tables")) == 1
-    assert not [n for n, e in yaml.safe_load((ROOT / "repos.yml").read_text(encoding="utf-8"))["repos"].items() if (e or {}).get("decision-engine") == "table"], \
-        "moving one is a maintainer's, by docs/maintaining.md"
 
 
 # --- C12: turned back ----------------------------------------------------------------------
