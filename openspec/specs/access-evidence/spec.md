@@ -7,7 +7,7 @@ What the merge decision (gate G7, `evidence_missing` in `scripts/autopilot.py`) 
 ## Requirements
 
 ### Requirement: A workflow's access is judged by the second review's answer for it
-When the first review answers `yes` for Access on a workflow file of `.github/workflows/`, the merge decision SHALL take the second review's answer for that file in place of a test that an unauthorised user is refused, which a workflow's secret or permission cannot show. It SHALL do so only when the second review's record is of the head, does not block, answers `yes` (the accepted issue asks for it) to at least one widening of that file, and leaves none of that file's widenings that it answered or read itself without a `yes`. In every other case the test SHALL still be asked.
+When the first review answers `yes` for Access on a file of `.github/workflows/`, the merge decision SHALL take the second review's answer for that file in place of a test that an unauthorised user is refused. That answer SHALL be of the head, not block, and find the accepted issue asks for each widening of that file, at least one. In every other case the test SHALL still be asked.
 
 #### Scenario: The second review finds the issue asks for the workflow's widenings
 - **WHEN** the second review at the head does not block and answers `yes` to each widening of that workflow
