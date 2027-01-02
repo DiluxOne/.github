@@ -7,7 +7,7 @@ When the fix round that a refusal of the merge decision (gate G7) asks for, at t
 ## Requirements
 
 ### Requirement: A fix round that ran with nothing pushed is over
-When the merge decision refuses a pull request again at the same head and for the same kind of reason, the round asked for SHALL be taken as over once another round started since the ask, none is under way, no lost round waits to be made up for, and its end did not send it back for another round after a silent end at that head; this holds also when the round pushed nothing and so spent none of the pull request's fix rounds. No other round SHALL then be asked at that head for that kind of reason, and the board SHALL not say that the pull request waits on the autopilot's fix round for it. Until then the round SHALL be answered as asked, with nothing asked twice. A board whose round was asked before it kept when the last round had started SHALL be read by the fix rounds spent alone.
+When the merge decision refuses a pull request again at the same head for the same kind of reason, the fix round it asked for SHALL be taken as over once a round started since the ask and ended, also when it pushed nothing and so spent none of the fix rounds. No other round SHALL then be asked at that head for that kind of reason, and the board SHALL not say that it waits on one. Until then the round SHALL be answered as asked, and asked only once.
 
 #### Scenario: The round ran and pushed nothing
 - **GIVEN** a pull request whose refusal at its head asked for a fix round
@@ -31,3 +31,9 @@ When the merge decision refuses a pull request again at the same head and for th
 - **WHEN** the board of a pull request refused at its head says whom it waits on
 - **THEN** it names the autopilot's fix round while that round is still to come, and no longer once it is over
 - **TEST** tests/workflows/test_autopilot_finding_rounds.py::test_the_board_says_the_round_is_over_when_the_decision_does
+
+#### Scenario: The round was asked before the board kept when the last one had started
+- **WHEN** the board does not say when the last round had started at the ask
+- **THEN** the round is taken as over only once the fix rounds spent grow
+- **TEST** tests/workflows/test_autopilot_finding_rounds.py::test_a_round_that_did_not_end_is_still_to_come
+- **TEST** tests/workflows/test_autopilot_finding_rounds.py::test_refusal_fix_asks_for_one_round_per_head
