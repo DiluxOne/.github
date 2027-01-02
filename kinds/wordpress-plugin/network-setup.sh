@@ -16,7 +16,8 @@
 #   3. the plugins the checkout declares in `requires-plugins-from`
 #      (#1846), each activated with --network, in the order declared and
 #      each once, as the "E2E (network)" job does: read with
-#      scripts/pre-pr.py required-plugins, each `<slug>` held to the
+#      REQUIRES when the environment has it, else the checkout's caller
+#      as scripts/pre-pr.py required-plugins reads it, each `<slug>` held to the
 #      pattern of scripts/required-plugins.sh (a slug that is no folder
 #      name fails before anything runs); one that cannot be activated fails
 #      the set-up, naming it, and the plugin is not activated, so the check
@@ -40,12 +41,17 @@ wp() { npx wp-env run tests-cli wp "$@"; }
 # line, in the order declared and each once, read with the reader "Test
 # first" and `make pre-pr` fetch them with (scripts/pre-pr.py
 # required-plugins); each held to the folder-name pattern of
-# scripts/required-plugins.sh. Nothing when the checkout declares none.
+# scripts/required-plugins.sh. REQUIRES, when the environment has it, is
+# read instead of the checkout's caller. Nothing when none is declared.
 required_slugs() {
   local reader value entry slug seen=" "
-  reader=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../scripts" && pwd)/pre-pr.py
-  value=$(python3 "$reader" required-plugins .) \
-    || { echo "::error::network-setup.sh: could not read requires-plugins-from" >&2; return 1; }
+  if [ -n "${REQUIRES:-}" ]; then
+    value=$REQUIRES
+  else
+    reader=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../scripts" && pwd)/pre-pr.py
+    value=$(python3 "$reader" required-plugins .) \
+      || { echo "::error::network-setup.sh: could not read requires-plugins-from" >&2; return 1; }
+  fi
   while IFS= read -r entry; do
     entry=$(printf '%s' "$entry" | tr -d '[:space:]')
     [ -n "$entry" ] || continue
@@ -127,6 +133,8 @@ self_test() {
   script=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/$(basename "${BASH_SOURCE[0]}")
   d=$(mktemp -d)
   mkdir -p "$d/bin"
+  # From a scratch folder: no caller of the folder it was started in is read.
+  cd "$d"
   # The stub: logs every call; `is-installed --network` answers from a
   # state file the conversion writes, unless NO_NETWORK says it never takes.
   cat > "$d/bin/npx" <<'STUB'
@@ -136,16 +144,19 @@ printf '%s\n' "$*" >> "$LOG"
 case "$*" in
   *"core is-installed --network"*) [ -f "$STATE" ] ;;
   *"core multisite-convert"*) [ -n "${NO_NETWORK:-}" ] || : > "$STATE" ;;
+  *"plugin activate"*)
+    if [ -n "${FAIL_ON:-}" ] && [[ " $* " == *" $FAIL_ON "* ]]; then echo "Error: '$FAIL_ON' not found." >&2; exit 1; fi ;;
   *"bash -c echo "*) printf '%s\n' "$*" | sed -n 's/.*echo \([A-Za-z0-9+\/=]*\) | base64 -d.*/\1/p' | base64 -d > "$HTACCESS" ;;
   *) : ;;
 esac
 STUB
   chmod +x "$d/bin/npx"
+  local -a extra=()
   t() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1 (want $3, got $2)"; fail=1; fi; }
   each() {
     : > "$d/log"
     rc=0
-    PATH="$d/bin:$PATH" LOG="$d/log" STATE="$d/state" HTACCESS="$d/htaccess" bash "$script" "$@" >/dev/null 2>"$d/err" || rc=$?
+    env -u REQUIRES -u OWNER PATH="$d/bin:$PATH" LOG="$d/log" STATE="$d/state" HTACCESS="$d/htaccess" "${extra[@]}" bash "$script" "$@" >/dev/null 2>"$d/err" || rc=$?
   }
 
   rm -f "$d/state"
@@ -236,6 +247,26 @@ STUB
   in_co my-plugin
   t "an empty mapping is not the checkout" "$(activated)" my-plugin
 
+  # REQUIRES, when the environment has it, is read instead of the
+  # caller's `requires-plugins-from` (#1846).
+  rm -f "$co/.wp-env.json"
+  mkdir -p "$co/.github/workflows"
+  printf '%s\n' 'jobs:' '  tests:' '    uses: DiluxOne/.github/.github/workflows/plugin-tests-wp.yml@v7' '    with:' '      requires-plugins-from: other=DiluxOne/other-wp@main' > "$co/.github/workflows/tests.yml"
+  extra=(REQUIRES=$'base=DiluxOne/base-wp@main\nextra=DiluxOne/extra-wp@main,base=DiluxOne/base-wp@main')
+  in_co my-plugin
+  t "#1846 REQUIRES over the caller, once, in order, then the plugin" "$(activated | tr '\n' ' ')" "base extra my-plugin "
+  t "#1846 and it succeeds" "$rc" 0
+  extra=(REQUIRES=base=DiluxOne/base-wp@main FAIL_ON=base)
+  in_co my-plugin
+  t "#1846 a required plugin of REQUIRES that cannot be activated fails" "$rc" 1
+  t "#1846 naming it" "$(grep -c "the required plugin 'base' could not be network-activated" "$d/err")" 1
+  t "#1846 and the plugin is not activated" "$(grep -c 'activate my-plugin' "$d/log")" 0
+  rm -rf "$co/.github"
+  extra=()
+  in_co my-plugin
+  t "#1846 nothing declared activates the plugin alone" "$(activated)" my-plugin
+
+  cd /
   rm -rf "$d"
   if [ "$fail" -eq 0 ]; then echo "all tests passed"; else return 1; fi
 }
