@@ -13243,6 +13243,23 @@ def widening_stop_apply(repo, pr, issue, why):
 VERDICT_ASK_KINDS = ("widening", "evidence")
 
 
+def refused_waits(board, head, issue_labels):
+    """The `waits` the board of a pull request needs once the engine's
+    verdict refuses it at HEAD and the round for it is over (#2080,
+    waiting.py refused_wait, the one wording), so it is right when this job
+    ends; no `step` and no `who`, as stop_pairs: the next update mentions
+    the maintainer, once. None when the board says it already or waits on a
+    person's stop, no refusal stands, or a round is asked for again
+    (`autopilot:continue` in ISSUE_LABELS). Pure but for the clock."""
+    was = board.get("waits") if isinstance(board.get("waits"), dict) else {}
+    if "autopilot:continue" in (issue_labels or []) or str(was.get("what") or "").startswith(STOP_WAIT_WHAT):
+        return None
+    waits = _load("waiting_refused", "waiting.py").refused_wait(board, head)
+    if not waits or (was.get("role") == waits["role"] and str(was.get("what") or "").startswith(waits["what"])):
+        return None
+    return waits
+
+
 def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None):
     """#1738: what merge-verdict.yml's `asks` job writes once main's rule
     failed `Merge verdict` of the bot's own autopilot pull request PR at
@@ -13250,9 +13267,11 @@ def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None)
     on the board (`verdict_refused_head`, `_why`), then the fix round as
     refusal-fix asks it (refusal_fix_apply: once per head, while rounds
     are left), and with the rounds spent the stop auto-merge.yml asks
-    (widening_stop_apply, evidence_stop_apply), once per head. Returns
-    `asked`, `stopped` or "" (nothing more: the round already ran at this
-    head, or a stop is already written there). Raises when a write fails."""
+    (widening_stop_apply, evidence_stop_apply), once per head. With rounds
+    left and the round over at this head, the board names the refusal and
+    whom it waits on (#2080, refused_waits). Returns `asked`, `stopped` or
+    "" (nothing more asked: the round already ran at this head, or a stop
+    is already written there). Raises when a write fails."""
     board = board if isinstance(board, dict) else {}
     kind = fixable_refusal(why)
     if kind not in VERDICT_ASK_KINDS or not head:
@@ -13263,7 +13282,12 @@ def verdict_ask_apply(repo, pr, head, why, board, issue, issue_labels, cap=None)
     got = refusal_fix_apply(repo, pr, head, why, board, issue, issue_labels, cap)
     if got:
         return got
-    if rounds_left(board, cap) or (board.get("stop_head") == head and board.get("stop_kind")):
+    if board.get("stop_head") == head and board.get("stop_kind"):
+        return ""
+    if rounds_left(board, cap):
+        waits = refused_waits(dict(board, verdict_refused_head=head, verdict_refused_why=said), head, issue_labels)
+        if waits:
+            set_board(repo, pr, "pr", waits=waits)
         return ""
     if kind == "widening" and widening_stop_apply(repo, pr, issue, why):
         return "stopped"

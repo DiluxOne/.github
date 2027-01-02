@@ -391,7 +391,13 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    (`autopilot.py refusal-fix`), and a round that ends with nothing pushed
    has run too (#2081: another round started since the ask, and it is
    over): the same refusal at that head is a person's, or a stop with its
-   questions, never a round still to come; a description edited after the review
+   questions, never a round still to come. The board then names the refusal
+   and waits on the maintainer (#2080, `waiting.py` `standing_refusal`), also
+   when the head's only red checks are `Merge verdict` or ones the refusal
+   names: it asks for an answer in words on the pull request, which starts
+   the next round while one is left, or to take it over or close it, never
+   for a merge (for a description that does not match, to correct it or take
+   it over). A description edited after the review
    asks for a full review of it, once per change (`autopilot.py
    rereview`: `review:full`, then the body written back with a hidden
    mark toggled, so the edit's review reads the new text). The rounds spent, it is a person's merge. Its prompt reaches the agent as a file the
