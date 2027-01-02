@@ -227,6 +227,8 @@ def plan(title, number, nxt, kind, release, inputs, central_path):
 
 The tree says {version}: the hold on the newest changelog entry is removed and the version markers name {version}, as `kinds/{kind}/pack.yml` prepares a release.
 
+Behaviour: none, only the version the tree names changes
+
 ## 💡 Why
 
 Closes #{number}. The release issue was accepted, by a person or by the plan a maintainer approved as its milestone, which is the decision to publish {version}. Once this pull request merges, the release workflow checks that the issue is still accepted by a person and that its version is the one computed, then publishes {version} to {where}.

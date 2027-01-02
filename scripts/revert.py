@@ -57,6 +57,7 @@ COMPLEXITY, BLOCKING, DESCRIPTION_OK (the review's outputs), FILES (a file,
 one changed path per line, renames by their old path too).
 """
 import base64
+import functools
 import importlib.util
 import json
 import os
@@ -79,6 +80,7 @@ def _load(name, file):
 
 autonomy = _load("autonomy", "autonomy.py")
 autopilot = _load("autopilot", "autopilot.py")
+openspec = _load("openspec", "openspec.py")
 
 LANE = "platform"
 BOT = org.BOT
@@ -285,10 +287,25 @@ def issue_body(item, reopens=True):
 {AI_LINE}""" + (f"\n{REOPENS}" if reopens else "")
 
 
-def pr_body(item, issue):
+def behaviour(work, env):
+    """What the revert, the last commit of the clone WORK, takes out of the
+    description of openspec/ and puts back in it (#2043): a `Behaviour:`
+    line each, for its pull request's What changes, as the conventions check
+    asks. [] when it cannot be read: a revert waits for no description."""
+    try:
+        return openspec.undone("HEAD~1", "HEAD", functools.partial(openspec.git, cwd=work, env=env))
+    except (openspec.Unread, OSError, ValueError, subprocess.SubprocessError):
+        print("::warning::What the revert takes out of openspec/ could not be read: its pull request does not say it.")
+        return []
+
+
+def pr_body(item, issue, lines=()):
+    said = "\n".join([openspec.behaviour_line("none", "", "a revert brings no behaviour of its own: the product does again what it did before that merge"), *lines])
     return f"""## 📝 What changes
 
 Reverts #{item['pr']} ({item['pr_title']}), merge commit {item['sha']}, on the default branch.
+
+{said}
 
 ## 💡 Why
 
@@ -758,7 +775,7 @@ def act():
             push_branch(repo, work, name, env)
             pbody = os.path.join(tmp, "pr.md")
             with open(pbody, "w", encoding="utf-8") as fh:
-                fh.write(pr_body(item, issue))
+                fh.write(pr_body(item, issue, behaviour(work, env)))
             revert_url = gh("pr", "create", "--repo", repo, "--base", item["default"], "--head", name, "--title", title,
                             "--body-file", pbody, "--label", "revert").strip()
         except RuntimeError as e:

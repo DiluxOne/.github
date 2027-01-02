@@ -873,9 +873,9 @@ def test_mode_is_the_repositorys_else_the_organisations():
     def mode(name):
         return subprocess.run([sys.executable, "-I", script(), "mode", name], capture_output=True, text=True, env=environment())
     conf = yaml.safe_load((ROOT / "org.yml").read_text(encoding="utf-8"))
-    assert conf.get("behaviour-description") == "warn"
+    assert conf.get("behaviour-description") == "required"
     got = mode("a-repository-with-no-exception")
-    assert (got.returncode, got.stdout) == (0, "warn\n"), got.stderr
+    assert (got.returncode, got.stdout) == (0, "required\n"), got.stderr
     mod = module()
     repos = {"repos": {"a": {"behaviour-description": "required"}, "b": {"behaviour-description": "off"}}}
     assert [mod.mode_of({"behaviour-description": "warn"}, repos, "a"), mod.mode_of({}, repos, "c"),

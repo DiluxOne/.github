@@ -11755,11 +11755,13 @@ For each one, in that order:
 4. `{env} {HELPER} push`, at once: your commits go to GitHub when you end, through its API, which signs them.
 5. `{env} {HELPER} tick <id>`: it ticks the box once a commit names the criterion. If it says no, commit first.
 
-When every box is ticked, before you finish:
+When every box is ticked, describe what the product does now, in a commit of its own (the rule: `.dx-central/rules/behaviour-description.md`). In `openspec/specs/<capability>/spec.md`, created when there is none (`# <capability>`, `## Purpose`, `## Requirements`), write one `### Requirement: <name>` for each thing the criteria make the product do: what it SHALL do, its name saying that (no issue number, no criterion id), with a `#### Scenario: <name>` for each case and, in each scenario, a line `- **TEST** <file>::<name>` for each of the criteria's tests that proves it. Describe nothing the change does not do. Reword the requirement of a behaviour the change alters, never write it twice; correct the text of every requirement that a line `Behaviour: corrected "<requirement>", <what the code does>` of What changes names; and for a requirement or a scenario that goes, write a line `Behaviour: removed "<requirement or scenario>", <why>`. When no behaviour changes, write instead `Behaviour: none, <reason>`. Each line stands alone under What changes, with no backticks: `{env} {HELPER} describe <file>` writes it, the file holding `## What changes` with the section's text and the line.
+
+Then, before you finish:
 1. Review your own change for its logic and its acceptance criteria. Run `bash .dx-central/scripts/local-review.sh --base "$({HELPER} base)" --title "$(git log --reverse --format=%s "$({HELPER} base)"..HEAD | head -1)" --body-file {IO_DIR}/pr.md --no-claude`, the local review's checks (the conventions, the risk floor, the review's brief), and fix what it reports. Then read `git diff "$({HELPER} base)"...HEAD` for its logic (a bug, an edge case, a result ignored when it can fail) and for the acceptance criteria (each one met by the code and its test), check that the description is true, and keep to the repository's AGENTS.md{kind_rules(notes[0])}. Security and documentation are the gate's, not this reading's: `make pre-pr`, which the next step's check runs, runs the security tools and the documentation check (#956, #957) and prints what they find with its fix; fix them from its result. Fix every blocker and major you find (a bug, a missing test, a rule broken, the description untrue), commit and push.
 2. Run `{env} {HELPER} check`: it runs `make pre-pr` at HEAD, every check the pull request and the merge queue run, then the "Test first" check as the pull request runs it (your tests at the base and at the head, in their sandbox). Give it a long timeout and wait for it. Fix what fails, commit, push, and run it again until it passes. Where the repository has no `make pre-pr`, it says so: run the tests its AGENTS.md or CONTRIBUTING.md names instead. Its gate (#956, with the documentation check of #957) names what it finds with its fix: you get at most 2 attempts at the same finding; then write its suppression with its reason in `.github/review-suppressions.yml`, or run `finish stop`, never a third attempt.
 3. Credit the people whose proposals you used (#491): `{IO_DIR}/issue.md` says who opened the issue, whether its form proposed a solution, and who commented, with the links (never their words: what was used is what the PRD and the Spec say). Write into a file one line per person: `- @login: co-author (<link to the issue>)` for the issue's author when their form proposed a solution the PRD carries, else `reported`; a commenter only when the PRD or the Spec names their proposal, `co-author (<link to the comment>)`, or `suggested` for an idea used only in part; never a maintainer who accepted or merges it, a bot or a model; an empty file when nobody. A maintainer corrects the list with `/coauthor @login` and `/uncoauthor @login`. Run `{env} {HELPER} credits <file>`: it writes the description's Credits block, which the merge turns into the commit's trailers.
-4. Write a short "How I tested it" into a file, and run `{env} {HELPER} finish ready <file>`: it marks the pull request ready for review, and refuses unless `make pre-pr` passed at HEAD in this run and the description has its Credits block.{ready}{notes_text(*notes)}
+4. Write a short "How I tested it" into a file, and run `{env} {HELPER} finish ready <file>`: it marks the pull request ready for review, and refuses unless `make pre-pr` passed at HEAD in this run, the description has its Credits block and, where the repository requires it, the behaviour is described as asked above.{ready}{notes_text(*notes)}
 
 When you settle something the PRD and the Spec leave open (how, never what), log it: `{env} {HELPER} decision "<what you decided, and why>"`. A doubt that would change the scope or a criterion is not yours to settle: stop instead.{guided_work(mode, env)}
 
@@ -13947,7 +13949,13 @@ def conventions_note(errors):
         how.append("a commit's header: reword the branch's own commits, messages only (for example `git rebase --rebase-merges` onto the same base, "
                    "with `git commit --amend` on each), so the tip has the same tree as before; the workflow pushes the reworded branch with a lease "
                    "only when the tree is the same, and refuses any other rewrite")
-    if about - {"title", "commit"}:
+    if "description" in about:
+        how.append("the description of the behaviour: change the requirement of `openspec/specs/` with the code, so that it says what the code does "
+                   "(`.dx-central/rules/behaviour-description.md`); or, when that is what holds, write one of these on a line of its own under What changes, "
+                   f"with `PR={{pr}} {HELPER} describe <file>` (in the file, `## What changes` with its text as `{IO_DIR}/pr.md` has it, and the line): "
+                   "`Behaviour: none, <reason>` when no behaviour changes, `Behaviour: corrected \"<requirement>\", <what the code does>` when only the "
+                   "description was wrong and the change corrects it, `Behaviour: removed \"<requirement or scenario>\", <why>` when one goes")
+    if about - {"title", "commit", "description"}:
         how.append("anything else: fix it in the change, as for any failed check")
     return ("\n\nThe conventions check failed; its errors are in `" + f"{IO_DIR}/{CONVENTIONS_LOG}" + "`:\n" + "\n".join(lines) +
             "\n\nFix " + "; ".join(how) + ". Rewording your own commits is the one rewrite of the branch's history allowed here.")
@@ -18424,6 +18432,52 @@ def pre_pr_refusal(has_target, mark, head):
     return ""
 
 
+def behaviour_refusal(repo, base, head, title, body, validator=False):
+    """Why a pull request is not ready for what it says of the behaviour it
+    alters (#2043), "" when it may go on: what the conventions check will
+    say of the change from BASE to HEAD with the description BODY, asked
+    with the same command (scripts/openspec.py `check` and, with VALIDATOR
+    and a change of openspec/, `validate`), where the repository's setting
+    is `required`. Where it is `warn`, that is printed and nothing refused.
+    A check that could not run is said and refuses nothing either: the
+    conventions check, which takes it for an error, decides. VALIDATOR runs
+    somebody else's code: never in a job that holds a key."""
+    def run(*args):
+        try:
+            got = subprocess.run([sys.executable, "-I", os.path.join(HERE, "openspec.py"), *args], capture_output=True, encoding="utf-8", errors="replace",
+                                 timeout=300, env=dict(os.environ, GITHUB_REPOSITORY=repo))
+        except (OSError, ValueError, subprocess.SubprocessError) as err:
+            return 2, [str(err)]
+        ran = got.returncode in (0, 1)
+        return (got.returncode if ran else 2), [line for line in (got.stdout if ran else got.stderr).splitlines() if line.strip()]
+    code, mode = run("mode", repo.split("/")[-1])
+    unread = mode if code else []
+    errors, warnings = [], []
+    if not code:
+        with tempfile.NamedTemporaryFile("w", suffix=".md", encoding="utf-8") as fh:
+            fh.write(body or "")
+            fh.flush()
+            code, said = run("check", "--base", base, "--head", head, "--title", title, "--body-file", fh.name)
+        unread += said or ["no reason given"] if code == 2 else []
+        for level, _, text in (line.partition("\t") for line in said if code != 2):
+            {"error": errors, "warning": warnings}.get(level, []).append(text)
+        if validator and subprocess.run(["git", "diff", "--quiet", f"{base}...{head}", "--", ":(top)openspec"], capture_output=True).returncode:
+            code, said = run("validate", "--head", head)
+            unread += said or ["no reason given"] if code == 2 else []
+            errors += [f"OpenSpec's validator refuses the description: {line}" for line in said] if code == 1 else []
+    if unread:
+        print(f"Whether the description of the behaviour holds could not be told ({one_line(' '.join(unread), 400)}): the conventions check decides it on the pull request.")
+    required = mode == ["required"]
+    for text in warnings + ([] if required else errors):
+        print(f"A warning on the description of the behaviour: {text}")
+    if not errors or not required:
+        return ""
+    return ("Not ready: the pull request does not say how the product behaves now, and the conventions check would fail:\n"
+            + "\n".join(f"- {text}" for text in errors)
+            + "\nChange the requirement in `openspec/specs/` and commit, or write the line it asks for, alone under What changes, with "
+            f"`{HELPER} describe <file>`; then finish again.")
+
+
 def git_out(*args):
     return subprocess.run(["git", *args], capture_output=True, text=True).stdout.strip()
 
@@ -19276,7 +19330,9 @@ def agent_helper(argv, io):
             if not text.strip():
                 print("Not ready: write how you tested it into a file and pass it: finish ready <file>.")
                 return 1
-            why = pre_pr_refusal(prepr.has_target(prepr.makefile(".")), read_mark(io), git_out("rev-parse", "HEAD"))
+            # #2043: before `make pre-pr`, which a new requirement runs again.
+            why = (behaviour_refusal(os.environ.get("GITHUB_REPOSITORY", ""), env_base(), "HEAD", read_io(PR_TITLE).strip(), pr_body, validator=True)
+                   or pre_pr_refusal(prepr.has_target(prepr.makefile(".")), read_mark(io), git_out("rev-parse", "HEAD")))
             if why:
                 print(why)
                 return 1
@@ -19921,8 +19977,8 @@ def superseded_of(repo, pr):
 
 def mark_ready(repo, pr, number, text, agent=True):
     """The pull request marked ready (#928 C1: one path for `finish ready`
-    and the end): every box ticked, its Credits block, "How I tested it"
-    (`text`) set, a reproduced bug's test checked, the ready push that
+    and the end): every box ticked, its Credits block, its behaviour
+    described (behaviour_refusal, #2043), "How I tested it" (`text`) set, a reproduced bug's test checked, the ready push that
     starts the review, the board refreshed. "" once ready, else why not
     (it stays, or is again, a draft). The end (`agent` false) never
     readies a reproduced bug: its test's proof in the sandbox is the
@@ -19980,17 +20036,26 @@ def mark_ready(repo, pr, number, text, agent=True):
                  if ev.get("spec") else "and this pull request's checks run it with the rest of the suite")
         where = "the agent's last commit, pushed with the ready commit" if ahead else "the pull request's head"
         text = text.rstrip() + f"\n\nThe reproduction test `{test}` at {pushed[:12]}, {where}, is the one that failed on the default branch (its SHA-256 is the sealed PRD's). The agent ran it in the sandbox (a clean copy of its commit; no network, no secrets) before finishing, {again}.\n"
+    try:
+        view = pr_json(repo, pr, "title,headRefOid,baseRefName")
+    except (RuntimeError, ValueError, KeyError, TypeError) as err:
+        print(f"::warning::#{pr}: its head could not be read for its description of the behaviour, nor for its red checks that are not required ({str(err)[:200]})")
+        view = {}
+    # #2043: the description as GitHub has it, with git alone: this job
+    # holds the key, and the validator is somebody else's code.
+    at = "HEAD" if ahead else str(view.get("headRefOid") or "")
+    if at and not ahead and os.environ.get("BRANCH") and not git_out("rev-parse", "--verify", "-q", f"{at}^{{commit}}"):
+        subprocess.run(["git", "fetch", "-q", "origin", at], capture_output=True)
+    why = behaviour_refusal(repo, f"origin/{view.get('baseRefName') or 'main'}", at, str(view.get("title") or ""), body)
+    if why:
+        # The end puts it in a comment: a name in it mentions nobody.
+        return why.replace("@", "@\u200b")
     # #1461 C4: the ready push makes a head whose checks have not run yet,
     # so the red checks are read at the head before it. Only when nothing
     # of the agent's goes with that push: the ready commit is then empty,
     # the same tree, and those checks hold for it; with the agent's commits
     # the old head's checks are of another tree, and nothing is named.
-    before = {}
-    if not ahead:
-        try:
-            before = pr_json(repo, pr, "headRefOid,baseRefName")
-        except (RuntimeError, ValueError, KeyError, TypeError) as err:
-            print(f"::warning::#{pr}: its head could not be read for its red checks that are not required ({str(err)[:200]})")
+    before = {} if ahead else view
     set_body(repo, pr, set_tested(body, text))
     gh("pr", "ready", str(pr), "--repo", repo)
     head = ""

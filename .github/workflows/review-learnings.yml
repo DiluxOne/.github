@@ -290,7 +290,7 @@ jobs:
             [ -n "$changed" ] || { echo "::warning::A proposal names $repo but no file changed there; skipped."; continue; }
             stray=$(printf '%s\n' "$changed" | grep -vE "^($allowed)$" || true)
             if [ -n "$stray" ]; then echo "::error::$repo: files outside the allow-list changed; nothing pushed:"; echo "$stray"; failed=$((failed + 1)); continue; fi
-            body=$(jq -r ".proposals[$i] | \"## 📝 What changes\n\n\\(.changes)\n\n## 💡 Why\n\n\\(.why)\n\n## ✅ If you approve\n\n\\(.if_approved)\n\n<sub>Proposed by the weekly review learnings from the reviews of the last 90 days. A human merges this; nothing changes until then.</sub>\n\n🤖 AI-generated · $MODEL (Anthropic)${cost:+ · \$$cost for the whole weekly run}\"" <<<"$OUT")
+            body=$(jq -r ".proposals[$i] | \"## 📝 What changes\n\n\\(.changes)\n\nBehaviour: none, the review reads a lesson it learned and no product does anything else\n\n## 💡 Why\n\n\\(.why)\n\n## ✅ If you approve\n\n\\(.if_approved)\n\n<sub>Proposed by the weekly review learnings from the reviews of the last 90 days. A human merges this; nothing changes until then.</sub>\n\n🤖 AI-generated · $MODEL (Anthropic)${cost:+ · \$$cost for the whole weekly run}\"" <<<"$OUT")
             mapfile -t files <<<"$changed"
             # Whatever the action left in the checkout's git config (remote URL
             # with a token, extra headers) goes before the push, which goes

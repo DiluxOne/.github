@@ -101,6 +101,8 @@ APART = {"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, "stderr": subpr
 NETWORK = [v for name in ("HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY") for v in (name, name.lower())] + ["NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 # The most names one finding lists, and the most findings; the rest are counted.
 NAMED, FINDINGS = 5, 20
+# The most lines a revert's description has, within what GitHub takes.
+UNDONE = 200
 HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 FENCE = re.compile(r" {0,3}(`{3,}|~{3,})(.*)$")
 TEST = re.compile(r"- \*\*TEST\*\* +([^`\s][^`]*?)(?<!\s)::(\S.*)$")
@@ -357,6 +359,13 @@ def behaviour_lines(body):
     return out
 
 
+def behaviour_line(kind, name, why):
+    """The line that says KIND of the requirement or scenario NAME, and WHY,
+    as behaviour_lines reads it; NAME counts for nothing in a `none`, whose
+    reason quotes what it is about. Pure."""
+    return f"Behaviour: none, {why}" if kind == "none" else f'Behaviour: {kind} "{clean(name, 1000)}", {why}'
+
+
 # --- which files are behaviour --------------------------------------------------
 
 def lists_of(conf):
@@ -494,8 +503,8 @@ def block_of(path, text, name):
 
 # --- what changed, from git ---------------------------------------------------
 
-def git(*args, stdin=b""):
-    got = subprocess.run(["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args], input=stdin, capture_output=True, timeout=120, check=False)
+def git(*args, stdin=b"", cwd=None, env=None):
+    got = subprocess.run(["git", "--literal-pathspecs", "-c", "core.quotepath=off", *args], input=stdin, capture_output=True, timeout=120, check=False, cwd=cwd, env=env)
     if got.returncode:
         raise Unread(f"git {args[0]}: {got.stderr.decode('utf-8', 'replace')}")
     return got.stdout
@@ -505,16 +514,17 @@ def commit(ref):
     return git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}").decode().strip()
 
 
-def changed_files(base, head):
-    """Every path the change touches, a renamed file's two."""
-    out = git("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, head)
+def changed_files(base, head, read=git):
+    """Every path the change touches, a renamed file's two. READ is `git`,
+    here or in another folder."""
+    out = read("diff", "--no-ext-diff", "--no-renames", "--name-only", "-z", base, head)
     return [p.decode("utf-8", "replace") for p in out.split(b"\0") if p]
 
 
-def described(sha):
+def described(sha, read=git):
     """Every requirement the commit SHA describes, with its `path`."""
     out = []
-    for entry in git("ls-tree", "-r", "-l", "-z", "--full-tree", sha, "--", "openspec/specs").split(b"\0"):
+    for entry in read("ls-tree", "-r", "-l", "-z", "--full-tree", sha, "--", "openspec/specs").split(b"\0"):
         meta, _, path = entry.decode("utf-8", "replace").partition("\t")
         if not SPEC.fullmatch(path):
             continue
@@ -526,16 +536,16 @@ def described(sha):
         out.append((path, blob))
     if len(out) > MAX_SPECS:
         raise Unread(f"{len(out)} descriptions, more than the {MAX_SPECS} it reads")
-    return [{**r, "path": path} for path, blob in out for r in parse(git("cat-file", "blob", blob).decode("utf-8", "replace"))]
+    return [{**r, "path": path} for path, blob in out for r in parse(read("cat-file", "blob", blob).decode("utf-8", "replace"))]
 
 
-def file_at(sha, path):
+def file_at(sha, path, read=git):
     """The text of PATH at SHA: "" when it is not there, None when it is too
     large to read."""
     try:
-        if int(git("cat-file", "-s", f"{sha}:{path}")) > MAX_TEST:
+        if int(read("cat-file", "-s", f"{sha}:{path}")) > MAX_TEST:
             return None
-        return git("cat-file", "blob", f"{sha}:{path}").decode("utf-8", "replace")
+        return read("cat-file", "blob", f"{sha}:{path}").decode("utf-8", "replace")
     except Unread:
         return ""
 
@@ -694,32 +704,54 @@ def held(written, changed, body, read_base, read_head):
     return out
 
 
-def dropped(before, after, body):
-    """The errors, in order, of what BEFORE describes and AFTER does not
-    (#2042): a requirement in no description any more, and a scenario gone
-    from one that stays, unless it moved to another; each once, by name,
-    and none a `removed` line of the description BODY names. The line of a
-    requirement answers for its scenarios. Pure."""
+def lost(before, after):
+    """What BEFORE describes and AFTER does not, in order, [(requirement,
+    path, scenario)]: a requirement in no description any more, its scenario
+    "", and a scenario gone from one that stays, unless it moved to another.
+    Each once, by name. Pure."""
     def held_by(requirements):
         found = {}
         for r in requirements:
             found.setdefault(" ".join(r["name"].split()), {}).update({" ".join(s["name"].split()): r["path"] for s in r["scenarios"]})
         return found
-    was, now, lines, out = held_by(before), held_by(after), behaviour_lines(body), []
+    was, now, out = held_by(before), held_by(after), []
     moved = {scenario for name, held in now.items() for scenario in held if scenario not in was.get(name, {})}
+    for name, r in {" ".join(r["name"].split()): r for r in before}.items():
+        if name not in now:
+            out.append((name, r["path"], ""))
+        else:
+            out += [(name, path, scenario) for scenario, path in was[name].items() if scenario not in now[name] and scenario not in moved]
+    return out
+
+
+def dropped(before, after, body):
+    """The errors, in order, of what the change lost (#2042), but for what a
+    `removed` line of the description BODY names. The line of a requirement
+    answers for its scenarios. Pure."""
+    lines, out = behaviour_lines(body), []
     asks = (f"restore it or, if this change takes it out, write `Behaviour: removed \"<requirement or scenario>\", <why>` {WHERE} "
             "(rules/behaviour-description.md).")
-    for r in {" ".join(r["name"].split()): r for r in before}.values():
-        name, where = " ".join(r["name"].split()), f"\"{clean(r['name'])}\" ({clean(r['path'])})"
-        if corrected(name, lines, "removed"):
+    for name, path, scenario in lost(before, after):
+        if corrected(name, lines, "removed") or (scenario and corrected(scenario, lines, "removed")):
             continue
-        if name not in now:
-            out.append(f"The requirement {where} is in no description any more: {asks}")
-            continue
-        for scenario, path in was[name].items():
-            if scenario not in now[name] and scenario not in moved and not corrected(scenario, lines, "removed"):
-                out.append(f"The scenario \"{clean(scenario)}\" of the requirement \"{clean(name)}\" ({clean(path)}) is there no longer: {asks}")
+        where = f"\"{clean(name)}\" ({clean(path)})"
+        out.append(f"The scenario \"{clean(scenario)}\" of the requirement {where} is there no longer: {asks}" if scenario else
+                   f"The requirement {where} is in no description any more: {asks}")
     return out
+
+
+def undone(base, head, read=git):
+    """The `Behaviour:` lines of a revert, the change from BASE to HEAD
+    (#2043): what it takes out of the description, and each requirement it
+    puts back as it was whose tests it leaves alone, which no test of the
+    change answers for."""
+    before, after = described(base, read), described(head, read)
+    at_base, at_head = (functools.lru_cache(maxsize=32)(functools.partial(file_at, sha, read=read)) for sha in (base, head))
+    written = compared(before, after)[2]
+    proved = tests_changed(written, set(changed_files(base, head, read)), at_base, at_head, plain=True)
+    lines = [behaviour_line("removed", scenario or name, "the revert takes out the change that brought it") for name, _, scenario in lost(before, after)]
+    lines += [behaviour_line("corrected", r["name"], "it does again what it did before the reverted change") for r in written if r not in proved]
+    return list(dict.fromkeys(lines))[:UNDONE]
 
 
 def few(found):
@@ -991,6 +1023,9 @@ def self_test():
     item = {"id": "a", "type": "spec", "valid": False, "issues": []}
     ok("reported: not valid with no reason, and an id that is no text", [reported(1, json.dumps({"items": [item | more]}), "", ["openspec/specs/a/spec.md"], "/x") for more in ({}, {"id": ["b"]})],
        [["openspec/specs/a/spec.md: file: it is not valid, with no reason given"], ["openspec/specs/['b']/spec.md: file: it is not valid, with no reason given"]])
+    made = [behaviour_line(*of) for of in (("none", "", "x"), ("corrected", 'A  "b"', "y"), ("removed", "C\x1b[1m", "z"))]
+    ok("behaviour_line: what behaviour_lines reads", ([(f["kind"], f["name"], f["why"]) for f in behaviour_lines("## What changes\n\n" + "\n".join(made))]),
+       [("none", "", "x"), ("corrected", 'A "b"', "y"), ("removed", "C [1m", "z")])
     gone = [was | {"name": "It was"}, was]
     ok("dropped: by its name, or the line of its requirement", [len(dropped(gone, after, f"## What changes\n\n{line}\n")) for after, line in
                                                                 (([was], ""), ([was], 'Behaviour: removed "It was", x'), ([was], 'Behaviour: removed "It", x'),

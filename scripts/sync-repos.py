@@ -1908,15 +1908,21 @@ def describe_files(base, wanted):
     return items
 
 
+# What the conventions check reads (#2043, scripts/openspec.py): the files are
+# the organisation's, described where they are kept.
+SYNC_BEHAVIOUR = "Behaviour: none, these are the organisation's files, described in DiluxOne/.github: what this repository's product does is as it was"
+
+
 def pr_description(kind, base, wanted, number, extra=""):
     """The description of a sync run's pull request (#1643): what changes,
     the kind's sentence (SYNC_KINDS, by its branch's suffix) with the run's
-    EXTRA and then each file's change (describe_files), why, the marker that
+    EXTRA and then each file's change (describe_files), why no behaviour of
+    the repository's changes (#2043), why, the marker that
     says it was written from its difference, the issue it closes and the AI
     line. Pure."""
     what, why = SYNC_KINDS.get(kind, ("The files below as DiluxOne/.github keeps them.", "The organisation keeps them in step from one place."))
     items = "\n".join(describe_files(base, wanted))
-    return (f"## 📝 What changes\n\n{what}{extra}\n\n{items}\n\n## 💡 Why\n\n{why}\n\n{DESCRIBED}\n\n"
+    return (f"## 📝 What changes\n\n{what}{extra}\n\n{items}\n\n{SYNC_BEHAVIOUR}\n\n## 💡 Why\n\n{why}\n\n{DESCRIBED}\n\n"
             f"Closes #{number}\n\n🤖 AI-generated · scripts/sync-repos.py")
 
 
