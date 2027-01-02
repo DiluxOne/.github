@@ -25281,8 +25281,10 @@ def main(argv):
         cause = ""
         # #1894: a runner GitHub shut down ends the work job and its
         # agent's step `cancelled`: its log's shutdown line, and only that,
-        # makes it the infrastructure's failure too.
-        if not infra_line and not stopped and not asked and runner_shut_down(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
+        # makes it the infrastructure's failure too. A stop already written
+        # in the round does not count (#2022): a round whose runner went
+        # away did not finish, whoever wrote it. A question still waits.
+        if not infra_line and not asked and runner_shut_down(os.environ.get("WORK_RESULT", ""), os.environ.get("AGENT_OUTCOME", "")):
             infra_line = infra_of_run(repo, os.environ.get("GITHUB_RUN_ID", ""), attempt, ["work"], shutdown_failure, conclusions=("cancelled",))
             cause = "shutdown" if infra_line else ""
         # #2095: a Spec step cut by its time limit has an outcome, so

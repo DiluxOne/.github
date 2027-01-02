@@ -87,7 +87,7 @@ class World:
     """Issue #7 of o/r and its autopilot draft #8, in a continue run whose
     work job lost its runner at ATTEMPT: gh stood in, logging the calls."""
 
-    def __init__(self, tmp_path, monkeypatch, attempt, log=SHUTDOWN, conclusion="failure"):
+    def __init__(self, tmp_path, monkeypatch, attempt, log=SHUTDOWN, conclusion="failure", comments=()):
         self.fx = tmp_path / "fx"
         self.fx.mkdir()
         self.calls = []
@@ -107,7 +107,7 @@ class World:
             a = [str(x) for x in args]
             self.calls.append(a)
             if a[:2] == ["pr", "view"] and "comments" in a:
-                return json.dumps({"comments": []})
+                return json.dumps({"comments": list(comments)})
             if a[:2] == ["issue", "view"]:
                 return json.dumps({"body": "", "labels": [{"name": "accepted"}], "comments": []})
             if a[:2] == ["pr", "view"]:
@@ -184,6 +184,35 @@ def test_a_runner_shut_down_marks_the_board_for_the_sweep(tmp_path, monkeypatch)
     st, intact = w.ap.board_state("o/r", 7)
     assert intact and st.get("infra_rerun") == 55 and st.get("infra_shutdown") is True
     assert w.ap.infra_rerun_step(st, {"status": "completed", "conclusion": "cancelled"})[0] == "rerun"
+
+
+def cancelled_round(tmp_path, monkeypatch, log, mark):
+    """A round whose work job and agent's step ended cancelled, with LOG in
+    the job's log and a comment of MARK (STOP or ASK) written in the round."""
+    said = {"author": {"login": "dilux-bot"}, "createdAt": "2026-12-31T08:16:20Z", "body": f"{getattr(autopilot(), mark)}\nWhy."}
+    w = World(tmp_path, monkeypatch, 1, log=log, conclusion="cancelled", comments=[said])
+    for k, v in (("WORK_RESULT", "cancelled"), ("AGENT_OUTCOME", "cancelled"), ("STARTED", "2026-12-31T08:12:10Z")):
+        monkeypatch.setenv(k, v)
+    return w
+
+
+def test_a_persons_cancel_after_a_stop_stays_stopped(tmp_path, monkeypatch):
+    # #2022: a stop does not keep the log from being read, and a log with no
+    # shutdown line is still a person's cancel: it ends on its stop.
+    w = cancelled_round(tmp_path, monkeypatch, "##[error]The operation was canceled.", "STOP")
+    assert w.end() == 0
+    assert w.verdict() == "stopped"
+    st, intact = w.ap.board_state("o/r", 7)
+    assert intact and not st.get("infra_rerun") and not st.get("infra_shutdown")
+
+
+def test_a_question_asked_before_the_shutdown_still_waits(tmp_path, monkeypatch):
+    # #2022: only a stop is passed over; a question waits for its answer.
+    w = cancelled_round(tmp_path, monkeypatch, SHUTDOWN, "ASK")
+    assert w.end() == 0
+    assert w.verdict() == "asked"
+    st, intact = w.ap.board_state("o/r", 7)
+    assert intact and not st.get("infra_rerun") and not st.get("infra_shutdown")
 
 
 def test_the_sweep_reruns_the_failed_jobs_and_clears_the_key(tmp_path, monkeypatch):
