@@ -1246,6 +1246,23 @@ def board_text(number, ready, last_seal, merged, autopilot=None, labels=(), held
     return f"{BOARD}\n{mark}**The issue's board**\n\n" + "\n".join(rows) + parts + f"\n\n{AI}" + (f"\n{block}" if block else "")
 
 
+def board_render(st, ctx, reseal, *, number, intact=True, raw=""):
+    """The issue's board drawn from `st` and ctx[0], what it shows besides
+    its state (ready, seal, merged, autopilot, labels, held, lane), read
+    once (#802). A seal is never taken back, so a read that found none is
+    the one part that can be out of date: while ctx[0] holds no seal, it is
+    read again (`reseal`, last_seal) right before each drawing, and a seal
+    found is kept in ctx[0] for the attempts after it (#1792). Without it a
+    write that read before the seal job sealed, and wrote after its PATCH,
+    drew the board again with no seal's mark. Pure but for reseal."""
+    ready, seal_, merged, auto, labels, held, lane = ctx[0]
+    if not seal_:
+        seal_ = reseal()
+        if seal_:
+            ctx[0] = (ready, seal_, merged, auto, labels, held, lane)
+    return board_text(number, ready, seal_, merged, auto, labels, held, st, intact, raw, lane)
+
+
 def split_section(split):
     """The board's section of a split (#1357), from scripts/split.py."""
     if not isinstance(split, dict) or not split:
@@ -2557,8 +2574,7 @@ def _main(argv):
                 return pr_board_text(st, intact, raw)
             if not ctx:
                 ctx.append(gather())
-            ready, seal_, merged, auto, labels, held, lane = ctx[0]
-            return board_text(number, ready, seal_, merged, auto, labels, held, st, intact, raw, lane)
+            return board_render(st, ctx, lambda: last_seal(repo, number), number=number, intact=intact, raw=raw)
         if not is_pr and mode != "migrate":
             ctx.append(gather())
 
