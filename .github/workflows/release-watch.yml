@@ -13,7 +13,11 @@ name: Release watch
 # in one of the engine's own steps, moves `v7` back to `previous` with a
 # lease on the watched release's commit: when a later release moved `v7`
 # first, `v7` stays there, and the bug and the release say why
-# (docs/versioning.md). An engine job that failed in "The items it could
+# (docs/versioning.md). A run whose engine jobs failed in "Set up job"
+# alone is passed over when their logs, read first with the same read-only
+# token, show only a network cut of an action's download (release-lane.py
+# cut_by_network); an action that cannot be resolved, any other error or a
+# log that cannot be read still moves `v7` back. An engine job that failed in "The items it could
 # not read (#1437)" (more than half of the pull requests or issues its loop
 # tried went unread, scripts/read-share.py) counts as the engine's too, and
 # the watch reads this repository's own runs as well, where the sweep runs:
