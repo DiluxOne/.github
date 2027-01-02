@@ -1402,12 +1402,15 @@ def cut_by_network(run_, central, read, cut):
     jobs, full = engine_jobs(run_, central), (run_.get("repository") or {}).get("full_name")
     if not jobs or any(set(j["steps"]) != {SETUP_STEP} for j in jobs):
         return False
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import facts
     new = [j.get("id") for j in jobs if j.get("id") not in cut]
     for job in new:
         if type(job) is not int:
             return False
         try:
-            log = read("gh", "api", "--allow-escape-sequences", f"repos/{full}/actions/jobs/{job}/logs")
+            log = facts.read_job_log(full, job, lambda args: read("gh", *args))
         except (RuntimeError, ValueError) as err:
             why = " ".join(str(getattr(err, "stderr", "") or type(err).__name__).split())
             print(f"::warning::{full}: the log of the failed job {job} could not be read ({why}); its failure counts", file=sys.stderr)
