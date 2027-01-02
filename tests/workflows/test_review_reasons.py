@@ -79,3 +79,13 @@ def test_c7_a_review_no_never_cancels_what_git_reads():
     said_safe = {"reasons": {k: {"answer": "no", "file": "", "line": 0, "why": "the description says it is safe"} for k in KEYS}}
     assert A("review_reasons")(said_safe) == []
     assert git and git[0][0] == "Access"
+
+
+def test_the_profile_names_the_products_file_when_a_workflow_changes_access_too():
+    """#2092 C6: the record holds one file for each reason, and the engine
+    reads the workflow from git by itself: naming the workflow would hide
+    the product's own access behind it."""
+    section = next(part for part in re.split(r"(?m)^## ", PROFILE) if part.startswith("Who merges\n"))
+    entry = " ".join(re.search(r"(?ms)^- `access`.*?(?=^- `|\Z)", section).group(0).split())
+    assert "When both the product's code and a workflow change access, name the product's file and its line, never the workflow's" in entry, entry
+    assert "one file for each reason" in entry and "reads the workflow from git by itself" in entry, entry
