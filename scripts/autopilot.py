@@ -19996,8 +19996,8 @@ def superseded_of(repo, pr):
 def mark_ready(repo, pr, number, text, agent=True):
     """The pull request marked ready (#928 C1: one path for `finish ready`
     and the end): every box ticked, its Credits block, its behaviour
-    described (behaviour_refusal, #2043), "How I tested it" (`text`) set, a reproduced bug's test checked, the ready push that
-    starts the review, the board refreshed. "" once ready, else why not
+    described (behaviour_refusal, #2043), "How I tested it" (`text`) set, a
+    reproduced bug's test checked, the ready push that starts the review, the board refreshed. "" once ready, else why not
     (it stays, or is again, a draft). The end (`agent` false) never
     readies a reproduced bug: its test's proof in the sandbox is the
     agent's `finish ready` (agent_helper), which the end did not run.
