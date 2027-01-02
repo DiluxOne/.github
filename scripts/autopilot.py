@@ -218,7 +218,8 @@
                              or gh's error (the round stops, `needs-human`,
                              and no agent starts), 1 when not, 2 when unread
   autopilot.py queue-step    the merge group's drop (#1179): the failed jobs
-                             of the last group PR was in, kept on its board
+                             of the last group PR was in, one its time limit
+                             cut among them (#2131), kept on its board
                              (`queue_drops`), then next_step's answer (JSON):
                              `queue-bug` once a check of it dropped the pull
                              request more than QUEUE_REQUEUE_CAP times; exit
@@ -11869,7 +11870,9 @@ QUEUE_CHARS = 60000
 def queue_failed(runs, pr):
     """The failed workflow runs of the last merge group the pull request was
     in (GitHub names its branch gh-readonly-queue/<base>/pr-<number>-<sha>),
-    from the API's list of merge_group runs, newest first. Pure."""
+    from the API's list of merge_group runs, newest first. A run a job's
+    time limit cut ends `cancelled`: group_failed marks it first (#2131).
+    Pure."""
     rx = re.compile(rf"^gh-readonly-queue/.+/pr-{re.escape(str(pr))}-([0-9a-f]+)$")
     mine = [r for r in runs if rx.match(str(r.get("head_branch") or ""))]
     if not mine:
@@ -11937,8 +11940,7 @@ def queue_back(repo, pr, reason, sender, head, bot, later=False):
         return 0, {"action": "none", "why": f"the merge queue dropped #{pr}, which is a draft again: its own run goes on, nothing is put back"}
     st, intact = board_state(repo, pr, "pr")
     board = st if intact else {}
-    runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
-    failed = bool(queue_failed(runs, pr))
+    failed = bool(group_failed(repo, pr))
     out = queue_out(reason, sender, bot, head or now_head, now_head, board, failed, str(view.get("mergeStateStatus") or "").upper() == "DIRTY", later)
     step = next_step({"issue": {"state": "OPEN"}, "lane": "queue",
                       "pr": {"number": pr, "author_is_bot": True, "draft": bool(view.get("isDraft")), "labels": labels, "merge": "clean",
@@ -20001,6 +20003,42 @@ def cancel_said(repo, job):
     return "\n".join(texts)
 
 
+def jobs_of_run(repo, run):
+    """The jobs of the run `run` as GitHub gives them, every page. Raises
+    when they could not be read."""
+    pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+    return [j for page in pages for j in page.get("jobs") or []]
+
+
+def job_timed_out(repo, job):
+    """JOB taken as `timed_out`, with GitHub's line as `timeout`, when it
+    ended `cancelled` and GitHub says its time limit cut it (cancel_said);
+    else JOB as it is, also when what GitHub says could not be read."""
+    line = time_limit_line(cancel_said(repo, job)) if job.get("conclusion") == "cancelled" and job.get("id") else ""
+    return dict(job, conclusion="timed_out", timeout=line) if line else job
+
+
+def group_jobs(repo, run):
+    """The jobs of a merge group's run (#2131), each one its time limit cut
+    taken as `timed_out` (job_timed_out), whatever its name: a group runs
+    the repository's own checks too, not only the gates with_timeouts
+    reads. Raises when the jobs could not be read."""
+    return [job_timed_out(repo, j) for j in jobs_of_run(repo, run)]
+
+
+def group_failed(repo, pr):
+    """The failed runs of the last merge group PR was in (queue_failed),
+    read from GitHub (#2131). GitHub ends a run `cancelled`, not `failure`,
+    when a job of it hit its time limit, even with other jobs red: such a
+    run is given as `timed_out`; one cancelled for anything else (the queue
+    rebuilt the group, a person) is no failed run. Raises when the runs or
+    a cancelled one's jobs could not be read."""
+    runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
+    cancelled = {r["id"] for r in runs if r.get("conclusion") == "cancelled"}
+    failed = queue_failed([dict(r, conclusion="timed_out") if r.get("conclusion") == "cancelled" else r for r in runs], pr)
+    return [r for r in failed if r.get("id") not in cancelled or any(job_timed_out(repo, j).get("timeout") for j in jobs_of_run(repo, r["id"]))]
+
+
 def pipeline_jobs(repo, run):
     """run_jobs() of the run `run`, and of DX_GATES_RUN when it is another
     (#1610: the pull request engine's fix round reads the gates of the
@@ -20017,8 +20055,7 @@ def run_jobs(repo, run):
     """The jobs of the run `run`, every page, its gates that their time
     limit cancelled taken as failed (with_timeouts, #1286). Raises when the
     jobs could not be read."""
-    pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
-    jobs = [j for page in pages for j in page.get("jobs") or []]
+    jobs = jobs_of_run(repo, run)
     return with_timeouts(jobs, {j["id"]: cancel_said(repo, j) for j in cancelled_gates(jobs) if j.get("id")})
 
 
@@ -20033,15 +20070,15 @@ def job_log(repo, job):
 
 
 def run_failed_logs(repo, run):
-    """A failed run's log (#479, #1056): each failed job's, from the API,
-    after its name and cut to its share of QUEUE_LINES, then what could not
-    be read, with gh's error, last (so cutting the run's log to its end
-    keeps it); and "", or the errors when none could be read: (text, error)."""
+    """A failed run's log (#479, #1056): each failed job's, one its time
+    limit cut among them (group_jobs, #2131, with GitHub's line on it), from
+    the API, after its name and cut to its share of QUEUE_LINES, then what
+    could not be read, with gh's error, last (so cutting the run's log to its
+    end keeps it); and "", or the errors when none could be read: (text, error)."""
     try:
-        pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{run}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
+        jobs = [j for j in group_jobs(repo, run) if j.get("conclusion") in ("failure", "timed_out")]
     except (RuntimeError, ValueError) as err:
         return "", str(err)[:300] or "the run's jobs could not be read"
-    jobs = [j for page in pages for j in page.get("jobs") or [] if j.get("conclusion") in ("failure", "timed_out")]
     if not jobs:
         return "", "no failed job in the run"
     share = max(QUEUE_LINES // len(jobs) - 1, 1)
@@ -20051,7 +20088,11 @@ def run_failed_logs(repo, run):
         if error:
             errors.append((j.get("name"), error))
         else:
-            texts.append(f"=== {j.get('name')} ===\n" + "\n".join(text.splitlines()[-share:]))
+            # The log of a job cut by its time limit may say only that it was
+            # cancelled: GitHub's line comes first, within the job's share.
+            said = [f"{TIMEOUT_SAID}\"{one_line(j['timeout'], 400)}\""] if j.get("timeout") else []
+            rows = text.splitlines()[-max(share - len(said), 1):]
+            texts.append("\n".join([f"=== {j.get('name')} ===", *said, *rows]))
     if not texts:
         return "", "; ".join(f"{name}: {error}" for name, error in errors)[:300]
     return "\n".join(texts + [f"=== {name} ===\nThe log could not be read: gh said: {error}" for name, error in errors]), ""
@@ -22818,8 +22859,7 @@ def main(argv):
                 fh.write(issue_for_credits(issue))
         if argv[1:2] == ["fix"] and os.environ.get("QUEUE") == "true":
             # #479: the failed jobs of the merge group that dropped it.
-            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
-            logs = [(r, *run_failed_logs(repo, r["id"])) for r in queue_failed(runs, pr)]
+            logs = [(r, *run_failed_logs(repo, r["id"])) for r in group_failed(repo, pr)]
             with open(os.path.join(io, QUEUE_LOG), "w", encoding="utf-8") as fh:
                 fh.write(queue_log_text(pr, logs))
             open(os.path.join(io, "review-ids.txt"), "w", encoding="utf-8").close()
@@ -23083,11 +23123,10 @@ def main(argv):
         # (the queue dropped it on one), 1 when not (a conflict, a person
         # took it out), 2 when it could not be read.
         try:
-            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
-        except (RuntimeError, ValueError, KeyError) as err:
+            failed = group_failed(repo, pr)
+        except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
             print(f"the merge group's runs could not be read ({str(err)[:200]})")
             return 2
-        failed = queue_failed(runs, pr)
         print(", ".join(f"{r.get('name')} ({r.get('html_url')})" for r in failed) or "no check failed in its last merge group")
         return 0 if failed else 1
     if argv[:1] == ["checks-again"]:
@@ -23108,15 +23147,11 @@ def main(argv):
         # or the board could not be read or written (the round goes on as
         # before).
         try:
-            runs = json.loads(gh("api", f"repos/{repo}/actions/runs?event=merge_group&per_page=100"))["workflow_runs"]
-            failed = queue_failed(runs, pr)
+            failed = group_failed(repo, pr)
             if not failed:
                 print(json.dumps({"action": "none", "why": "no check failed in its last merge group"}))
                 return 1
-            jobs = {}
-            for r in failed:
-                pages = json.loads(gh("api", f"repos/{repo}/actions/runs/{r['id']}/jobs?per_page=100", "--paginate", "--slurp") or "[]")
-                jobs[r["id"]] = [j for page in pages for j in (page.get("jobs") or [])]
+            jobs = {r["id"]: group_jobs(repo, r["id"]) for r in failed}
             st, intact = board_state(repo, pr, "pr")
             if not intact:
                 raise RuntimeError(f"#{pr}'s board was edited by hand")
