@@ -46,6 +46,8 @@ there, through a docs pull request of the scenario that merges: #698;
 every text it writes there, and scenarios/<id>/pull.md a pull's, carries
 the run's id, `run_mark`, so none is what an earlier run merged into main,
 which would leave its pull request with no diff: #778, `scenario_text`;
+what lands on main and pull.md carry the issue their try opened too, so
+none is what an earlier try of the same run merged: #1677, #1938;
 a `before`'s file says its `says` alone),
 `minutes` (its limit, 10 by default, 15 at most) and
 `expect` (`labels`, `absent`, `comments` (markers), `count` ({marker:
@@ -1886,7 +1888,11 @@ def _play(s, repo, ref, bodies, run=gh, sleep=time.sleep, minutes=20, fork=None,
                 writes("repo", "fork", repo, "--clone=false", "--default-branch-only")
                 target = f"{writes('api', 'user', '--jq', '.login').strip()}/{repo.split('/', 1)[1]}"
             created_at = fresh_branch(target, branch, writes)
-            write_file(target, branch, f"scenarios/{sid}/pull.md", scenario_text(sid, "pull", "the pull request", run_id), writes, head=created_at)
+            # #1938: with the issue this try opened, as `land` (#1677): an
+            # earlier try of this run may have merged after its time ran
+            # out, and the same text would leave this one with no diff.
+            mark = f"{run_id}, issue #{closes}" if closes else run_id
+            write_file(target, branch, f"scenarios/{sid}/pull.md", scenario_text(sid, "pull", "the pull request", mark), writes, head=created_at)
             head = f"{target.split('/', 1)[0]}:{branch}" if target != repo else branch
             url = run("pr", "create", "--repo", repo, "--head", head, "--title", spec.get("title", f"test: {sid}"),
                       "--body-file", "-", input=marked(text, sid)).strip()

@@ -27,7 +27,9 @@
 # every text it writes there carries the run's id (#778: release-scenarios.py
 # run_mark, scenario_text), but a `before`'s file, which says its `says`, so
 # none is what an earlier run merged into main and every pull request has a
-# diff;
+# diff; a pull request's pull.md, as what a `push` lands on main, carries the
+# number of the issue its try opened too, so a retry in the same run has a
+# diff when the try before it merged late (#1677, #1938);
 # `partition` fails when two could write to the same part of the core, or
 # another scenario writes under it (`core_problems`). Every body a scenario
 # opens carries its `dx-scenario: <id>` mark first, so its next run closes
