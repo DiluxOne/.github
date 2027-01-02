@@ -2,7 +2,7 @@
 
 ## Purpose
 
-What the hourly sweep (`.github/workflows/autopilot-sweep.yml`) does with a ready autopilot pull request the merge queue dropped at its head while a check is red there.
+What the engine takes the merge queue's drop of an autopilot pull request for, and what the hourly sweep (`.github/workflows/autopilot-sweep.yml`) does with a ready one the queue dropped at its head while a check is red there.
 
 ## Requirements
 
@@ -34,3 +34,35 @@ The sweep SHALL ask to run a red check again before it answers the merge queue's
 - **WHEN** a check of the repository's own is red at the head and the sweep finds no step for the head's checks
 - **THEN** the sweep leaves the drop as it is
 - **TEST** tests/workflows/test_sweep_answers_queue_drop.py::test_1934_an_own_red_check_with_no_step_leaves_the_drop_as_before
+
+### Requirement: A check its time limit cut is a failed check of the merge group
+The engine SHALL take a run of the pull request's last merge group that GitHub ended `cancelled` as a failed run of that group when GitHub says, in the annotations or the log of one of its cancelled jobs, that the job's time limit cut it, whatever the job's name: the drop is one on a check of its own, kept on the board under the names of the run's failed jobs, the cut one among them. A run cancelled for anything else, or whose jobs' annotations and logs could not be read, SHALL NOT count as failed.
+
+#### Scenario: A job's time limit cut the group's run
+- **WHEN** the queue drops the pull request and its last group's run ended `cancelled` because a job hit its time limit, with or without other jobs red
+- **THEN** the same head does not go back to the queue, and the drop is answered as one on a failed check
+- **TEST** tests/repro/test_issue_2130.py::test_a_merge_group_cut_by_a_jobs_time_limit_is_not_put_back_as_having_no_failed_check
+- **TEST** tests/workflows/test_queue_drop_time_limit.py::test_a_group_its_time_limit_cut_is_answered_as_a_failed_check
+- **TEST** tests/workflows/test_queue_drop_time_limit.py::test_the_limit_is_read_from_the_log_when_the_annotations_cannot_be
+
+#### Scenario: The drop is kept on the board
+- **WHEN** the engine keeps the drop of a group a job's time limit cut
+- **THEN** the board's entry names the job that was cut beside the group's failed jobs
+- **TEST** tests/repro/test_issue_2130.py::test_the_drop_of_a_group_cut_by_a_time_limit_is_counted_under_the_job_that_was_cut
+- **TEST** tests/workflows/test_queue_drop_time_limit.py::test_the_drop_names_the_cut_job_whatever_its_page
+- **TEST** tests/workflows/test_queue_drop_time_limit.py::test_a_group_with_a_failed_run_and_a_cut_one_keeps_both
+
+#### Scenario: The fix round reads the cut job's log
+- **WHEN** the drop's fix round starts
+- **THEN** the log its agent reads has the cut job's, after what GitHub said of its time limit
+- **TEST** tests/workflows/test_queue_drop_time_limit.py::test_the_fix_round_reads_the_cut_jobs_log_with_what_github_said
+
+#### Scenario: The group was cancelled for anything else
+- **WHEN** the last group's run ended `cancelled` and GitHub names no time limit on its jobs, or that could not be read
+- **THEN** the drop is one with no failed check of its own, and is not kept on the board
+- **TEST** tests/workflows/test_queue_drop_time_limit.py::test_a_group_cancelled_otherwise_goes_back_to_the_queue
+
+#### Scenario: The time limit cut an older group
+- **WHEN** a job's time limit cut a group before the pull request's last one, and nothing failed in the last
+- **THEN** the older group's run does not count
+- **TEST** tests/workflows/test_queue_drop_time_limit.py::test_only_the_last_groups_cancelled_runs_are_read
