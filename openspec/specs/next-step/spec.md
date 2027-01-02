@@ -84,6 +84,15 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **TEST** tests/workflows/test_facts_next_step.py::test_c3_a_new_fact_that_was_not_read_is_unknown_with_why_never_no
 - **TEST** tests/workflows/test_facts_next_step.py::test_c3_what_an_item_names_and_was_not_read_is_unknown
 
+#### Scenario: The default branch has more checks than one page
+- **GIVEN** a pull request with a red check, and a default branch whose head has more than 100 checks
+- **WHEN** its facts are read
+- **THEN** `main_red` is told from all of them, page after page, and is `unknown`, with why, when a page fails, the branch moved meanwhile, or there are more than are ever read
+- **TEST** tests/workflows/test_facts_next_step.py::test_a_new_fact_says_what_the_item_is_alone_and_in_its_repository
+- **TEST** tests/workflows/test_facts_next_step.py::test_a_default_branch_that_moved_between_two_pages_is_unknown_never_of_two_commits
+- **TEST** tests/workflows/test_facts_next_step.py::test_a_page_of_the_default_branchs_checks_that_fails_is_unknown_with_why
+- **TEST** tests/workflows/test_facts_next_step.py::test_more_checks_there_than_are_ever_read_are_unknown_never_a_no
+
 #### Scenario: What it is given is no fact
 - **WHEN** the file lacks a fact, or holds a state or a value the table does not know
 - **THEN** the step is a wait for that fact
@@ -95,7 +104,7 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **TEST** tests/workflows/test_table_waits.py::test_c2_facts_that_do_not_say_which_kind_it_is_open_no_step
 
 ### Requirement: A wait past its longest time ends in a step or in one question
-Past the longest time of its fact, a wait SHALL give the engine's own steps for that fact, in order, each one once while the head and the facts say the same, each with the whole longest time to change something. With none left, a person SHALL be asked once, with the fact that is missing and since when. A fact whose longest time is `none` SHALL be waited for as long as it takes, and a limit SHALL count from its reset.
+Past the longest time of its fact, a wait SHALL give the engine's own steps for that fact, in order, each one once while the head and the facts say the same, each with the whole longest time to change something. With none left, a person SHALL be asked once, with the fact that is missing and since when. A fact whose longest time is `none` SHALL be waited for as long as it takes, and a limit SHALL count from its reset. A fact that could not be told (`unknown`) SHALL be waited for its time in `unread:` of `policy/waits.yml`, where it has one, in place of its own.
 
 #### Scenario: Nothing changes
 - **WHEN** time goes by, each step is taken and the facts say the same
@@ -106,6 +115,12 @@ Past the longest time of its fact, a wait SHALL give the engine's own steps for 
 - **WHEN** the item waits for another issue, or for a person who has it already
 - **THEN** it waits, and nobody is asked
 - **TEST** tests/workflows/test_table_past_longest.py::test_c9_what_has_no_longest_time_is_waited_for_and_asked_of_nobody
+
+#### Scenario: Whether its red check is red on the default branch too could not be told
+- **GIVEN** a pull request with a red check, whose `main_red` is `unknown`
+- **WHEN** 180 minutes went by (`unread:` in `policy/waits.yml`)
+- **THEN** a person is asked, once, while a check that is red on the default branch too, or still runs there, is waited for as long as it takes
+- **TEST** tests/workflows/test_table_past_longest.py::test_a_main_red_that_could_not_be_told_is_waited_for_only_so_long
 
 #### Scenario: A round for a conflict works on it
 - **GIVEN** a round started for a conflict less than three hours ago (`tried:` in `policy/waits.yml`)

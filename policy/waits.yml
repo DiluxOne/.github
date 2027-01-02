@@ -14,6 +14,10 @@
 #     <name>: <minutes>                  what a step tried for that fact gets
 #                                        to change something, where it is not
 #                                        the fact's own time
+#   unread:
+#     <name>: <minutes>                  how long it is waited for while it
+#                                        could not be told (`unknown`), where
+#                                        that is not the fact's own time
 #
 # `facts.waits()` reads it and refuses a name that is no fact.
 default: 180
@@ -33,7 +37,8 @@ facts:
   parts_open: none
   split: none
   core: none
-  # A check red on the default branch too: main's own fix.
+  # A check red on the default branch too: main's own fix. Not when that
+  # could not be told: `unread`, below.
   main_red: none
   # Its lane answers in the job that runs when the issue opens.
   accepted: 60
@@ -72,3 +77,8 @@ tried:
   # What the engine does once a person answered or accepted.
   complete: 120
   issue_accepted: 180
+
+unread:
+  # Main's fix takes as long as it takes; a read of main's checks that fails
+  # is no fix under way, and past the default time a person hears of it (#2117).
+  main_red: 180

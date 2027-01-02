@@ -34,7 +34,9 @@ its `then`; for an answer that did not come, or a wait, RUNGS of that fact.
 Each one has the fact's longest time (policy/waits.yml) to change something;
 with none left a person is asked, once. A fact whose longest time is `none`
 waits as long as it takes. What a tried step gets is the fact's `tried` time
-where the policy has one.
+where the policy has one, and a fact that could not be told (`unknown`) is
+waited for its `unread` time where it has one: `main_red` waits for main's fix
+as long as it takes, and for a read that fails only so long (#2117).
 
 `engine` is the commit of the engine that asks. A step the board says another
 engine wrote is not one tried: what a newer release may mend is tried again
@@ -367,7 +369,7 @@ def digest(facts):
     said = []
     for name in sorted(facts):
         fact = facts[name] if isinstance(facts[name], dict) else {}
-        state = fact.get("state") if fact.get("state") in facts_mod.STATES else "unknown"
+        state = state_of(fact)
         said.append([name, state, None if state == "unknown" or name in COUNTED else fact.get("value")])
     return hashlib.sha256(json.dumps(said, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -389,12 +391,19 @@ def kind_of(facts):
     return PULL if any(facts_mod.FACTS[name].of == (PULL,) for name in facts if name in facts_mod.FACTS) else ISSUE
 
 
-def longest(waits, name, tried=False):
+def state_of(fact):
+    """FACT's state; `unknown` when it says none there is."""
+    state = fact.get("state") if isinstance(fact, dict) else None
+    return state if state in facts_mod.STATES else "unknown"
+
+
+def longest(waits, name, tried=False, unread=False):
     """(minutes, or None when it has no longest time; whether they count from
     the limit's reset). TRIED: of a step tried for the fact, which may have
-    its own."""
-    if tried and name in (waits.get("tried") or {}):
-        return waits["tried"][name], False
+    its own; UNREAD: of a fact that could not be told, which may too."""
+    for on, key in ((tried, "tried"), (unread, "unread")):
+        if on and name in (waits.get(key) or {}):
+            return waits[key][name], False
     limit = (waits.get("facts") or {}).get(name, waits["default"])
     if limit == "none":
         return None, False
@@ -470,7 +479,7 @@ def climbed(facts, waits, steps, now, engine, name, says, ladder, acts=None):
         # while the facts said the same: a step tried before they changed says
         # nothing of how long this one is missing.
         since = when_of(fact.get("since")) or (written if same else None) or now
-    minutes, from_reset = longest(waits, name, tried >= 0)
+    minutes, from_reset = longest(waits, name, tried >= 0, state_of(fact) == "unknown")
     count = since
     if from_reset and tried < 0 and isinstance(fact.get("value"), dict):
         count = when_of(fact["value"].get("reset")) or since
