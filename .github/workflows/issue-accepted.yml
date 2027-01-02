@@ -449,8 +449,8 @@ jobs:
               --jq '.data.repository.issue | .lastEditedAt // .createdAt')
             comments=$(gh api "repos/$GITHUB_REPOSITORY/issues/$NUMBER/comments" --paginate --jq '[.[] | {user: {login: .user.login, type: .user.type}, created_at, html_url}]' | jq -s 'add // []')
             # What decides that cannot be read stops the check: it must never
-            # read as "not a maintainer".
-            maintainers=$(jq -r '.[] | select(.user.type != "Bot") | .user.login' <<<"$comments" | sort -u | python3 .dx-central/scripts/deciders.py list answer) \
+            # read as "not a maintainer", so the list is whole or none (#2021).
+            maintainers=$(jq -r '.[] | select(.user.type != "Bot") | .user.login' <<<"$comments" | sort -u | python3 .dx-central/scripts/deciders.py list answer --whole) \
               || { echo "::error::Who decides could not be read; nothing said on the issue."; exit 1; }
             # Exit 1 is "open", with the comments; anything above is the
             # checker failing, which fails this job rather than seal.

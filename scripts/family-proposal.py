@@ -590,10 +590,11 @@ def proposal_issue(token, owner, opener=None):
 def deciders_of(token, owner):
     """decides(action, logins, number): the LOGINS who may do ACTION on the
     proposal issue (scripts/deciders.py, `who-decides`), or None when that
-    could not be read: the caller then takes nobody's word."""
+    could not be read for each of them (`--whole`): the caller then takes
+    nobody's word, and reads the comments again the next time."""
     def decides(action, logins, number):
         env = dict(os.environ, GH_TOKEN=token, GITHUB_REPOSITORY=f"{owner}/{LIST_REPO}", NUMBER=str(number), PR="")
-        got = subprocess.run([sys.executable, str(HERE / "deciders.py"), "list", action], input="\n".join(logins) + "\n",
+        got = subprocess.run([sys.executable, str(HERE / "deciders.py"), "list", action, "--whole"], input="\n".join(logins) + "\n",
                              capture_output=True, text=True, env=env, check=False)
         if got.returncode != 0:
             return None
