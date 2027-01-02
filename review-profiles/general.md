@@ -159,8 +159,11 @@ when you cannot tell, never `no`.
   check added, removed or weakened, a token's scope, a route opened to
   visitors. The engine reads a workflow's permissions, secrets, triggers,
   actions and the steps of a job that holds a secret or a write
-  permission from git; you answer it for the product's code. SQL or a nonce added with
-  a new form is not access by itself: answer what it does.
+  permission from git; you answer it for the product's code. When both the
+  product's code and a workflow change access, name the product's file and
+  its line, never the workflow's: the record holds one file for each
+  reason, and the engine reads the workflow from git by itself. SQL or a
+  nonce added with a new form is not access by itself: answer what it does.
 - `rules`, **Rules**: it changes the rules the engine or the agents follow.
   The engine reads the policies, `.claude/`, the organisation's block of
   `AGENTS.md` (between its `dx:org` markers) and, in DiluxOne/.github, its
