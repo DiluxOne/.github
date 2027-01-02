@@ -31,6 +31,7 @@ The reader, for other scripts:
   read_repository(repo, gh, now) -> {number: facts}   every open item
   read_item(repo, number, gh, now) -> facts           one, open or not
   read_head(repo, number, gh) -> sha, or None         a pull request's head
+  read_job_log(repo, job, gh) -> text                 a job's log, as it is
   waits(path) -> dict                                 policy/waits.yml
 
 `gh(args, input=None)` runs `gh` with the list ARGS and gives what it printed,
@@ -1997,6 +1998,14 @@ def read_head(repo, number, gh):
     return head if re.fullmatch(r"[0-9a-f]{40}", str(head or "")) else None
 
 
+def read_job_log(repo, job, gh):
+    """The log of the job of the id JOB, whole, by GitHub's REST API, which
+    alone gives it: what the release watch (release-lane.py) decides from,
+    of no item. What `gh` raises is its caller's to take; the log may be a
+    private repository's, and is never printed."""
+    return gh(["api", "--allow-escape-sequences", f"repos/{repo}/actions/jobs/{int(job)}/logs"])
+
+
 # --- the longest times ------------------------------------------------------------------------------
 
 def waits(path=WAITS):
@@ -2097,6 +2106,8 @@ def self_test():
         raise RuntimeError("HTTP 502")
     check("nothing read: exit 1, for an item and for a repository",
           [read_command("o/r", n, nothing, now)[0] for n in ("3", "")] + [read_head("o/r", 3, nothing)], [1, 1, None])
+    check("a job's log is asked for by its id, and given as it is",
+          read_job_log("o/r", 7, lambda args: " ".join(args)), "api --allow-escape-sequences repos/o/r/actions/jobs/7/logs")
     print("facts self-test:", "FAIL" if failed else "ok")
     return 1 if failed else 0
 

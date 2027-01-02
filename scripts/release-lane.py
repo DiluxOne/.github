@@ -108,7 +108,10 @@ in the test repository; a breaking change waits on a person.
         last run before the move for the same event ended so too, #1043,
         #1094) or failed in one of the
         engine's own steps of an engine job (ENGINE_STEPS, never the
-        product's lint or tests inside it), read with GH_READ_TOKEN; on the
+        product's lint or tests inside it), read with GH_READ_TOKEN, but
+        for one whose engine jobs failed in "Set up job" alone and whose
+        logs show only a network cut of an action's download
+        (`cut_by_network`), which is passed over; on the
         first, `vN` back at `previous` with a lease on the watched
         release's commit (#1178: when a later release moved `vN` first, it
         stays there, and the release says why), a bug with the run's link,
@@ -1307,13 +1310,48 @@ def release_issue(version, why, lane_run=""):
 # the runner resolving the engine's actions, and the engine's checkouts of
 # its scripts and configuration. A product's lint, test or review that fails
 # inside an engine job is the product's, and moves nothing back.
-ENGINE_STEPS = ("Set up job", "The organisation's configuration (#197)", "The organisation's scripts and policy", "The scripts")
+SETUP_STEP = "Set up job"
+ENGINE_STEPS = (SETUP_STEP, "The organisation's configuration (#197)", "The organisation's scripts and policy", "The scripts")
 # #1437: the step that fails an engine job when its loop could not read
 # more than half of the pull requests or issues it tried
 # (scripts/read-share.py): a broken release that left every run green. It
 # counts in a caller's engine job and in the central repository's own runs
 # (the sweep runs there), where nothing else counts.
 READ_STEPS = ("The items it could not read (#1437)",)
+
+
+# The runner's own lines in a failed SETUP_STEP's log that say why: every
+# error, and the warning that carries the cause of a failed download. Its
+# summary after the last try names no cause, so it settles nothing.
+SETUP_SAID = re.compile(r"##\[error\](.*)|##\[warning\](Failed to download action .*)")
+DOWNLOAD_SUMMARY = re.compile(r"Failed to download archive '[^']*' after \d+ attempts?\.?")
+# What GITHUB_ERROR lacks of a network failure, as the runner says it: a
+# connection that could not be made, a host that did not resolve, and a 5xx
+# as .NET writes it, `502 (Bad Gateway)`. A 4xx written so is a refusal.
+NETWORK_ERROR = re.compile(
+    r"Resource temporarily unavailable|Connection refused|(?:Network|Host) is unreachable|No route to host"
+    r"|Name or service not known|Temporary failure in name resolution|No such host is known|Could not resolve host"
+    r"|\b50[0234] \((?:Internal|Bad|Service|Gateway)\b", re.I)
+NETWORK_REFUSED = re.compile(r"\b4\d\d \([A-Z]|\(4\d\d: ")
+
+
+def network_cut(log):
+    """Whether the LOG of a job that failed in SETUP_STEP shows a network cut
+    of a download and nothing else: at least one of the runner's lines that
+    say why (SETUP_SAID) names a network failure (github_own_error or
+    NETWORK_ERROR, never a 4xx), none says anything else but
+    DOWNLOAD_SUMMARY, and at least one is an error: a warning alone is a try
+    that failed and was made again, not what failed the job. An action that
+    cannot be resolved, an error it does not know and an empty log are not
+    one. Pure."""
+    lines = list(SETUP_SAID.finditer(log or ""))
+    if not any(m.group(1) is not None for m in lines):
+        return False
+    said = [(m.group(1) or m.group(2) or "").strip() for m in lines]
+    causes = [line for line in said if not DOWNLOAD_SUMMARY.fullmatch(line)]
+    return bool(causes) and all(
+        (github_own_error(line) or NETWORK_ERROR.search(line)) and not REFUSED.search(line) and not NETWORK_REFUSED.search(line)
+        for line in causes)
 
 
 def run_key(run_):
@@ -1323,12 +1361,25 @@ def run_key(run_):
     return ((run_.get("repository") or {}).get("full_name"), run_.get("workflow_id"), run_.get("event"))
 
 
+def engine_jobs(run_, central):
+    """The failed jobs of a run (`failed_jobs`: {id, name, steps}, the names
+    of the steps that failed) that make it the engine's (engine_failure): a
+    job of a workflow of the engine (one of its `referenced_workflows`,
+    whose jobs are named `<caller> / <job>`) that failed in one of
+    ENGINE_STEPS or READ_STEPS; in the central repository's own runs, any
+    job that failed in READ_STEPS. Pure."""
+    jobs = [j for j in run_.get("failed_jobs") or [] if isinstance(j, dict)]
+    if run_.get("central_own"):
+        return [j for j in jobs if any(st in READ_STEPS for st in j.get("steps") or [])]
+    if not any(str(w.get("path", "")).startswith(f"{central}/.github/workflows/") for w in run_.get("referenced_workflows") or []):
+        return []
+    return [j for j in jobs if " / " in str(j.get("name", "")) and any(st in ENGINE_STEPS + READ_STEPS for st in j.get("steps") or [])]
+
+
 def engine_failure(run_, central, before=None):
     """Whether a run, as `gh api repos/R/actions/runs/ID` gives it with its
-    failed jobs (`failed_jobs`: {name, steps}, the names of the steps that
-    failed), failed on the engine: it never started, or a job of a workflow
-    of the engine (one of its `referenced_workflows`, whose jobs are named
-    `<caller> / <job>`) failed in one of ENGINE_STEPS. A run that never
+    failed jobs, failed on the engine: it never started, or a job of it
+    failed in one of the engine's own steps (engine_jobs). A run that never
     started is not the release's when its workflow's last run before the
     move for the same event ended so too (`before`, {(repository,
     workflow id, event): conclusion}, #1043, #1094: GitHub's block of an
@@ -1337,17 +1388,44 @@ def engine_failure(run_, central, before=None):
     of READ_STEPS is the engine's too (#1437); in the central repository's
     own runs (`central_own`, adopted or not, #1617: a pull request there
     runs its own workflow files, not the release's), it is the only
-    failure that counts. Pure."""
-    if run_.get("central_own"):
-        return run_.get("conclusion") == "failure" and any(
-            isinstance(j, dict) and any(st in READ_STEPS for st in j.get("steps") or []) for j in run_.get("failed_jobs") or [])
-    if run_.get("conclusion") == "startup_failure":
+    failure that counts. What the log of a failed SETUP_STEP says is not
+    read here (cut_by_network). Pure."""
+    if run_.get("conclusion") == "startup_failure" and not run_.get("central_own"):
         return (before or {}).get(run_key(run_)) != "startup_failure"
-    if run_.get("conclusion") != "failure":
+    return run_.get("conclusion") == "failure" and bool(engine_jobs(run_, central))
+
+
+def cut_by_network(run_, central, read, cut):
+    """Whether a run that failed on the engine (engine_failure) did so only
+    because the network cut the download of an action, which is not the
+    release's: every one of its engine_jobs failed in SETUP_STEP and in
+    nothing else, where no step of the product has run, and the log of each,
+    read with `read`, is a network_cut. `cut` holds the ids of the jobs
+    found so, which are not read again. A log that cannot be read, or a job
+    with no id, still counts as the release's. Nothing of a log is printed:
+    the repository may be private."""
+    jobs, full = engine_jobs(run_, central), (run_.get("repository") or {}).get("full_name")
+    if not jobs or any(set(j["steps"]) != {SETUP_STEP} for j in jobs):
         return False
-    engine = any(str(w.get("path", "")).startswith(f"{central}/.github/workflows/") for w in run_.get("referenced_workflows") or [])
-    return engine and any(isinstance(j, dict) and " / " in str(j.get("name", "")) and any(st in ENGINE_STEPS + READ_STEPS for st in j.get("steps") or [])
-                          for j in run_.get("failed_jobs") or [])
+    if HERE not in sys.path:
+        sys.path.insert(0, HERE)
+    import facts
+    new = [j.get("id") for j in jobs if j.get("id") not in cut]
+    for job in new:
+        if type(job) is not int:
+            return False
+        try:
+            log = facts.read_job_log(full, job, lambda args: read("gh", *args))
+        except (RuntimeError, ValueError) as err:
+            why = " ".join(str(getattr(err, "stderr", "") or type(err).__name__).split())
+            print(f"::warning::{full}: the log of the failed job {job} could not be read ({why}); its failure counts", file=sys.stderr)
+            return False
+        if not network_cut(log):
+            return False
+    cut.update(new)
+    if new:
+        print(f"::notice::{run_.get('html_url', '')} failed only because the network cut the download of an action: not the release's, passed over", file=sys.stderr)
+    return True
 
 
 def first_failure(runs, central, since, minutes=30, before=None):
@@ -1416,7 +1494,7 @@ def runs_since(full, since, run=sh, before=None):
             if isinstance(last, list) and last and isinstance(last[0], str):
                 before[run_key(r)] = last[0]
         if r.get("conclusion") == "failure":
-            jobs = pages(run("gh", "api", "--paginate", f"repos/{full}/actions/runs/{r['id']}/jobs?per_page=100", "--jq", "[.jobs[] | select(.conclusion == \"failure\") | {name, steps: [.steps[]? | select(.conclusion == \"failure\") | .name]}]"))
+            jobs = pages(run("gh", "api", "--paginate", f"repos/{full}/actions/runs/{r['id']}/jobs?per_page=100", "--jq", "[.jobs[] | select(.conclusion == \"failure\") | {id, name, steps: [.steps[]? | select(.conclusion == \"failure\") | .name]}]"))
             r = dict(r, failed_jobs=jobs)
         out.append(r)
     return out
@@ -1628,9 +1706,13 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
     repository's runs (a read-only token for the installation); `run`
     writes, in this repository alone (its tags, issues and Release). The
     central repository's own runs are read too (#1437): there only a job
-    failed in READ_STEPS counts (engine_failure)."""
+    failed in READ_STEPS counts (engine_failure). A run that failed only
+    because the network cut the download of an action (cut_by_network, read
+    from its jobs' logs) is passed over, and the next one looked at."""
     read = read or run
     waited = 0
+    # The ids of the jobs whose log was a network cut: it is read once.
+    cut = set()
     # The last run before the move of each workflow that failed to start
     # since: it does not change, so it is read once (one that failed to
     # read is tried again at the next poll).
@@ -1648,6 +1730,9 @@ def watch(p, repo, central, org_name, prop, since, run=sh, sleep=time.sleep, min
             runs, failed = [], str(err)
             print(f"::warning::the watch could not read the runs: {failed}", file=sys.stderr)
         bad = first_failure(runs, central, since, minutes, before)
+        while bad and cut_by_network(bad, central, read, cut):
+            runs = [r for r in runs if r is not bad]
+            bad = first_failure(runs, central, since, minutes, before)
         if bad:
             return dict(bad, rolled_back=rollback(p, bad, repo, run, root))
         if waited >= minutes * 60:
