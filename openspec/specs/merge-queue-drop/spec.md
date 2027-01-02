@@ -36,7 +36,7 @@ The sweep SHALL ask to run a red check again before it answers the merge queue's
 - **TEST** tests/workflows/test_sweep_answers_queue_drop.py::test_1934_an_own_red_check_with_no_step_leaves_the_drop_as_before
 
 ### Requirement: A check its time limit cut is a failed check of the merge group
-The engine SHALL take a run of the pull request's last merge group that GitHub ended `cancelled` as a failed run of that group when GitHub says, in the annotations or the log of one of its cancelled jobs, that the job's time limit cut it, whatever the job's name: the drop is one on a check of its own, kept on the board under the names of the run's failed jobs, the cut one among them. A run cancelled for anything else, or whose jobs' annotations and logs could not be read, SHALL NOT count as failed.
+The engine SHALL take a run of the pull request's last merge group that GitHub ended `cancelled` as a failed run when GitHub says, in the annotations or the log of a cancelled job, that its time limit cut it, whatever the job's name: the drop is one on a check of its own. A run cancelled for anything else, or whose jobs' annotations and logs could not be read, SHALL NOT count as failed.
 
 #### Scenario: A job's time limit cut the group's run
 - **WHEN** the queue drops the pull request and its last group's run ended `cancelled` because a job hit its time limit, with or without other jobs red
