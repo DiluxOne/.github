@@ -2070,6 +2070,22 @@ jobs:
           name: autopilot-in-spec
           path: .dx-io
 
+      # #2043: what openspec/ says of what the PRD touches, for the Spec to
+      # check against the code (openspec.py task), added to its task here:
+      # prep, which writes it, has no checkout, and this job has no key. An
+      # engine from before it has no `task`; one that fails gives the line
+      # that sends the agent to openspec/specs/, and never stops the Spec.
+      - name: What the repository says of its behaviour (#2043)
+        if: needs.prep.outputs.fixed != 'true'
+        run: |
+          set -euo pipefail
+          if grep -q '^def task' .dx-central/scripts/openspec.py 2>/dev/null; then
+            said="$RUNNER_TEMP/described.md"
+            python3 -I .dx-central/scripts/openspec.py task --head HEAD --prd-file .dx-io/g3.json > "$said" \
+              || echo "::warning::What the repository says of its behaviour could not be read for the Spec (the log says why): its task sends the agent to openspec/specs/."
+            cat "$said" >> .dx-io/prompt.md
+          fi
+
       - name: The Spec's task
         id: task
         run: |

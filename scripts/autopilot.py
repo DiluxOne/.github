@@ -6659,7 +6659,8 @@ def describe_parts(text):
 def describe_body(pr_body, text):
     """(new body, why): the pull request's description with the agent's
     rewrite (#924 C3, describe_parts) of What changes, How I tested it and
-    the checklist's `Test:` lines, and nothing else: `Closes #n`, the
+    the checklist's `Test:` lines, and nothing else: a `Behaviour:` line of
+    What changes that the rewrite leaves out (#2043), `Closes #n`, the
     criteria and their ticks, the Credits block and the rest stay as they
     are. why, and the body unchanged, when it would drop one of those or
     names a criterion the checklist does not have. Pure."""
@@ -6672,7 +6673,14 @@ def describe_body(pr_body, text):
         m = re.search(r"^## [^\n]*What changes[^\n]*\n(.*?)(?=^## |\Z)", new, re.M | re.S)
         if not m:
             return pr_body, "the description has no What changes section"
-        new = new[:m.start(1)] + "\n" + parts["what"] + "\n\n" + new[m.end(1):]
+        described = _load("openspec", "openspec.py")
+        rewritten = lambda what: pr_body[:m.start(1)] + "\n" + what + "\n\n" + pr_body[m.end(1):]  # noqa: E731
+        # #2043: a `Behaviour:` line the text leaves out is put back, unless
+        # the text has one for the same requirement.
+        kept = described.left_out(pr_body, rewritten(parts["what"]))
+        new = rewritten("\n\n".join([parts["what"], *kept]))
+        if described.left_out(pr_body, new):
+            return pr_body, "it leaves a code fence or a comment open, which hides the description's `Behaviour:` lines"
     if parts.get("tested"):
         if TESTED not in new:
             return pr_body, "the description has no How I tested it section"
@@ -18437,7 +18445,8 @@ def behaviour_refusal(repo, base, head, title, body, validator=False):
     alters (#2043), "" when it may go on: what the conventions check will
     say of the change from BASE to HEAD with the description BODY, asked
     with the same command (scripts/openspec.py `check` and, with VALIDATOR
-    and a change of openspec/, `validate`), where the repository's setting
+    and a change of openspec/, `validate`), and a `corrected` line whose
+    requirement the change leaves as it was, where the repository's setting
     is `required`. Where it is `warn`, that is printed and nothing refused.
     A check that could not run is said and refuses nothing either: the
     conventions check, which takes it for an error, decides. VALIDATOR runs
@@ -18458,6 +18467,13 @@ def behaviour_refusal(repo, base, head, title, body, validator=False):
             fh.write(body or "")
             fh.flush()
             code, said = run("check", "--base", base, "--head", head, "--title", title, "--body-file", fh.name)
+        if code != 2:
+            # What the check does not ask: a correction said and not made.
+            described = _load("openspec", "openspec.py")
+            try:
+                errors += described.uncorrected(base, head, body)
+            except (described.Unread, OSError, ValueError, subprocess.SubprocessError) as err:
+                unread = [str(err)]
         unread += said or ["no reason given"] if code == 2 else []
         for level, _, text in (line.partition("\t") for line in said if code != 2):
             {"error": errors, "warning": warnings}.get(level, []).append(text)
