@@ -319,9 +319,9 @@ def task(root, prd=PRD, head="HEAD"):
 
 def parts(out):
     """(the rules, what is between the two fences, as data)."""
-    rules, *data, after = re.split("\n`````\n", out)
-    assert len(data) == 1 and not after, out
-    return rules, data.pop()
+    pieces = re.split("\n`````\n", out)
+    assert len(pieces) == 3 and not pieces[2], out
+    return pieces[:2]
 
 
 def test_c5_the_specs_task_has_the_descriptions_the_prd_touches_and_follows_the_code(tmp_path):
