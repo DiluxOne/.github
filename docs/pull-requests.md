@@ -294,7 +294,11 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    `.github/workflows/` asks no test when the second review answers for
    that file in its place (#2093): it does not block, and it finds the
    issue asks for each widening of that file it was asked about or read
-   itself, at least one. Any other answer, or none, still asks the test. A
+   itself, at least one of them read from git by `scripts/no-widening.py`
+   (#2092). Any other answer, or none, still asks the test, and so does a
+   workflow in which git reads no widening it can name. When the product's
+   code and a workflow both change access, the first review names the
+   product's file (`review-profiles/general.md`), which keeps its test. A
    review's risk or complexity above its lane's `merge` caps asks the
    same evidence there, in any lane (`dependabot-red` among them), never
    a person's merge (#1496): a second review that does not block and the
