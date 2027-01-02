@@ -6,6 +6,7 @@ before it moves `v7` back, and passes the run over only when the log shows
 nothing else. Whatever it cannot tell apart still moves `v7` back."""
 import importlib.util
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -45,7 +46,7 @@ def watched(tmp_path, jobs, logs, every=1800):
     """The watch over O/a: JOBS, {run id: its failed jobs}, in order of their
     start, and LOGS, {job id: its log, or the error its reading raises}."""
     def log_of(argv):
-        said = logs[int(argv[-1].split("/")[-2])]
+        said = logs[int(re.search(r"/jobs/(\d+)/logs$", argv[-1]).group(1))]
         if isinstance(said, Exception):
             raise said
         return said
