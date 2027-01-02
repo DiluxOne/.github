@@ -64,7 +64,7 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **TEST** tests/workflows/test_table_waits.py::test_c2_the_decision_reads_no_clock_no_file_and_no_github
 
 ### Requirement: An answer that did not come is never taken for a no
-When a fact the step depends on is `pending` or `unknown`, is not in the file, or says something the table does not know, the step SHALL be a wait that names that fact and since when, until that wait's longest time (`policy/waits.yml`).
+When a fact the step depends on is `pending` or `unknown`, is not in the file, or says something the table does not know, the step SHALL be a wait that names that fact and since when, until that wait's longest time (`policy/waits.yml`). A merge decision that ended in a wait (`pending`, its value `wait`) did come: with nothing else before it, the step SHALL be to decide again at once, one time while the facts say the same.
 
 #### Scenario: A fact of the row did not come
 - **GIVEN** an item a row of the table answers for
@@ -76,6 +76,25 @@ When a fact the step depends on is `pending` or `unknown`, is not in the file, o
 - **WHEN** a fact is `pending` or `unknown`, whether the row declares it or not
 - **THEN** the step is the one it was, or a wait for that fact, never a third
 - **TEST** tests/workflows/test_table_waits.py::test_c2_no_answer_missing_anywhere_ever_gives_another_step
+
+#### Scenario: The merge decision ended in a wait
+- **GIVEN** a green pull request of the autopilot, its review and its verdict in, whose merge decision at its head ended in a wait for a check that has passed since
+- **WHEN** the table is asked
+- **THEN** the step is to decide again, at once; with the same answer after it, it waits the longest time of that step, and then a person is asked once
+- **TEST** tests/repro/test_issue_2113.py::test_a_green_pull_request_whose_decision_waited_for_a_passed_check_is_decided_again
+- **TEST** tests/workflows/test_table_past_longest.py::test_a_decision_that_ended_in_a_wait_is_taken_again_at_once_and_only_once
+
+#### Scenario: What the merge decision waited for is not over
+- **GIVEN** a merge decision that ended in a wait
+- **WHEN** a check still runs or failed, the review or the verdict is not in, or a round works on the pull request
+- **THEN** the step is the one for that check, review, verdict or round, whatever the decision said
+- **TEST** tests/workflows/test_table_past_longest.py::test_a_decision_that_ended_in_a_wait_comes_after_what_it_may_wait_for
+
+#### Scenario: The merge decision is not made yet
+- **WHEN** no merge decision ended at the head, it waits on another repository, or how it ended could not be read
+- **THEN** the step is a wait for it, until its longest time
+- **TEST** tests/repro/test_issue_2113.py::test_a_green_pull_request_with_no_decision_at_its_head_yet_waits
+- **TEST** tests/workflows/test_table_past_longest.py::test_a_decision_that_did_not_end_in_a_wait_is_waited_for
 
 #### Scenario: GitHub refuses a read, or its answer cannot be parsed
 - **GIVEN** an item, or the item it names (its issue, who holds the core, Dependabot's pull request), whose read fails in part or whole

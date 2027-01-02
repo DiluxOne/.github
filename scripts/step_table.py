@@ -27,7 +27,10 @@ ROWS holds the table, one list for each kind of item. The first row whose
 facts (`when`) all answer as it asks gives the step. An answer that did not
 come (`pending`, `unknown`, a fact the file lacks, a value this table does not
 know) is never taken for another: when nothing else rules the row out, the
-table stops there and waits for that fact.
+table stops there and waits for that fact. A merge decision that ended in a
+wait did come, though facts.py says `pending` of it: nothing but another
+decision changes it, so it is a `no`, decided again once the rows before its
+own are passed (#2113).
 
 What the engine tries is tried once while nothing changes: a row's step, then
 its `then`; for an answer that did not come, or a wait, RUNGS of that fact.
@@ -155,6 +158,10 @@ SAYS = {"merge_state": of_merge_state, "checks_green": of_checks, "spec": of_spe
         "dependabot": one_of("yes", ("open", "closed", "merged", "duplicate"), "now"), "named_by": one_of("yes", ("open", "merged"), "now"), "issue_accepted": of_issue,
         "failure": one_of("yes", facts_mod.CAUSES, "why"), "verdict": one_of("no", ("fixable", "old", "person"), "why"),
         "judged": one_of("no", ("range", "criteria", "second", "spec"))}
+# The one `pending` that is an answer, by its fact and its value: a merge
+# decision that ended in a wait (facts.DECISIONS). One not made yet has no
+# value, and one that waits on another repository says `elsewhere`.
+ENDED_IN_A_WAIT = ("decision", "wait")
 
 
 def answer(facts, name):
@@ -163,6 +170,8 @@ def answer(facts, name):
     fact = facts.get(name)
     fact = fact if isinstance(fact, dict) else {}
     state = fact.get("state")
+    if state == "pending" and (name, fact.get("value")) == ENDED_IN_A_WAIT:
+        state = "no"
     if state not in ("yes", "no"):
         return None
     said = SAYS[name](state, fact.get("value")) if name in SAYS else ""
@@ -311,7 +320,7 @@ ROWS = {
         row("review", "checks_green", "the review's check is red, and its verdict does not block", {**JUDGED_ALL, "checks_green": "no:review"}),
     ] + fixed("verdict", "the merge verdict refuses what a round can fix", {**DECIDED, "verdict": "no:fixable"}, "review", ("decide",)) + [
         row("decide", "verdict", "the merge verdict refuses it, and what it judged may have changed", {**DECIDED, "verdict": ("no:old", "no:person")}),
-        row("decide", "decision", "everything is green, and its merge decision asked a person or failed", {**DECIDED, "verdict": "yes", "decision": "no"}),
+        row("decide", "decision", "everything is green, and its merge decision asked a person, failed or waited", {**DECIDED, "verdict": "yes", "decision": "no"}),
         row("decide", "checks_green", "its merge decision merges it, and what the engine judged at its head is red",
             {**DECIDED, "verdict": "yes", "checks_green": "no:decision", "decision": "yes"}),
         row("enqueue", "decision", "everything is green, and its merge decision merges it",

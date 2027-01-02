@@ -755,6 +755,15 @@ bugs:
       decision: {state: "no", value: person}
     expect: {step: decide}
 
+  - number: 2113
+    says: the decision ended in a wait for a required check, which has passed since
+    item: pull request
+    facts:
+      checks_finished: {state: "yes", since: "2026-12-31T11:40:00Z"}
+      checks_green: {state: "yes", since: "2026-12-31T11:40:00Z"}
+      decision: {state: pending, value: wait}
+    expect: {step: decide}
+
   - number: 2117
     says: its red check could not be looked for on main, whose checks are more than were read, for a day
     item: pull request
