@@ -668,7 +668,7 @@ jobs:
               exit 0
             fi
             # shellcheck disable=SC2016 # backticks in the Markdown of the pull request, not commands.
-            pr_body=$(printf '## What changes\n\nA security fix for code on `%s` that no release holds yet.\n\n## Why\n\nIt was written after %s, the version in production, so the fix goes here before any release, with no patch nor advisory.\n\nCloses #%s\n\n%s' "$default" "$tag" "$num" "$sign")
+            pr_body=$(printf '## What changes\n\nA security fix for code on `%s` that no release holds yet.\n\nBehaviour: none, a fix of the code and the product does what it did\n\n## Why\n\nIt was written after %s, the version in production, so the fix goes here before any release, with no patch nor advisory.\n\nCloses #%s\n\n%s' "$default" "$tag" "$num" "$sign")
             (cd "$RUNNER_TEMP/forward" && GH_TOKEN="$BOT_TOKEN" GITHUB_REPOSITORY="$REPO" python3 "$GITHUB_WORKSPACE/.dx-central/scripts/api-commit.py" push "$branch" --onto "$onto" --force)
             pr_url=$(GH_TOKEN="$BOT_TOKEN" gh pr create --repo "$REPO" --base "$default" --head "$branch" --title "fix(security): a weakness not released yet" --body "$pr_body")
           fi
@@ -827,7 +827,7 @@ jobs:
                 && [ "${#fix[@]}" -gt 0 ] && git cherry-pick "${fix[@]}" >/dev/null); then
               onto=$(git -C "$RUNNER_TEMP/carry" rev-parse "origin/$default")
               # shellcheck disable=SC2016 # backticks in the Markdown of the pull request, not commands.
-              pr_body=$(printf '## What changes\n\nThe fix of the security patch %s, cherry-picked onto `%s` as it was released from `security/%s`.\n\n## Why\n\nThe patch was released on top of the version in production; until its fix is on `%s`, no release goes out from it, or the vulnerability would come back.\n\nCloses #%s\n\n%s' \
+              pr_body=$(printf '## What changes\n\nThe fix of the security patch %s, cherry-picked onto `%s` as it was released from `security/%s`.\n\nBehaviour: none, a fix of the code and the product does what it did\n\n## Why\n\nThe patch was released on top of the version in production; until its fix is on `%s`, no release goes out from it, or the vulnerability would come back.\n\nCloses #%s\n\n%s' \
                 "$VERSION" "$default" "$VERSION" "$default" "$num" "$sign")
               if (cd "$RUNNER_TEMP/carry" && GH_TOKEN="$BOT_TOKEN" GITHUB_REPOSITORY="$REPO" python3 "$GITHUB_WORKSPACE/.dx-central/scripts/api-commit.py" push "$branch" --onto "$onto" --force) \
                 && pr_url=$(GH_TOKEN="$BOT_TOKEN" gh pr create --repo "$REPO" --base "$default" --head "$branch" --title "fix(security): carry the security fix of $VERSION into $default" --body "$pr_body"); then

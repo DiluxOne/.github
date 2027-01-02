@@ -376,7 +376,7 @@ def test_c3_only_the_bot_s_run_writes_it_again(sync, stand_in, monkeypatch):
 
 
 FAMILY_BODY = ("## 📝 What changes\n\nThe `## Repo family` section of `AGENTS.md`: what this repository offers and what it needs, "
-               "from its own code.\n\n## 💡 Why\n\nA maintainer accepted the organisation's families.")
+               "from its own code.\n\nBehaviour: none, the section says what the code already offers and needs\n\n## 💡 Why\n\nA maintainer accepted the organisation's families.")
 
 
 def test_a_caller_s_whole_body_is_kept_as_it_was(sync, stand_in):
