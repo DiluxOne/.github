@@ -86,6 +86,10 @@ def test_a_network_failure_of_a_download_is_a_cut(cause):
     warning("Response status code does not indicate success: 429 (Too Many Requests).") + SUMMARY,
     "##[error]Connection reset by peer (404: Not Found)\n",
     "##[error]An error this file does not know\n",
+    # A try that failed and was made again, with no error that ends the set-up:
+    # what failed the job is not in the log.
+    warning("Resource temporarily unavailable (codeload.github.com:443)"),
+    warning("Resource temporarily unavailable (codeload.github.com:443)") + "2027-01-02T08:19:12.1000000Z Download action repository 'actions/cache@v4'\n",
     # The cause is only in a line that is not the runner's word on it.
     "Resource temporarily unavailable (codeload.github.com:443)\n" + SUMMARY,
 ])

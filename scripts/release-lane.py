@@ -1339,10 +1339,15 @@ def network_cut(log):
     """Whether the LOG of a job that failed in SETUP_STEP shows a network cut
     of a download and nothing else: at least one of the runner's lines that
     say why (SETUP_SAID) names a network failure (github_own_error or
-    NETWORK_ERROR, never a 4xx), and none says anything else but
-    DOWNLOAD_SUMMARY. An action that cannot be resolved, an error it does
-    not know and an empty log are not one. Pure."""
-    said = [(m.group(1) or m.group(2) or "").strip() for m in SETUP_SAID.finditer(log or "")]
+    NETWORK_ERROR, never a 4xx), none says anything else but
+    DOWNLOAD_SUMMARY, and at least one is an error: a warning alone is a try
+    that failed and was made again, not what failed the job. An action that
+    cannot be resolved, an error it does not know and an empty log are not
+    one. Pure."""
+    lines = list(SETUP_SAID.finditer(log or ""))
+    if not any(m.group(1) is not None for m in lines):
+        return False
+    said = [(m.group(1) or m.group(2) or "").strip() for m in lines]
     causes = [line for line in said if not DOWNLOAD_SUMMARY.fullmatch(line)]
     return bool(causes) and all(
         (github_own_error(line) or NETWORK_ERROR.search(line)) and not REFUSED.search(line) and not NETWORK_REFUSED.search(line)
