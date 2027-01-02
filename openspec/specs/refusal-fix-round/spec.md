@@ -39,7 +39,7 @@ When the merge decision refuses a pull request again at the same head for the sa
 - **TEST** tests/workflows/test_autopilot_finding_rounds.py::test_refusal_fix_asks_for_one_round_per_head
 
 ### Requirement: The board names the refusal whose round is over and whom it waits on
-When the merge decision refuses an autopilot's ready pull request again at the same head, for a kind of reason whose fix round there is over, the pull request's board SHALL name that refusal and SHALL wait on the maintainer. It SHALL NOT promise a round or a check of the next sweep, and SHALL NOT ask for a merge. While a fix round is left it SHALL ask for an answer in words, which starts the next round; with the rounds spent it SHALL say how to give one more. This SHALL hold too when the head's only failed checks are the engine's own verdict or ones the refusal names; any other failed check, and a round still to come, under way, lost or sent back, SHALL keep what the board says of them.
+When the merge decision refuses an autopilot's ready pull request again at the same head, for a kind of reason whose fix round there is over, the board SHALL name that refusal and SHALL wait on the maintainer, also when the head's only failed checks are the engine's verdict or ones the refusal names. It SHALL ask for an answer in words while a fix round is left, and SHALL NOT promise a round of the next sweep nor ask for a merge.
 
 #### Scenario: The refusal stands after its round
 - **GIVEN** a round asked for a refusal that ran at the head and pushed nothing
