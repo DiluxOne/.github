@@ -1,0 +1,11 @@
+{
+  "kind": "prd-seal",
+  "issue": 2117,
+  "prd_sha256": "cc7a24e52cbc1c97de51df2a9561b11051df47887286096e9bd6a476377e2e74",
+  "prd": "### Problem\n\nOn the table, a pull request with a red check would stay still for ever in such a repository, with nobody told. `DiluxOne/dilux-agentic-workflow` is the next one to move, and cannot until this is fixed.\n\n### Scope\n\n- `scripts/facts.py`: how the default branch's checks are read, and the fact `main_red`.\n- `scripts/step_table.py` and `policy/waits.yml`: the longest time of `main_red` when it could not be told.\n- `tests/table/bugs.yml`: one entry with that pull request's state.\n- The description of the behaviour in `openspec/specs/next-step/spec.md`.\n- Answered by @soydiloreto (https://github.com/DiluxOne/.github/issues/2117#issuecomment-8300083775): Done by https://github.com/DiluxOne/.github/pull/2119, which is on `main` with a test for the criteria, as the stop above lists. Nothing is left to write here, so I close the report as completed.\n\n### Out of scope\n\n- `decision-engine` of any repository.\n- Today's passes.\n- How many checks a repository has.\n\n### Acceptance criteria\n\n- C1: Given a default branch whose commit has 300 checks and a pull request with one red check that is green there, listed after the first 100, when the facts are read, then `main_red` is `no`.\n- C2: Given the same default branch with that check red there, when the facts are read, then `main_red` is `yes` and names it.\n- C3: Given a `main_red` that could not be told, when the table is asked past the default longest time, then the step is not a wait for `main_red`.\n- C4: Given a `main_red` that is `yes`, when the table is asked at any time, then the step is a wait with no longest time, as today.\n- C5: Given the repositories of #1984's C10 and C11, when their facts are read with the fake GitHub that counts, then both limits still hold.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-02T05:45:03Z",
+  "policy": "DiluxOne/.github@03eaa6a62474",
+  "how": "answer",
+  "answer": "https://github.com/DiluxOne/.github/issues/2117#issuecomment-8300083775"
+}
