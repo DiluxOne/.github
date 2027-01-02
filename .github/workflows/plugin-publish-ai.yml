@@ -154,4 +154,4 @@ jobs:
           # pull request may have left it, and it is made again from main.
           GITHUB_REPOSITORY="$CATALOG" python3 ../.dx-central/scripts/api-commit.py push "$branch" --onto "origin/$base" --force
           gh pr create --repo "$CATALOG" --head "$branch" --title "chore(catalog): $name $VERSION" \
-            --body "## 📝 What changes"$'\n\n'"$PLUGIN at $VERSION ($TAG) in every catalog file that lists it."$'\n\n'"## 💡 Why"$'\n\n'"Closes #$n. $RELEASE_URL was published.$footer"
+            --body "## 📝 What changes"$'\n\n'"$PLUGIN at $VERSION ($TAG) in every catalog file that lists it."$'\n\n'"Behaviour: none, the catalog lists a newer version of the plugin"$'\n\n'"## 💡 Why"$'\n\n'"Closes #$n. $RELEASE_URL was published.$footer"

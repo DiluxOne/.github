@@ -682,6 +682,7 @@ def apply(owner, app, app_id, repos, found_of, run=run_gh, clone_url=None, polic
         rc = 0
     else:
         body = ("## What changes\n\n" + "\n".join(f"- {d}" for d in material(did)) +
+                "\n\nBehaviour: none, the configuration of the engine, and nothing of a product" +
                 f"\n\n## Why\n\nThe configuration of the engine in {org.CENTRAL} for {owner}: the engine is called by tag and reads this repository's "
                 "configuration over its own defaults. Correct the kinds detection proposed in repos.yml, and the ways to reproduce a bug in its `repro:`, before merging.\n\n" + steps(owner, app))
         rc, out, err = run("pr", "create", "--repo", full, "--head", BRANCH, "--title", "chore: install the engine's configuration", "--body", body)

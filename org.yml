@@ -94,11 +94,10 @@ instruction-coherence: warn
 # check): `warn` lets a pull request that changes a behaviour and leaves its
 # requirement in openspec/ as it was, or whose requirements do not hold (a
 # test that is not there, a page OpenSpec's validator refuses), pass with a
-# warning that names it; `required` fails it. A repository's exception is
-# repos.yml's. It turns
-# `required` once the autopilot writes the descriptions itself, so no open
-# pull request is stopped by the release that brings the check.
-behaviour-description: warn
+# warning that names it; `required` fails it, and the autopilot's `finish
+# ready` refuses it first (#2043). A repository's exception is repos.yml's:
+# the test repository, whose fixed change describes nothing, is at `warn`.
+behaviour-description: required
 # The security gate (#956, scripts/security-gate.py, policy/security-gate.yml):
 # leaked secrets, insecure code (the OWASP Top 10 and language rules),
 # dependencies with known vulnerabilities and unsafe GitHub workflows, on

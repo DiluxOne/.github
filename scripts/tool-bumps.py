@@ -122,6 +122,7 @@ def body_of(item):
     return (f"## 📝 What changes\n\n`{item['tool']}` from {item['from']} to {item['to']} in `{PATH}`, with the SHA-512 of "
             f"{item['url']} computed when this pull request was opened. Nothing else changes: the shared workflows and every "
             "kind's `make pre-pr` install the tool from that file (`scripts/tool.sh`).\n\n"
+            "Behaviour: none, a newer release of a tool the checks run\n\n"
             f"## 💡 Why\n\nA new release of {item['tool']} enters only through a pull request that bumps it and runs every check "
             "(DiluxOne/.github#1068). A person merges it, and the next release of the engine carries it to every repository.\n\n"
             f"{AI_LINE}")

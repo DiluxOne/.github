@@ -422,6 +422,7 @@ def run_adopt_pr(number):
     # issue's alone, so a run that left it is rewritten.
     subprocess.run([sys.executable, os.path.join(HERE, "api-commit.py"), "push", branch, "--onto", "HEAD~1", "--force"], check=True, cwd=root)
     body = (f"## 📝 What changes\n\n`repos.yml` lists {name}, with the entry the Adopt issue proposes ({why}), and nothing else.\n\n"
+            "Behaviour: none, the engine does in one more repository what it does in the others\n\n"
             f"## 💡 Why\n\nA maintainer accepted adopting it; once this merges, org-adopt.yml runs `sync-repos.py adopt --repo {name}`, "
             "so the repository is in every ruleset, its security is on, its callers, `make pre-pr` and Dependabot file are kept and it is on its Project.\n\n"
             f"Closes #{number}\n\n{AI_LINE}")

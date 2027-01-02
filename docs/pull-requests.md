@@ -95,8 +95,10 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    criterion's and tests that are there, one of them touched, and an
    `openspec/` its own validator takes (#2039, #2040,
    [`scripts/openspec.py`](../scripts/openspec.py), the rule
-   [behaviour-description](../rules/behaviour-description.md); a warning
-   while org.yml `behaviour-description` is `warn`), a `docs` title that
+   [behaviour-description](../rules/behaviour-description.md); a failure
+   where org.yml `behaviour-description` is `required`, everywhere but in
+   the test repository, where it is a warning; the autopilot's `finish
+   ready` asks it first, #2043), a `docs` title that
    changes only documentation (the
    organisation's `docs-paths` and the kind's), no new public surface (a
    WordPress plugin's settings, options, REST routes, AJAX endpoints, admin
@@ -370,7 +372,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    (`autopilot.py describe`), and supersedes a Decisions line of its own
    that a later round made false (`autopilot.py supersede`, #1324: struck
    through, with a pointer to the new line), never `Closes`, the criteria,
-   their ticks or the Credits; the new body is set before the round's commits are pushed,
+   their ticks or the Credits, and a `Behaviour:` line the rewrite leaves
+   out is put back (#2043); the new body is set before the round's commits are pushed,
    and a round with no commit adds `review:full`, so the review reads the
    new description in full. In a product no pipeline run follows an edited
    description, so the hourly sweep runs the head's last one again, once

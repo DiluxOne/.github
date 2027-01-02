@@ -305,8 +305,8 @@ jobs:
           ATTRIBUTION: ${{ steps.attribution.outputs.mode }}
           # `required` fails a change of behaviour that leaves its
           # description as it was, or whose description does not hold
-          # (#2039, #2040); org.yml `behaviour-description` keeps it `warn`
-          # until the autopilot writes the descriptions.
+          # (#2039, #2040); org.yml `behaviour-description` says so, and
+          # repos.yml keeps the test repository at `warn` (#2043).
           BEHAVIOUR: ${{ steps.behaviour.outputs.mode }}
           # Each error by what it is about (#699 C3), kept below for the
           # autopilot's fix round.

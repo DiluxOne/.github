@@ -828,7 +828,8 @@ def accept_cmd(out_dir, owner, list_token, opener=None, decides=None):
     call(list_token, "PUT", f"{holder}/contents/{LIST_FILE}", put, opener=opener)
     pr = call(list_token, "POST", f"{holder}/pulls", {
         "title": "feat: the families a maintainer accepted", "head": branch, "base": default,
-        "body": f"Writes `{LIST_FILE}` from the table of #{n}, which @{who} accepted. A person merges it; nothing changes before.\n\n{AI}"},
+        "body": f"## 📝 What changes\n\nWrites `{LIST_FILE}` from the table of #{n}, which @{who} accepted. A person merges it; nothing changes before.\n\n"
+                f"Behaviour: none, the list names the families as they are\n\n{AI}"},
         opener=opener)
     call(list_token, "POST", f"{holder}/issues/{n}/comments",
          {"body": f"Accepted: #{pr['number']} writes `{LIST_FILE}` from this table. It changes when a person merges it.\n\n{AI}"},
@@ -959,7 +960,7 @@ def sections_cmd(owner, token, opener=None, change=None):
                     change({"name": repo}, branch, {"AGENTS.md": with_section(agents, section_text(repo, members, facts_by))},
                            "Declare the repository's family", SECTION_PRD, "docs/{}-repo-family",
                            "docs: declare the repository's family",
-                           "## 📝 What changes\n\nThe `## Repo family` section of `AGENTS.md`: what this repository offers and what it needs, from its own code.\n\n## 💡 Why\n\nA maintainer accepted the organisation's families.",
+                           "## 📝 What changes\n\nThe `## Repo family` section of `AGENTS.md`: what this repository offers and what it needs, from its own code.\n\nBehaviour: none, the section says what the code already offers and needs\n\n## 💡 Why\n\nA maintainer accepted the organisation's families.",
                            "docs: declare the repository's family in {}")
                     opened.append(repo)
                 sent[repo] = acc["fingerprint"]
