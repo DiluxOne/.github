@@ -86,7 +86,7 @@ READS = {
     "scripts/api-commit.py": 6,
     "scripts/app-token.sh": 1,
     "scripts/autonomy.py": 14,
-    "scripts/autopilot.py": 194,
+    "scripts/autopilot.py": 189,
     "scripts/changes.sh": 5,
     "scripts/claim.py": 22,
     "scripts/conventions.sh": 3,
