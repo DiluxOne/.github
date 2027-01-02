@@ -184,7 +184,10 @@ name: Autopilot in step with main
 # its board) and starts no fix round (#1439 C2). A missed start while the
 # autopilot runs in use fill `autopilot-capacity`'s caps waits
 # (`capacity_wait`, "Waits for capacity: <n> of <cap> autopilot runs in
-# use"), spending no try (#1439 C1, autopilot.py runs-in-use).
+# use"), spending no try (#1439 C1, autopilot.py runs-in-use). So does one
+# that had its turn on the core (`core_started`) and whose run was refused
+# for capacity: with both keys on its board the step "Start a missed one"
+# starts it once a place is free, and its turn stays on the board (#2014).
 # An open, non-draft pull request (any author's) whose head's checks all
 # finished green while GitHub still expects one, or whose last merge
 # decision failed under an engine older than the latest release, has the
@@ -1817,8 +1820,10 @@ jobs:
               continue
             fi
             # The cheap ones first: the passes above have it, or its lost
-            # start was said already (#1438 C3).
-            [ "$(jq -r '[.swept_said, .core_wait, .core_started, .rate_limited] | map(select(. != null and . != false and . != "" and . != [])) | length' <<<"$board")" = 0 ] || { beside "" "another pass has it, or its lost start was said"; continue; }
+            # start was said already (#1438 C3). `core_started` beside
+            # `capacity_wait` is a turn on the core whose run found no place
+            # (#2014): this pass's own wait, as `sweep start` reads it too.
+            [ "$(jq -r '[.swept_said, .core_wait, (if (.capacity_wait // "") == "" then .core_started else null end), .rate_limited] | map(select(. != null and . != false and . != "" and . != [])) | length' <<<"$board")" = 0 ] || { beside "" "another pass has it, or its lost start was said"; continue; }
             gh issue view "$n" --repo "$repo" --json body,labels > "$RUNNER_TEMP/issue.json" || { echo "::warning::$repo#$n could not be read."; beside "" "it could not be read"; continue; }
             labels=$(jq -c '[.labels[].name]' "$RUNNER_TEMP/issue.json")
             ! jq -e 'index("lane:release")' <<<"$labels" >/dev/null || { beside "" "a release issue: another pass starts it"; continue; }

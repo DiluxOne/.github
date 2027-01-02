@@ -746,6 +746,13 @@ bugs:
       decision: {state: pending, since: "2026-12-31T08:00:00Z"}
     expect: {step: review}
 
+  - number: 2014
+    says: it had its turn on the engine's core and its run found no place, and there is one now
+    item: issue
+    facts:
+      core: {state: "no"}
+    expect: {step: start}
+
   - number: 2075
     says: the decision asked a person for a required check pending for many criteria, in a reason cut too short to be read as a wait, and the check has passed since
     item: pull request

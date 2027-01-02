@@ -8581,11 +8581,14 @@ def sweep_start(step, board, labels=(), busy="", closed=False, drafted=False, no
     once (`swept_said`). #1439 C1: `capacity`, capacity_wait's line when
     the runs in use fill the cap: `wait` with that line instead of a start,
     which is no try (`capacity_wait` on the board: the start that waited
-    for a slot is not held back by the tries' backoff). Returns (what,
-    why): `start`, `say`, `wait` or ""."""
+    for a slot is not held back by the tries' backoff). #2014:
+    `core_started` beside `capacity_wait` is a turn on the core whose run
+    found no place, the start's own wait, so it does not hold it; alone, it
+    does. Returns (what, why): `start`, `say`, `wait` or ""."""
     step, board, labels = step or {}, board if isinstance(board, dict) else {}, list(labels or ())
     now = now or datetime.datetime.now(datetime.timezone.utc)
-    held = [k for k in SWEEP_HELD_KEYS if k not in SWEEP_OWN_KEYS and board.get(k) not in (None, False, "", [])]
+    own = SWEEP_OWN_KEYS + (("core_started",) if board.get("capacity_wait") else ())
+    held = [k for k in SWEEP_HELD_KEYS if k not in own and board.get(k) not in (None, False, "", [])]
     if held:
         return "", f"its board says `{held[0]}`: the sweep's other pass has it"
     tries = swept_tries(board)

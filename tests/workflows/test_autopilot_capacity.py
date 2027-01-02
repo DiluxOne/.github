@@ -108,6 +108,23 @@ def test_c1_third_start_waits_with_its_board_line():
     assert mod.autopilot_runs_in_use("o/a", read=bare) == 1
 
 
+def test_a_core_turn_that_found_no_place_starts_once_one_is_free():
+    # #2014: `core_started` beside `capacity_wait` is a start that waits for
+    # a place, not a wait of the core's pass.
+    mod = load()
+    line = mod.capacity_wait(2, 2, CAP)
+    both = {"core_started": "2026-12-21T11:30:00Z", "capacity_wait": line}
+    assert mod.sweep_start(start_step(), both, ["accepted"], now=NOW, capacity="")[0] == "start"
+    # No place yet: it goes on waiting, and a run of it holds it.
+    assert mod.sweep_start(start_step(), both, ["accepted"], now=NOW, capacity=line) == ("wait", line)
+    assert mod.sweep_start(start_step(), both, ["accepted"], busy="4242", now=NOW)[0] == ""
+    # The core's turn alone, or another pass's key beside both, still holds.
+    assert mod.sweep_start(start_step(), {"core_started": "2026-12-21T11:30:00Z"}, ["accepted"], now=NOW)[0] == ""
+    for key in ("core_wait", "rate_limited", "infra_rerun", "model_limited", "infra_retry"):
+        what, why = mod.sweep_start(start_step(), dict(both, **{key: 1}), ["accepted"], now=NOW)
+        assert what == "" and f"`{key}`" in why, (key, what, why)
+
+
 def test_c1_runs_in_use_reads_every_page():
     # A capped read is not taken as complete: a full page of runs, or of a
     # run's jobs, reads the next one.

@@ -198,6 +198,31 @@ def test_a_wait_on_the_core_or_the_rate_limit_is_the_sweeps_other_pass(tmp_path)
         assert not continued(ran) and not marked(log), (board, ran.stdout)
 
 
+def test_a_core_turn_refused_for_capacity_is_started_once(tmp_path):
+    # #2014: its turn on the core came (`core_started`) and its run found no
+    # place (`capacity_wait`): the wait is the start's own, so this pass
+    # starts it, and the turn stays on the board until its draft opens.
+    both = {"core_started": "2026-12-31T05:54:06Z", "capacity_wait": "Waits for capacity: 2 of 2 autopilot runs in use"}
+    ran, log = sweep(tmp_path, FAKE_BOARD=json.dumps(both))
+    assert ran.code == 0, ran.stdout + ran.stderr
+    assert continued(ran) == [["issue", "edit", "9", "--repo", "o/r", "--add-label", "autopilot:continue"]], ran.stdout
+    assert len(marked(log)) == 1 and marked(log)[0].endswith(" capacity_wait="), log
+    assert not [c for c in log if "core_started" in c], log
+
+
+def test_a_core_turn_refused_for_capacity_keeps_the_other_holds(tmp_path):
+    # #2014: any other pass's key, a lost start already said and a run in
+    # progress hold it as before.
+    both = {"core_started": "2026-12-31T05:54:06Z", "capacity_wait": "Waits for capacity: 2 of 2 autopilot runs in use"}
+    cases = ({"FAKE_BOARD": json.dumps(dict(both, core_wait=5))}, {"FAKE_BOARD": json.dumps(dict(both, rate_limited=1))},
+             {"FAKE_BOARD": json.dumps(dict(both, swept_said="2026-12-31T05:54:06Z"))},
+             {"FAKE_BOARD": json.dumps(dict(both, capacity_wait=""))}, {"FAKE_BOARD": json.dumps(both), "FAKE_RUNS": "4242\n"})
+    for i, case in enumerate(cases):
+        ran, log = sweep(tmp_path / str(i), **case)
+        assert ran.code == 0, (case, ran.stdout + ran.stderr)
+        assert not continued(ran) and not marked(log), (case, ran.stdout)
+
+
 def test_a_draft_a_person_closed_is_left(tmp_path):
     # The maintainer's answer: a closed autopilot pull request that closes
     # it, unmerged, is a person's decision, not a missed start.
