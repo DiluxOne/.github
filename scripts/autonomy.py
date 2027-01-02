@@ -292,10 +292,12 @@ def merge(org, repo, where=""):
     return out
 
 
-TOP_KEYS = {"autopilot-capacity", "split", "claims", "autopilot", "autopilot-rounds", "autopilot-queue-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
-BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr", "families-proposal")
+TOP_KEYS = {"autopilot-capacity", "split", "claims", "autopilot", "autopilot-rounds", "autopilot-queue-rounds", "autopilot-runs", "autopilot-mode", "budgets-usd", "spec-refutation", "constitution", "person-only", "person-merges", "planned-release", "security-patch", "lanes", "token-switch-minutes"}
+BUDGETS = ("autopilot-spec", "autopilot-work", "autopilot-fix", "security-fix", "review-per-pr", "families-proposal", "spec-refutation")
 CLAIMS = ("remind-days", "release-days", "cap-days", "pr-remind-days", "pr-close-days", "newcomer-claims", "contributor-claims", "open-prs")
 SPLIT = ("max-criteria", "max-modules", "retries", "extra-parts", "budget-usd")
+# #2062: how much of a Spec is checked (scripts/spec-refute.py limits).
+REFUTATION = ("enabled", "per-agent", "size", "at-most")
 # #1439: the runner pool's capacity (scripts/autopilot.py capacity_of).
 CAPACITY = ("per-repo", "org", "busy-queue", "verify-timeout-minutes")
 MODES = ("guided", "decide", "full")  # in order, the strictest first
@@ -320,6 +322,26 @@ CONSTITUTION_LANES = (CONSTITUTION_LANE,) + PERSON_LANES
 PERSON_ONLY_ALWAYS = ("policy/**", "rules/**", "review-profiles/**")
 
 
+def refutation_problem(block):
+    """What is wrong with the policy's `spec-refutation` (#2062), or "": its
+    keys, its switch, an agent's 3 things at most, the sizes in order, and for each size
+    how many things are checked, `high` never under `low`. Pure."""
+    whole = lambda v, top: isinstance(v, int) and not isinstance(v, bool) and 0 < v <= top
+    if not isinstance(block, dict) or set(block) != set(REFUTATION):
+        return f"spec-refutation: {', '.join(REFUTATION)}, each of them"
+    if not isinstance(block["enabled"], bool):
+        return "spec-refutation.enabled: true or false"
+    if not whole(block["per-agent"], 3):
+        return "spec-refutation.per-agent: a whole number from 1 to 3"
+    size, most = block["size"], block["at-most"]
+    if not isinstance(size, dict) or set(size) != {"small", "medium"} or not all(whole(v, 1000) for v in size.values()) or size["small"] >= size["medium"]:
+        return "spec-refutation.size: small and medium, whole numbers above 0, small under medium"
+    if not isinstance(most, dict) or set(most) != {"small", "medium", "large"} or not all(
+            isinstance(m, dict) and set(m) == {"low", "high"} and all(whole(v, 100) for v in m.values()) and m["low"] <= m["high"] for m in most.values()):
+        return "spec-refutation.at-most: small, medium and large, each low and high, whole numbers from 1 to 100, low never above high"
+    return ""
+
+
 def problems(policy):
     """What keeps the organisation's policy from its schema; empty when it holds."""
     out = []
@@ -342,6 +364,8 @@ def problems(policy):
     if not isinstance(cap, dict) or set(cap) - set(CAPACITY) or not all(
             isinstance(v, int) and not isinstance(v, bool) and (v > 0 or (k == "busy-queue" and v == 0)) for k, v in cap.items()):
         out.append(f"autopilot-capacity: {', '.join(CAPACITY)}, each a whole number above 0 (busy-queue may be 0)")
+    if "spec-refutation" in policy and refutation_problem(policy["spec-refutation"]):
+        out.append(refutation_problem(policy["spec-refutation"]))
     for key in ("autopilot-rounds", "autopilot-runs", "token-switch-minutes"):
         if key in policy and not (isinstance(policy[key], int) and not isinstance(policy[key], bool) and policy[key] > 0):
             out.append(f"{key}: a whole number above 0")

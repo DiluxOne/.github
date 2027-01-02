@@ -139,6 +139,30 @@ budgets-usd:
   # The model that turns a maintainer's words into edits of the proposed
   # families' table, per run (#1368): it runs only on a decider's new words.
   families-proposal: 1
+  # What a Spec says of the code, checked by agents that did not write it
+  # (#2062, `spec-refutation` below): everything the check spends on one
+  # issue, its starts together. Past it no other agent starts.
+  spec-refutation: 1
+
+# What a Spec says of today's code, checked by clean agents that only read,
+# between the Spec and the draft (#2062, scripts/spec-refute.py). It reports
+# and changes nothing of the Spec. `enabled: false`: no agent of it starts,
+# and a start is what it was without it. `per-agent`: the most things one agent is
+# given, never more than 3. `size`: the most paths under `### Spec: files` of
+# a small and of a medium Spec; one with more is large. `at-most`: how many
+# things are checked by that size, `high` for a Spec with threats or a
+# Critical issue, `low` for any other, those a threat rests on first. Never
+# read from a repository's own file, which may only lower the cap above.
+spec-refutation:
+  enabled: true
+  per-agent: 3
+  size:
+    small: 3
+    medium: 10
+  at-most:
+    small: {low: 6, high: 12}
+    medium: {low: 9, high: 18}
+    large: {low: 12, high: 24}
 
 # A large Feature split into parts (#1357, scripts/split.py): after its
 # Spec and before any code, an accepted Feature with more than

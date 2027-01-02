@@ -136,6 +136,41 @@ def test_c11_no_value_is_printed_and_the_model_gets_one_token(tmp_path):
     assert seen >= 27
 
 
+def test_2062_the_cli_stays_only_for_the_job_that_asks_for_it(tmp_path):
+    """`keep-cli` leaves the CLI and gives its path, fetched for the API key
+    alone too; without it the CLI goes with the action, as before."""
+    a = action()
+    assert a["inputs"].get("keep-cli", {}).get("default") == "false", "off unless a job asks"
+    assert a["outputs"]["cli"]["value"] == "${{ steps.choose.outputs.cli }}"
+    fetched = step_of("cli")["if"]
+    ctx = {f"inputs.token-{n}": "" for n in range(1, 11)}
+    fetch = lambda **k: bool(steps.evaluate(fetched, dict(ctx, **{"inputs.api-key": "", "inputs.keep-cli": "false", **k})))
+    assert (fetch(), fetch(**{"inputs.token-2": "t"}), fetch(**{"inputs.api-key": "k"}), fetch(**{"inputs.api-key": "k", "inputs.keep-cli": "true"}),
+            fetch(**{"inputs.keep-cli": "true"})) == (False, True, False, True, False)
+
+    def choose(name, keep, tokens, api_key=""):
+        home = tmp_path / name / "claude-cli.abc"
+        home.mkdir(parents=True)
+        cli = home / "claude"
+        cli.write_text(STUB.format(envs=tmp_path / "envs.txt"), encoding="utf-8")
+        cli.chmod(0o755)
+        env = {f"TOKEN_{i}": tokens.get(i, "") for i in range(1, 11)}
+        env.update(CLI=str(cli), API_KEY=api_key, MODEL="m", SKIP="", ACTION_PATH=str(ACTION.parent), KEEP_CLI=keep)
+        ran = steps.run(step_of("choose"), tmp_path / name, env=env, central=False)
+        assert ran.code == 0, ran.stdout + ran.stderr
+        return ran.output.get("cli", ""), cli.exists(), str(cli), ran.output
+    given, left, path, _ = choose("on", "true", {2: "sk-ant-oat-two"})
+    assert (given, left) == (path, True)
+    given, left, path, out = choose("key", "true", {}, "sk-ant-api-key")
+    assert (given, left, out["api-key"], out["token"]) == (path, True, "sk-ant-api-key", "")
+    for name, keep in (("off", "false"), ("unset", "")):
+        assert choose(name, keep, {2: "sk-ant-oat-two"})[:2] == ("", False)
+    # One job asks for it, and agent-keys.py holds what that job may have.
+    asks = [(name, job) for name, wf in workflows().items() for job, j in (wf.get("jobs") or {}).items() for s in j.get("steps") or []
+            if chooser(s) and "keep-cli" in (s.get("with") or {})]
+    assert asks == [("autopilot.yml", "refute")]
+
+
 def test_c13_only_the_chooser_names_the_tokens():
     """Every step that gives the model a token takes it from the output of a
     `.github/actions/claude-token` step that comes before it in its job; no

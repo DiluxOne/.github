@@ -367,9 +367,37 @@ files:
       org: any
       repo: lower-only
       limit: above 0 and at most 200 dollars
-      read-by: [scripts/autonomy.py, scripts/autopilot.py, scripts/review-count.py]
-      issue: "#287, #1062"
-      says: The most one agent's run may cost; review-per-pr, the most all of a pull request's reviews may cost together.
+      read-by: [scripts/autonomy.py, scripts/autopilot.py, scripts/review-count.py, scripts/spec-refute.py]
+      issue: "#287, #1062, #2062"
+      says: The most one agent's run may cost; review-per-pr, the most all of a pull request's reviews may cost together; spec-refutation, the most the check of what an issue's Spec says of the code may cost, its starts together.
+    - key: spec-refutation.enabled
+      org: any
+      repo: never
+      limit: "`true` or `false`"
+      read-by: [scripts/autonomy.py, scripts/spec-refute.py]
+      issue: "#2062"
+      says: Whether agents that did not write a Spec check what it says of the code before its draft opens.
+    - key: spec-refutation.per-agent
+      org: any
+      repo: never
+      limit: a whole number from 1 to 3
+      read-by: [scripts/autonomy.py, scripts/spec-refute.py]
+      issue: "#2062"
+      says: The most things a Spec says of the code that one agent is given to check.
+    - key: spec-refutation.size.*
+      org: any
+      repo: never
+      limit: a whole number above 0, `small` under `medium`
+      read-by: [scripts/autonomy.py, scripts/spec-refute.py]
+      issue: "#2062"
+      says: The most paths a small and a medium Spec names; one with more is large.
+    - key: spec-refutation.at-most.*.*
+      org: any
+      repo: never
+      limit: a whole number from 1 to 100, `low` never above `high`
+      read-by: [scripts/autonomy.py, scripts/spec-refute.py]
+      issue: "#2062"
+      says: How many things of a Spec are checked by its size, `high` with threats or a Critical issue.
     - key: claims.*
       org: any
       repo: lower-only
