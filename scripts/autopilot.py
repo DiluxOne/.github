@@ -1807,7 +1807,7 @@ def test_run_problem(path, head_files, changed, checks, required, decl, pr_type,
 SECOND_BLOCKS = "the second review blocks it"
 
 
-def workflow_access_answered(ask, record):
+def workflow_access_answered(ask, record, widening=None):
     """Whether the second review's RECORD at the head answers for ASK (one
     of autonomy.asks_of) in its test's place (#2093): an Access the first
     review answered `yes` on a file of .github/workflows/, whose secrets,
@@ -1815,8 +1815,12 @@ def workflow_access_answered(ask, record):
     when the record does not block, answers `yes` to at least one `Widens:
     <that file>: …` and leaves no other of that file, its own reading
     (`widens`) included, without a `yes`; compared through ask_key, as
-    engine_refusal does. Anything else, a malformed record too, is False:
-    the test is asked. Pure."""
+    engine_refusal does. WIDENING (#2092): the lines scripts/no-widening.py
+    read from git, at least one of which must be a widening of that file:
+    one only the second review names never stands for the test, nor does
+    "unknown", "could not tell …" or no line. None: git was not read here,
+    and the record alone is judged. Anything else, a malformed record too,
+    is False: the test is asked. Pure."""
     if ask.get("reason") != "Access" or not str(ask.get("why")).startswith("the review says so"):
         return False
     path = re.sub(r":\d+$", "", str(ask.get("file") or ""))
@@ -1827,6 +1831,8 @@ def workflow_access_answered(ask, record):
     asked = record.get("asked") if isinstance(record.get("asked"), dict) else {}
     own = record.get("widens") if isinstance(record.get("widens"), list) else []
     about = ask_key(f"{autonomy.ENGINE_WIDENS}{path}:")
+    if widening is not None and not any(ask_key(f"{autonomy.ENGINE_WIDENS}{str(w).strip()}").startswith(about) for w in widening):
+        return False
     answers = {}
     for k, v in asked.items():
         answers.setdefault(ask_key(k), []).append(v)
@@ -1837,7 +1843,7 @@ def workflow_access_answered(ask, record):
     return bool(here) and all(given and all(v == "yes" for v in given) for given in here)
 
 
-def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second):
+def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr_type, head_sha, second, widening=None):
     """What evidence ASKS (autonomy.asks_of) lack at the head (#1391), one
     line each, [] when every ask is met. A second review: SECOND, its record
     at the head (dx-second-review-record), present, of this head, not
@@ -1847,9 +1853,11 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
     {access: [path]}), added or changed by the pull request, and run green
     at the head by its required check; but not for an Access of the first
     review on a workflow file the second review answers for
-    (workflow_access_answered, #2093). A record with no answer
-    (second_unanswered, #1624) counts as none. Nothing written in the issue,
-    the pull request or the code counts. Pure."""
+    (workflow_access_answered, #2093) and in which git reads a widening too
+    (#2092: WIDENING, scripts/no-widening.py's lines; None: not read here).
+    A record with no answer (second_unanswered, #1624) counts as none.
+    Nothing written in the issue, the pull request or the code counts.
+    Pure."""
     if not asks:
         return []
     at = f" at {head_sha}" if head_sha else " at the head"
@@ -1874,7 +1882,7 @@ def evidence_missing(asks, body, head_files, changed, checks, required, decl, pr
         test = a.get("test")
         if not test or test in seen:
             continue
-        if workflow_access_answered(a, record):
+        if workflow_access_answered(a, record, widening):
             # #2093: before `seen`, so another file's Access or Security
             # still asks for the test.
             continue
@@ -10959,7 +10967,8 @@ def decide(policy, body, risk, complexity, blocking, description_ok, files, head
             return False, refused
     if evidence:
         missing = evidence_missing(asks, body, set(head_files), set(files), head_checks, required_checks, decl, pr_type, head_sha,
-                                   None if second_review is False else second_review)
+                                   None if second_review is False else second_review,
+                                   widening=["unknown"] if widening is None else list(widening))
         # C5: each criterion's test must fail at the base and pass at the
         # head, which "Test first" checks of a `fix` or `feat` pull request.
         # #1435: but not of the test repository's fixed change alone, whose
