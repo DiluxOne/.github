@@ -378,7 +378,8 @@ The path every change takes in a DiluxOne repository, step by step. The short ve
    new description in full. In a product no pipeline run follows an edited
    description, so the hourly sweep runs the head's last one again, once
    per review asked for (`rereview_ran` on the board, #1595; never before the latest release's
-   review reads the description live), and the
+   review reads the description live; the review's own red check does not
+   hold it, nor does code scanning's, and any other red check does, #1920), and the
    review reads the description as it is then. When no pipeline round runs for it, the merge
    decision writes the mismatch on the board (`description_mismatch_head`,
    #1318), which waits on the autopilot's round instead of a person's

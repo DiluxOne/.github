@@ -3944,6 +3944,8 @@ def mirrored_job(repo, head, run_id, job_id, read=None):
 # #1533: the review job of the pipelines, as GitHub names it in a run
 # (`review / Claude review`); its `rate-limited` job's name ends otherwise.
 REVIEW_JOB_NAME = "Claude review"
+# #1920: its check run's whole name, the caller's job first.
+REVIEW_CHECK = f"review / {REVIEW_JOB_NAME}"
 
 
 def rate_limited_job(runs, jobs_of, job):
@@ -4597,17 +4599,23 @@ def red_run_names(rollup):
     return names or None
 
 
-def scan_only_red(repo, head, names, read=None):
-    """#1745: whether every check of NAMES (the red ones at HEAD) is code
-    scanning's (code_scanning: its newest check run of that name is of
-    SCAN_APP), from one read of the head's check runs. Raises when they
-    cannot be read."""
+def reds_let_rereview(repo, head, names, read=None):
+    """Whether no check of NAMES (the red ones at HEAD) holds a review asked
+    for there: each is, by its newest check run of that name, code
+    scanning's (#1745, code_scanning) or the review's own (#1920: exactly
+    REVIEW_CHECK, of ACTIONS_APP), which stays red until that review runs.
+    From one read of the head's check runs; raises when they cannot be
+    read."""
     latest = {}
     for c in all_pages(read or gh, f"repos/{repo}/commits/{head}/check-runs?filter=latest&per_page=100", "check_runs"):
         name = str((c or {}).get("name") or "")
         if name and (name not in latest or int(c.get("id") or 0) > int(latest[name].get("id") or 0)):
             latest[name] = c
-    return bool(names) and all(n in latest and code_scanning((latest[n].get("app") or {}).get("slug")) for n in names)
+
+    def lets(name):
+        app = ((latest.get(name) or {}).get("app") or {}).get("slug")
+        return code_scanning(app) or (name == REVIEW_CHECK and app == ACTIONS_APP)
+    return bool(names) and all(lets(n) for n in names)
 
 
 def sweep_decision_rerun(repo, latest_ref):
@@ -4654,21 +4662,22 @@ def sweep_decision_rerun(repo, latest_ref):
         if not checks_done_green(rollup, but_decision=True):
             # Named, never passed over in silence (#1282).
             print(f"#{n}: nothing: checks not green: {', '.join(not_green(rollup)) or 'its checks could not be read'}")
-            # #1745 C3: only checks of code scanning red: the review asked
-            # for at its head still runs, once per ask; no decision does.
+            # #1745 C3, #1920: only checks of code scanning, or the review's
+            # own, red: the review asked for at its head still runs, once per
+            # ask; no decision does.
             reds = red_run_names(rollup)
             try:
-                only_scan = bool(reds) and scan_only_red(repo, head, reds, gh)
+                let_by = bool(reds) and reds_let_rereview(repo, head, reds, gh)
             except (RuntimeError, ValueError, TypeError, AttributeError) as err:
                 print(f"::warning::#{n}: the apps of its red checks could not be read ({str(err)[:200]}); the next sweep tries again.")
                 failed.append(n)
                 continue
-            if not only_scan:
+            if not let_by:
                 continue
             try:
                 st, intact = board_state(repo, n, "pr")
                 if intact and rereview_run(repo, node, st, latest_ref):
-                    print(f"#{n}: only code scanning is red: the review asked for at its head runs.")
+                    print(f"#{n}: only checks that do not hold a review are red: the review asked for at its head runs.")
             except (RuntimeError, ValueError, KeyError, TypeError, AttributeError) as err:
                 print(f"::warning::#{n}: the review asked for at its head could not be run ({str(err)[:200]}); the next sweep tries again.")
                 failed.append(n)
@@ -17553,6 +17562,16 @@ Clamp the value in Sum::add.
            red_run_names({"contexts": {"nodes": [{"name": "CodeQL", "status": "COMPLETED", "conclusion": "FAILURE"}, {"context": "c", "state": "PENDING"}]}}),
            red_run_names({"contexts": {"nodes": [{"name": "b", "status": "COMPLETED", "conclusion": "SUCCESS"}]}})],
           [["CodeQL"], None, None])
+    runs1920 = lambda *runs: lambda *a: json.dumps([{"total_count": len(runs), "check_runs": [
+        {"id": i, "name": n, "app": {"slug": app}} for i, (n, app) in enumerate(runs, 1)]}])
+    lets1920 = lambda *runs: reds_let_rereview("o/r", "h1", list(dict.fromkeys(n for n, _ in runs)), runs1920(*runs))
+    own, scan = (REVIEW_CHECK, ACTIONS_APP), ("CodeQL", SCAN_APP)
+    check("#1920 reds_let_rereview: the review's own red check and code scanning's, alone or together; never with another, another App's, a similar name or one not read",
+          [lets1920(own), lets1920(scan), lets1920(own, scan), lets1920((REVIEW_CHECK, "other"), own),
+           lets1920(own, ("build", ACTIONS_APP)), lets1920((REVIEW_CHECK, "other")), lets1920(own, (REVIEW_CHECK, "other")),
+           lets1920(("x / Claude review", ACTIONS_APP)), lets1920((REVIEW_JOB_NAME, ACTIONS_APP)),
+           reds_let_rereview("o/r", "h1", [REVIEW_CHECK], runs1920()), lets1920()],
+          [True, True, True, True, False, False, False, False, False, False, False])
     a1832 = lambda login, pr: {"user": {"login": login}, "body": accept_ask_text(f"{ACCEPT_ASKED}Widens: x: only an issue a person accepted", "o/r", 7, pr)}
     check("#1832 accept_asked_comment: the bot's ask that names this pull request; never another's number or a person's comment",
           [accept_asked_comment(c, 9) for c in ([a1832(BOT, 9)], [a1832("ana", 9), a1832(BOT, 90), a1832(BOT, 9)], [a1832(BOT, 90)], [a1832(BOT, 8)],
