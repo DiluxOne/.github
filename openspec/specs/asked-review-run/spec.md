@@ -7,7 +7,7 @@ When the hourly sweep (`scripts/autopilot.py sweep decision-rerun`) runs a revie
 ## Requirements
 
 ### Requirement: A review asked for runs while only checks that do not hold it are red
-The sweep SHALL run the head's last pipeline run again, once per ask, for a review asked for at that head when every check is green, or when every red check is code scanning's or the review's own, which stays red until that review runs. The review's own check SHALL be known by its exact name, `review / Claude review`, and the App that publishes it, `github-actions`. Any other red check, a check that has not ended and a commit status that is not green SHALL hold the review, and no merge decision SHALL run again on a head with a red check of these.
+The sweep SHALL run the head's last pipeline run again, once per ask, for a review asked for at that head when every check is green, or every red one is code scanning's or the review's own: exactly `review / Claude review`, published by the App `github-actions`, which stays red until that review runs. Any other check that is red or has not ended, and a commit status that is not green, SHALL hold it. No merge decision SHALL run again while the review's own check is red.
 
 #### Scenario: Only the review's own check is red
 - **GIVEN** a product's pull request with a review asked for at its head
