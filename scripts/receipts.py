@@ -583,7 +583,10 @@ def graphql_board(item, bots, read_all=None):
 # pull request's files push_branch keeps it from changing).
 # And on a pull request's board, `round_started` (#1373: when the
 # autopilot's last round on it started, so the round that waited behind it
-# knows which deciders' comments it could have read, autopilot.py pending).
+# knows which deciders' comments it could have read, autopilot.py pending),
+# and `refusal_fix_started` (#2081: what `round_started` was when a refusal of
+# G7 asked for its fix round, "" for none, so a round that pushed nothing is
+# known to have run, merge-method.py refusal_round_ran).
 # And on a pull request's board (#1377): `round_running` ({run, url, at,
 # since}: a round of the autopilot works on it, from its count to its end),
 # `lost_round` ({run, url, artifact, mode, since, count}: a round whose

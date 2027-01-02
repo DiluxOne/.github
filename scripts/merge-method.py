@@ -312,6 +312,22 @@ def merge_hold(board, now_at):
     return ""
 
 
+def refusal_round_ran(board, head, now_at):
+    """Whether the fix round G7's refusal at `head` asked for ran (#2081),
+    from the pull request's board, for a round that leaves `rounds` as it
+    was (a continue is a run): a round started since the ask
+    (`round_started` is no longer what `refusal_fix_started` kept of it),
+    none is under way or lost and not made up for (merge_hold at `now_at`),
+    and its end did not send it back for another at this head
+    (`silent_retry`). A board with no `refusal_fix_started`, asked before
+    that key was written, cannot say: False. Pure."""
+    board = board if isinstance(board, dict) else {}
+    kept, started = board.get("refusal_fix_started"), board.get("round_started")
+    if not isinstance(kept, str) or not started or started == kept:
+        return False
+    return not merge_hold(board, now_at) and not (head and board.get("silent_retry") == head)
+
+
 def now():
     return datetime.datetime.now(datetime.timezone.utc)
 
@@ -639,6 +655,18 @@ def self_test():
     check("#1377 a lost round not made up for holds, whatever its age; a dead round's hold lapses",
           (bool(merge_hold({"lost_round": {"url": "u", "count": 1}}, now())),
            merge_hold({"round_running": {"at": "2026-01-01T00:00:00Z"}}, now())), (True, ""))
+    # #2081: the round a refusal asked for ran, with no push.
+    ran = {"refusal_fix_started": "", "round_started": "2026-12-19T08:00:00Z"}
+    under = {"round_running": {"at": now().strftime("%Y-%m-%dT%H:%M:%SZ")}}
+    for what, board_, want in (("started since the ask and over", ran, True),
+                               ("started since an ask that kept an earlier round", dict(ran, refusal_fix_started="2026-12-18T08:00:00Z"), True),
+                               ("none started", {"refusal_fix_started": ""}, False),
+                               ("the last one started before the ask", dict(ran, refusal_fix_started=ran["round_started"]), False),
+                               ("under way", dict(ran, **under), False), ("lost", dict(ran, lost_round={"count": 1}), False),
+                               ("a silent end sent back at this head", dict(ran, silent_retry="abc"), False),
+                               ("a silent end sent back at an older head", dict(ran, silent_retry="old"), True),
+                               ("asked before the key was written", {"round_started": ran["round_started"]}, False), ("no board", None, False)):
+        check(f"#2081 the refusal's round, {what}", refusal_round_ran(board_, "abc", now()), want)
     # #1533: a decision the rate limit stopped writes nothing.
     import tempfile
     with tempfile.NamedTemporaryFile("w", delete=False) as f:
