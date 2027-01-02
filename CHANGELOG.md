@@ -2,6 +2,17 @@
 
 Every version of the engine (the workflows, scripts, policy and kinds other repositories call), newest first, built from git by `scripts/changelog.py`: what merged in it, by type. What a major, a minor and a patch mean for whoever calls these workflows is in [docs/versioning.md](docs/versioning.md).
 
+## [7.82.4](https://github.com/DiluxOne/.github/releases/tag/v7.82.4) · 2027-01-02
+
+### Fixes
+
+- the same secret in a workflow asks an Access test or not, by one w… ([#2132](https://github.com/DiluxOne/.github/pull/2132))
+- no fix round reads the answer to its stop: the bot has no role name ([#2129](https://github.com/DiluxOne/.github/pull/2129))
+
+### Maintenance
+
+- release v7.82.3 ([#2133](https://github.com/DiluxOne/.github/pull/2133))
+
 ## [7.82.3](https://github.com/DiluxOne/.github/releases/tag/v7.82.3) · 2027-01-02
 
 ### Fixes
