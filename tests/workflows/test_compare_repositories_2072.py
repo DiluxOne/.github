@@ -35,6 +35,6 @@ def test_c2_each_of_the_two_compares(name):
     assert engine(name) == "compare"
 
 
-def test_c2_every_other_repository_is_at_today():
+def test_c3_every_other_repository_is_at_today():
     assert OTHERS, "repos.yml names no other repository"
     assert {n: engine(n) for n in OTHERS} == dict.fromkeys(OTHERS, "today")
