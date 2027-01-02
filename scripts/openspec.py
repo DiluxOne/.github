@@ -35,7 +35,12 @@ name as that file has it, to the end of the line:
         TEST line in every scenario, whose file is at the head and has the
         test's name, and one of its tests touched by the change, unless a
         line `Behaviour: corrected "<requirement>", <what the code does>`
-        names it. At most 20 findings are printed, the rest counted
+        names it. And a requirement, or a scenario of one that stays, that
+        the merge base has and HEAD has no longer is an error that names it,
+        whatever files changed, unless a line `Behaviour: removed
+        "<requirement or scenario>", <why>` does; a requirement's line
+        answers for its scenarios (#2042). At most 20 findings are printed,
+        the rest counted
   openspec.py validate --head REF
         whether OpenSpec's own validator, 2.4.1 as scripts/openspec/ pins it,
         takes the description at REF with --strict: its openspec/ files, read
@@ -57,7 +62,9 @@ repository is imported or run. scripts/conventions.sh runs `check`, and
 `validate` when openspec/ changed, so the conventions check and the local
 review give the same answer; the rule is
 rules/behaviour-description.md. `parse` and `behaviour_lines` are the
-readers every other script goes through.
+readers every other script goes through, and `merge` puts two versions of a
+description together by requirement and scenario, for the merge of main into
+a branch (scripts/autopilot.py merge-main, #2042).
 """
 import functools
 import json
@@ -180,6 +187,136 @@ def parse(text):
 def whole(requirement):
     """A requirement's words, its scenarios' too, however they are wrapped."""
     return " ".join(" ".join([requirement["text"], *(s["text"] for s in requirement["scenarios"])]).split())
+
+
+# --- two versions of a description into one --------------------------------------
+
+def split(text):
+    """The blocks TEXT is made of, in order, by the headings `parse` reads:
+    [{key, name, text, end, scenarios}]. A requirement is one, with its
+    scenarios as blocks of their own; so is every other heading of level 1
+    to 3, with what is under it, and what comes before the first heading.
+    The texts put together are TEXT, and `end` is true of the last one. Pure."""
+    out, requirement, part, titled = [], None, None, False
+    lines = re.findall(r"[^\n]*\n|[^\n]+", text)
+    for line, (bare, outside) in zip(lines, unfenced(text)):
+        level, title = heading(bare) if outside else (0, "")
+        kind = {3: "Requirement", 4: "Scenario"}.get(level, "")
+        name = " ".join(named(title, kind).split()) if kind else ""
+        if level > 4 or (level == 4 and not (name and requirement)):
+            level = 0
+        if level or part is None:
+            # The first title is the title, whatever it says: two are never kept.
+            key = (kind, name) if name else (level, title if level != 1 or titled else "")
+            titled = titled or level == 1
+            part = {"key": key, "name": name or title or "the text before the first heading", "lines": [], "end": False, "scenarios": []}
+            if level == 4:
+                requirement["scenarios"].append(part)
+            else:
+                out.append(part)
+                requirement = part if name else None
+        part["lines"].append(line)
+    for block in out:
+        for one in [block, *block["scenarios"]]:
+            one["text"] = "".join(one.pop("lines"))
+    if part:
+        part["end"] = True
+    return out
+
+
+def shape(blocks):
+    """What BLOCKS say, to compare: trailing blank lines and line endings
+    set aside."""
+    return [(b["key"], b["text"].replace("\r\n", "\n").rstrip(), shape(b["scenarios"])) for b in blocks]
+
+
+def by_key(blocks):
+    out = {}
+    for block in blocks:
+        out.setdefault(block["key"], []).append(block)
+    return out
+
+
+def both(base, ours, theirs, conflicts):
+    """One block OURS and THEIRS have, BASE being [] or its one before."""
+    def said(block):
+        return shape([{**block, "scenarios": []}])
+    mine, main, was = said(ours), said(theirs), said(base[0]) if base else None
+    text = ours if main == was != mine else theirs
+    if mine not in (main, was) and main != was:
+        conflicts.append(theirs["name"])
+    return {**theirs, "text": text["text"], "end": text["end"],
+            "scenarios": merged(base[0]["scenarios"] if base else [], ours["scenarios"], theirs["scenarios"], conflicts)}
+
+
+def merged(base, ours, theirs, conflicts):
+    """The blocks of one level, three versions into one; the names of those
+    nothing settles are added to CONFLICTS, and THEIRS is what stays."""
+    was, mine, main = by_key(base), by_key(ours), by_key(theirs)
+    kept, added, after, asked = [], {}, None, set()
+    for block in theirs:
+        b, o, t = (version.get(block["key"], []) for version in (was, mine, main))
+        once = max(len(b), len(o), len(t)) == 1
+        if once and o:
+            kept.append(both(b, o[0], block, conflicts))
+        elif once and b and shape(b) == shape(t):
+            continue  # ours took it out, theirs left it alone
+        else:
+            # Only theirs has it; or a name is there twice, and nothing says
+            # which is which: settled only where theirs is the answer.
+            if block["key"] not in asked and shape(o) not in (shape(t), shape(b)):
+                conflicts.append(block["name"])
+            asked.add(block["key"])
+            kept.append(block)
+    here = {block["key"] for block in kept}
+    for block in ours:
+        b, o = was.get(block["key"], []), mine[block["key"]]
+        if block["key"] in here:
+            after = block["key"]
+        elif not b and len(o) == 1:
+            added.setdefault(after, []).append(block)
+        elif block["key"] not in asked:
+            asked.add(block["key"])
+            if shape(b) != shape(o):
+                conflicts.append(block["name"])
+    # Theirs is the order; what only ours has goes after the block it follows
+    # there, a section after the requirements theirs adds at that place too.
+    out, waiting = added.pop(None, []), []
+    for block, following in zip(kept, [*kept[1:], None]):
+        out.append(block)
+        waiting += added.pop(block["key"], [])
+        held = following and following["key"][0] == "Requirement" and following["key"] not in mine
+        sections = (n for n, one in enumerate(waiting) if isinstance(one["key"][0], int))
+        cut = next(sections, len(waiting)) if held else len(waiting)
+        if cut:
+            out += waiting[:cut]
+            waiting = waiting[cut:]
+    return out
+
+
+def merge(base, ours, theirs):
+    """(text, conflicts) of three versions of one description, BASE "" when
+    both sides created it: OURS and THEIRS into one by requirement and
+    scenario, never by line, one heading each (#2042). What one side alone
+    changed, added or took out is settled. What both changed differently, or
+    one took out and the other changed, is not: `conflicts` has its name, once,
+    and the text what THEIRS has. So is a name that is twice in one version,
+    unless THEIRS answers it, and any other text (`## Purpose`), by its
+    heading. `conflicts` is [] when it is resolved whole. Pure."""
+    whose = theirs if theirs.strip() else ours
+    eol = "\r\n" if whose.partition("\n")[0].endswith("\r") else "\n"
+    was, mine, main, conflicts = split(base), split(ours.replace("\r\n", "\n").replace("\n", eol)), split(theirs), []
+    blocks = merged(was, mine, main, conflicts)
+    # The last block of its version has no blank line after it.
+    out = [piece["text"].rstrip() + 2 * eol if piece["end"] else piece["text"] for block in blocks for piece in [block, *block["scenarios"]]]
+    if out:
+        out[-1] = out[-1].rstrip() + whose[len(whose.rstrip()):]
+    text = "".join(out)
+    if shape(split(text)) != shape(blocks):
+        # A code fence one side never closed takes in what would follow it.
+        known = shape(was + main)
+        return theirs, list(dict.fromkeys(conflicts + [b["name"] for b in mine if shape([b])[0] not in known]))
+    return text, list(dict.fromkeys(conflicts))
 
 
 # --- the lines of the pull request's description ---------------------------------
@@ -517,11 +654,11 @@ def absent(test, read_head):
     return "that file has no such text at the head" if text else "that file is not at the head, or is empty"
 
 
-def corrected(name, lines):
+def corrected(name, lines, kind="corrected"):
     """Whether one of LINES (behaviour_lines) says the requirement NAME was
-    corrected; a name with quotes of its own too."""
+    corrected, or what KIND says of it; a name with quotes of its own too."""
     start = f'"{" ".join(name.split())}",'
-    said = [f'"{line["name"]}", {line["why"]}' for line in lines if line["kind"] == "corrected"]
+    said = [f'"{line["name"]}", {line["why"]}' for line in lines if line["kind"] == kind]
     return any(text.startswith(start) and text[len(start):].strip() for text in said)
 
 
@@ -557,6 +694,34 @@ def held(written, changed, body, read_base, read_head):
     return out
 
 
+def dropped(before, after, body):
+    """The errors, in order, of what BEFORE describes and AFTER does not
+    (#2042): a requirement in no description any more, and a scenario gone
+    from one that stays, unless it moved to another; each once, by name,
+    and none a `removed` line of the description BODY names. The line of a
+    requirement answers for its scenarios. Pure."""
+    def held_by(requirements):
+        found = {}
+        for r in requirements:
+            found.setdefault(" ".join(r["name"].split()), {}).update({" ".join(s["name"].split()): r["path"] for s in r["scenarios"]})
+        return found
+    was, now, lines, out = held_by(before), held_by(after), behaviour_lines(body), []
+    moved = {scenario for name, held in now.items() for scenario in held if scenario not in was.get(name, {})}
+    asks = (f"restore it or, if this change takes it out, write `Behaviour: removed \"<requirement or scenario>\", <why>` {WHERE} "
+            "(rules/behaviour-description.md).")
+    for r in {" ".join(r["name"].split()): r for r in before}.values():
+        name, where = " ".join(r["name"].split()), f"\"{clean(r['name'])}\" ({clean(r['path'])})"
+        if corrected(name, lines, "removed"):
+            continue
+        if name not in now:
+            out.append(f"The requirement {where} is in no description any more: {asks}")
+            continue
+        for scenario, path in was[name].items():
+            if scenario not in now[name] and scenario not in moved and not corrected(scenario, lines, "removed"):
+                out.append(f"The scenario \"{clean(scenario)}\" of the requirement \"{clean(name)}\" ({clean(path)}) is there no longer: {asks}")
+    return out
+
+
 def few(found):
     """FOUND, [(level, text)], held to FINDINGS lines, the rest counted."""
     left = found[FINDINGS:]
@@ -568,7 +733,16 @@ def judge(changed, asked, before, after, body, read_base, read_head, docs=""):
     """The findings, [(level, text)], of a change to the paths CHANGED,
     those ASKED about behaviour, that finds the requirements BEFORE and
     leaves AFTER, with the description BODY; or why nothing is asked, [("",
-    text)]. DOCS (as_docs) ends every error. Pure but for the two readers."""
+    text)]. What the description lost (dropped) is asked for whatever files
+    changed, beside what the change left as it was (left_behind). Pure but
+    for the two readers."""
+    lost = [("error", text) for text in dropped(before, after, body)]
+    return lost + [f for f in left_behind(changed, asked, before, after, body, read_base, read_head, docs) if f[0] or not lost]
+
+
+def left_behind(changed, asked, before, after, body, read_base, read_head, docs):
+    """What `judge` says of the behaviour the change alters and its
+    description does not. DOCS (as_docs) ends every error."""
     if not asked:
         return [("", "Nothing is asked of openspec/: no behaviour comes from the files this change touches (policy/behaviour.yml).")]
     same, gone, written = compared(before, after)
@@ -817,6 +991,33 @@ def self_test():
     item = {"id": "a", "type": "spec", "valid": False, "issues": []}
     ok("reported: not valid with no reason, and an id that is no text", [reported(1, json.dumps({"items": [item | more]}), "", ["openspec/specs/a/spec.md"], "/x") for more in ({}, {"id": ["b"]})],
        [["openspec/specs/a/spec.md: file: it is not valid, with no reason given"], ["openspec/specs/['b']/spec.md: file: it is not valid, with no reason given"]])
+    gone = [was | {"name": "It was"}, was]
+    ok("dropped: by its name, or the line of its requirement", [len(dropped(gone, after, f"## What changes\n\n{line}\n")) for after, line in
+                                                                (([was], ""), ([was], 'Behaviour: removed "It was", x'), ([was], 'Behaviour: removed "It", x'),
+                                                                 ([], ""), ([was | {"scenarios": []}] * 2, 'Behaviour: removed "It was", x'),
+                                                                 ([was | {"scenarios": []}, gone[0]], 'Behaviour: removed "A thing", x'))],
+       [1, 0, 1, 2, 1, 0])
+
+    two, other = one.replace("A thing", "Two"), one.replace("It SHALL.", "It MUST.")
+    ok("split: the texts put together are the text, fences and endings too",
+       ["".join(p["text"] for b in split(t) for p in [b, *b["scenarios"]]) == t for t in
+        ("", "\n", "x", "x\n# a\n" + one, one.replace("\n", "\r\n"), one + "```\n" + two, "#### Scenario: x\n" + one + "##### y\x0cz\n#### z")], [True] * 7)
+    ok("merge: the same three times is itself", [merge(t, t, t) for t in ("", "\n", one, one.rstrip(), one + one, one.replace("\n", "\r\n"))],
+       [(t, []) for t in ("", "\n", one, one.rstrip(), one + one, one.replace("\n", "\r\n"))])
+    ok("merge: a file with no line at its end is no wall between two requirements", merge(one.rstrip(), one + "\n" + two, one.rstrip()), ((one + "\n" + two).rstrip(), []))
+    ok("merge: a heading inside a fence is text", merge(one, one + "\n```\n" + two + "```\n", other), (other + "\n```\n" + two + "```\n", []))
+    ok("merge: a fence never closed hides nothing: theirs, and the name", merge(one, one + "\n" + two, one + "```\n"), (one + "```\n", ["Two"]))
+    ok("merge: line endings set aside, theirs kept", [merge(one, other.replace("\n", "\r\n"), one), merge(one.replace("\n", "\r\n"), other, one.replace("\n", "\r\n"))],
+       [(other, []), (other.replace("\n", "\r\n"), [])])
+    ok("merge: a name twice in one version is never a guess", [merge(one, one + "\n" + other, one), merge(one, one, one + other), merge("", two + two, one)],
+       [(one, ["A thing"]), (one + other, []), (one, ["Two"])])
+    ok("merge: taken out by one, left alone by the other", [merge(one + two, one, one + two), merge(one + two, one + two, one)], [(one, [])] * 2)
+    ok("merge: taken out by one, changed by the other", [merge(one + two, two, other + two), merge(one + two, other + two, two)], [(other + two, ["A thing"]), (two, ["A thing"])])
+    ok("merge: a requirement counts with its scenarios", merge(one + two, two, one.replace("Now", "Later") + two)[1], ["A thing"])
+    ok("merge: both gave it another title, and never two", merge("# a\n" + one, "# b\n" + one, "# c\n" + one), ("# c\n" + one, ["c"]))
+    ok("merge: a section goes after the requirements theirs adds there", merge(one, one + "\n## Notes\nx\n", one + "\n" + two), (one + "\n" + two + "\n## Notes\nx\n", []))
+    ok("merge: each scenario in its own requirement, where it was added",
+       merge(one + two, one + "#### Scenario: Ours\no\n" + two, one + "#### Scenario: Theirs\nt\n" + two)[0], one + "#### Scenario: Ours\no\n#### Scenario: Theirs\nt\n" + two)
     lists = lists_of(policy.load_yaml(os.path.join(CENTRAL, "policy", "behaviour.yml")))
     ok("is_behaviour: a path in no list is", [is_behaviour(p, lists, False) for p in ("src/a.py", "Makefile", "a/tests/x.py", "tests/x.py", "docs/a.md", ".github/workflows/a.yml")],
        [True, True, False, False, False, False])

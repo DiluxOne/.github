@@ -13633,16 +13633,20 @@ def rounds_spent(max_rounds, checks=False, more=True, drops=0):
 def conflict_note(conflicts, default, work=False):
     """#556: the paragraph a fix round on a pull request that conflicts
     with main gets, before any other fix; with `work`, the one a work run
-    gets when main conflicts with its branch (#561), before any criterion."""
+    gets when main conflicts with its branch (#561), before any criterion.
+    Both say what to do with a description of openspec/specs/ (#2042)."""
     if not conflicts:
         return ""
+    described = (f" For a file of `openspec/specs/`, take the text from `{IO_DIR}/merged/<its path>` when it is there, in place of git's: it is merged "
+                 f"by requirement and scenario. Keep every requirement and scenario main has, and work into main's text only the branch's own change to "
+                 f"the ones both changed, which `{IO_DIR}/conflicts.json` names (`names`).")
     if work:
         return f"""
 
-Main does not merge cleanly into the branch: before any criterion, merge `origin/{default}` into it (`git merge origin/{default}`), resolve the conflicts so that both sides keep working, and commit the merge with nothing in it but those resolutions (the push refuses a merge that changes any other file), then run the repository's checks and go on with the criteria left."""
+Main does not merge cleanly into the branch: before any criterion, merge `origin/{default}` into it (`git merge origin/{default}`), resolve the conflicts so that both sides keep working, and commit the merge with nothing in it but those resolutions (the push refuses a merge that changes any other file), then run the repository's checks and go on with the criteria left.{described}"""
     return f"""
 
-Main does not merge cleanly into the branch: before any other fix, merge `origin/{default}` into it (`git merge origin/{default}`), resolve the conflicts so that both sides keep working, and commit the merge with nothing in it but those resolutions (the push refuses a merge that changes any other file; fix anything else in commits of its own after it), then run the repository's checks. Without a blocking review, `{IO_DIR}/review.md` may hold no points: that is fine, the merge is the round's work."""
+Main does not merge cleanly into the branch: before any other fix, merge `origin/{default}` into it (`git merge origin/{default}`), resolve the conflicts so that both sides keep working, and commit the merge with nothing in it but those resolutions (the push refuses a merge that changes any other file; fix anything else in commits of its own after it), then run the repository's checks. Without a blocking review, `{IO_DIR}/review.md` may hold no points: that is fine, the merge is the round's work.{described}"""
 
 
 def resolve_hunks(text):
@@ -13727,17 +13731,73 @@ def facts_recheck(ref, cwd=None):
         print(f"::warning::{IO_DIR}/{FACTS_UNVERIFIED} could not be written ({type(err).__name__}).", file=sys.stderr)
 
 
+def merge_description(path, cwd=None):
+    """#2042: the description PATH (openspec/specs/<capability>/spec.md),
+    which a merge left in conflict in the checkout CWD, merged from the three
+    versions of git's index by requirement and scenario, never by line:
+    (text, the names of what both sides changed differently), as
+    scripts/openspec.py `merge` gives it. None when it cannot be: a side has
+    no regular file there (a deletion, a link), or it cannot be read; the
+    agent gets it whole. It never fails the round."""
+    def g(*args):
+        return subprocess.run(["git", "--literal-pathspecs", *args], cwd=cwd, capture_output=True, check=True).stdout
+
+    try:
+        described = _load("openspec", "openspec.py")
+        stages = {}
+        for entry in g("ls-files", "-u", "-z", "--", path).decode("utf-8", "surrogateescape").split("\0"):
+            if entry:
+                mode, blob, stage = entry.partition("\t")[0].split()
+                stages[stage] = (mode, blob)
+        if not {"2", "3"} <= set(stages) or not all(mode.startswith("100") for mode, _ in stages.values()):
+            return None
+        texts = [g("cat-file", "blob", stages[n][1]) if n in stages else b"" for n in "123"]
+        if max(map(len, texts)) > described.MAX_SPEC:
+            return None
+        text, names = described.merge(*(t.decode("utf-8") for t in texts))
+    except Exception as err:  # noqa: BLE001  whatever broke, the agent resolves it, as it does any file
+        print(f"::warning::A description of openspec/specs/ could not be merged by requirement ({type(err).__name__}): it is left to the agent.", file=sys.stderr)
+        return None
+    # A merge of main before this one may have left its own markers.
+    return None if re.search(r"^<<<<<<< ", text, re.M) else (text, names)
+
+
+def keep_merged(texts, cwd=None):
+    """#2042: the descriptions TEXTS ({path: text}) of an aborted merge in
+    IO_DIR's merged/<path>, which conflict_note names, in place of an older
+    merge's. It never fails the round, and says on stderr what it could not
+    do."""
+    folder = os.path.join(cwd or ".", IO_DIR, "merged")
+    try:
+        # A link there is taken away, never followed.
+        if os.path.islink(folder):
+            os.unlink(folder)
+        elif os.path.exists(folder):
+            shutil.rmtree(folder)
+        for path, text in texts.items():
+            os.makedirs(os.path.dirname(os.path.join(folder, path)), exist_ok=True)
+            with open(os.path.join(folder, path), "w", encoding="utf-8", newline="") as fh:
+                fh.write(text)
+    except OSError as err:
+        print(f"::warning::The merged descriptions of {IO_DIR}/merged/ could not be written ({type(err).__name__}).", file=sys.stderr)
+
+
 def merge_main(default, dry_run=False, cwd=None, assisted=None):
     """Merge `origin/<default>` into the checkout (#1292 C1): conflicted
-    hunks where both sides only added lines keep both (resolve_hunks).
-    Nothing left: the merge is committed (`Merge origin/<default>`, the
-    Assisted-by trailer) and it returns (0, []). Left: the merge is aborted
-    and it returns (1, [{path, hunks}]); a file with no hunk markers (a
-    binary, a deletion against a change) has no hunks. `dry_run` never
-    commits. A merge that cannot start returns (2, []). The Spec's facts are
-    checked again at what it merges, whatever the merge leaves (#1883,
-    facts_recheck), but in a `dry_run`: none of that changes what it
-    returns."""
+    hunks where both sides only added lines keep both (resolve_hunks), and a
+    description, openspec/specs/<capability>/spec.md, is merged by requirement
+    and scenario, never by line (#2042, merge_description). Nothing left:
+    the merge is committed (`Merge origin/<default>`, the Assisted-by
+    trailer) and it returns (0, []). Left: the merge is aborted and it
+    returns (1, [{path, hunks}]); a file with no hunk markers (a
+    binary, a deletion against a change) has no hunks, and a description has
+    `names` too, the requirements and scenarios both sides changed
+    differently; each description it merged, whole or with main's text for
+    those, is then in IO_DIR's merged/<path>, for the agent, who merges again.
+    `dry_run` never commits, nor writes one. A merge that cannot start
+    returns (2, []). The Spec's facts are checked again at what it merges,
+    whatever the merge leaves (#1883, facts_recheck), but in a `dry_run`:
+    none of that changes what it returns."""
     ref = f"origin/{default}"
 
     def g(*args):
@@ -13749,11 +13809,12 @@ def merge_main(default, dry_run=False, cwd=None, assisted=None):
         return 0, []
     if not dry_run:
         facts_recheck(ref, cwd)
+        keep_merged({}, cwd)
     g("-c", "merge.conflictStyle=diff3", "merge", "--no-commit", "--no-ff", ref)
     if g("rev-parse", "-q", "--verify", "MERGE_HEAD").returncode:
         # It did not start (a dirty tree, a file it would overwrite).
         return 2, []
-    left = []
+    left, merged = [], {}
     paths = [p for p in g("diff", "--name-only", "--diff-filter=U", "-z").stdout.split("\0") if p]
     for path in paths:
         full = os.path.join(cwd or ".", path)
@@ -13764,10 +13825,17 @@ def merge_main(default, dry_run=False, cwd=None, assisted=None):
             left.append({"path": path, "hunks": []})
             continue
         new, hunks = resolve_hunks(text)
+        if re.fullmatch(r"openspec/specs/[^/]+/spec\.md", path):
+            got = merge_description(path, cwd)
+            if got:
+                merged[path] = new = got[0]
+            if not got or got[1]:
+                left.append({"path": path, "hunks": hunks, **({"names": got[1]} if got else {})})
+                continue
         # Left: a hunk it does not resolve, a marker it could not read (it
         # never commits one), or no marker at all (a deletion against a
         # change).
-        if hunks or new == text or re.search(r"^<<<<<<< ", new, re.M):
+        elif hunks or new == text or re.search(r"^<<<<<<< ", new, re.M):
             left.append({"path": path, "hunks": hunks})
             continue
         if not dry_run:
@@ -13776,6 +13844,8 @@ def merge_main(default, dry_run=False, cwd=None, assisted=None):
             g("add", "--", path)
     if left or dry_run:
         g("merge", "--abort")
+        if not dry_run:
+            keep_merged(merged, cwd)
         return (1 if left else 0), left
     done = g("commit", "-q", "--no-verify", "-m", f"Merge {ref}", "-m", assisted or ASSISTED)
     if done.returncode:
@@ -13809,10 +13879,11 @@ def line_range(r):
 
 def conflict_stop_body(conflicts, run_url="", default="main"):
     """The stop of a round that left main's conflict (#1292 C2): each file
-    in a code span and each hunk by its line ranges (never its text), within
-    CONFLICT_FILES files, CONFLICT_HUNKS hunks a file and CONFLICT_CHARS,
-    through stop_body, so `needs-human` and the board behave as for any
-    stop. No list read: GitHub's page of the pull request names the files.
+    in a code span and each hunk by its line ranges (never its text), the
+    requirements and scenarios of a description (`names`, #2042) in code
+    spans, within CONFLICT_FILES files, CONFLICT_HUNKS hunks or names a file
+    and CONFLICT_CHARS, through stop_body, so `needs-human` and the board
+    behave as for any stop. No list read: GitHub's page of the pull request names the files.
     Its one action is an answer in words, which the next round follows
     (#1308): never a merge, a rebase or a resolution on the autopilot's
     branch by a person. Pure but for stop_body's log line."""
@@ -13820,7 +13891,11 @@ def conflict_stop_body(conflicts, run_url="", default="main"):
     out, size = [], 0
     for f in files[:CONFLICT_FILES]:
         hunks = [h for h in f.get("hunks") or [] if isinstance(h, dict)]
-        if not hunks:
+        names = f["names"] if isinstance(f.get("names"), list) else []
+        if names:
+            more = f" and {len(names) - CONFLICT_HUNKS} more" if len(names) > CONFLICT_HUNKS else ""
+            line = f"- {code_span(f['path'])}: changed differently on both sides, {', '.join(code_span(n) for n in names[:CONFLICT_HUNKS])}{more}"
+        elif not hunks:
             line = f"- {code_span(f['path'])}: the whole file (no line-level hunk: a binary file, or a deletion against a change)"
         else:
             shown = "; ".join(f"lines {line_range(h.get('ours'))} on the branch, {line_range(h.get('theirs'))} on {code_span(default, 100)}"
@@ -13838,7 +13913,7 @@ def conflict_stop_body(conflicts, run_url="", default="main"):
     why = (f"Main does not merge cleanly into the branch, and the round left these conflicts unresolved, "
            f"where both sides changed the same lines:\n\n{listed}")
     return stop_body(why, f"::error::{ref} does not merge into the branch: {len(files)} file(s) left in conflict",
-                     "Say here, in words, how each listed hunk should end (which side it keeps, or how both keep working): "
+                     "Say here, in words, how each listed conflict should end (which side it keeps, or how both keep working): "
                      "the next round reads that answer and makes the merge from it.", run_url)
 
 
@@ -23881,8 +23956,9 @@ def main(argv):
         return 0
     if argv[:1] == ["merge-main"]:
         # #1292 C1: `merge-main <default> [--dry-run]`, in the checkout:
-        # main merged first, both sides kept where both only added lines.
-        # Exit 0 merged (or nothing to merge); 1 with the files and hunks
+        # main merged first, both sides kept where both only added lines, a
+        # description of openspec/specs/ by requirement (#2042). Exit 0
+        # merged (or nothing to merge); 1 with the files, hunks and names
         # left, as JSON on stdout, the merge aborted; 2 when it could not
         # start.
         args = [a for a in argv[1:] if a != "--dry-run"]
