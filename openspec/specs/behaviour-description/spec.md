@@ -127,7 +127,7 @@ When a requirement of the merge base is in no description at the head, or a scen
 - **TEST** tests/workflows/test_openspec_check.py::test_removed_what_a_merge_of_main_dropped_is_named
 
 ### Requirement: A merge of main keeps what both sides described
-When the autopilot merges main into a branch and git leaves a description, `openspec/specs/<capability>/spec.md`, in conflict, it SHALL merge it by requirement and scenario, never by line: what one side alone added, changed or took out is kept, and no requirement is there twice. Only what both sides changed differently, or one took out and the other changed, SHALL be left to the agent, named, with main's text for it and everything else merged saved in `.dx-io/merged/`. Any other file is merged as it was.
+When the autopilot merges main into a branch and git leaves `openspec/specs/<capability>/spec.md` in conflict, it SHALL merge it by requirement and scenario, never by line: what one side alone added, changed or took out is kept, once. What both changed differently, or one took out and the other changed, SHALL be left to the agent, named, with main's text for it; the merged text is saved in `.dx-io/merged/`. Any other file merges as before.
 
 #### Scenario: Two pull requests touch the same description
 - **GIVEN** a pull request that added to a description and is merged
