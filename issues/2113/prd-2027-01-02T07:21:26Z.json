@@ -1,0 +1,11 @@
+{
+  "kind": "prd-seal",
+  "issue": 2113,
+  "prd_sha256": "4a357580ab752db83840f88f40d780a236fba5d3d646a5e69f99e7a032234035",
+  "prd": "### Problem\n\nIn many pull requests the tests end after the review, so each one of those pays up to three hours before it merges, where it was less than one. It is a step back for the first repository moved to the table, and holds the move of the others.\n\n### Scope\n\n- `scripts/step_table.py`, and `scripts/facts.py` if the fact needs to tell the two cases apart.\n- `tests/table/bugs.yml`: one entry with the state of that pull request and the step `decide`.\n- The description of the behaviour in `openspec/specs/next-step/spec.md`.\n- Answered by @soydiloreto (https://github.com/DiluxOne/.github/issues/2113#issuecomment-8301664516): Done by https://github.com/DiluxOne/.github/pull/2125, which is on `main` with tests, as the stop above lists. Nothing is left to write here, so I close the report as completed. It is not in a release yet.\n\n### Out of scope\n\n- `decision-engine` of any repository.\n- The longest times of `policy/waits.yml`.\n- Today's passes.\n\n### Acceptance criteria\n\n- C1: Given a green pull request whose merge decision at its head ended in a wait for a required check that has passed since, when the table is asked, then the step is `decide`, with no wait.\n- C2: Given the same pull request while that check has not ended, when the table is asked, then the step is a wait.\n- C3: Given a green pull request with no merge decision at its head yet, when the table is asked before the longest time of `decision`, then the step is a wait, as today.\n- C4: Given the pull request of C1 whose decision was taken again and ended in the same wait with the same facts, when the table is asked again, then the step is not `decide` again at once: the count of tries of the key `steps` holds.\n\n### Criticality\n\nNormal\n\n### Repositories\n\n_No response_",
+  "accepted_by": "soydiloreto",
+  "at": "2027-01-02T07:21:26Z",
+  "policy": "DiluxOne/.github@1ef1020681af",
+  "how": "answer",
+  "answer": "https://github.com/DiluxOne/.github/issues/2113#issuecomment-8301664516"
+}
