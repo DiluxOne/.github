@@ -64,7 +64,7 @@ What is to be done next for an issue or a pull request is one answer, read from 
 - **TEST** tests/workflows/test_table_waits.py::test_c2_the_decision_reads_no_clock_no_file_and_no_github
 
 ### Requirement: An answer that did not come is never taken for a no
-When a fact the step depends on is `pending` or `unknown`, is not in the file, or says something the table does not know, the step SHALL be a wait that names that fact and since when, until that wait's longest time (`policy/waits.yml`). A merge decision that ended in a wait (`pending`, with the value `wait`) did come, and only another decision changes it: once nothing before the decision holds the pull request, the step SHALL be to decide again, at once and one time while the head and the facts say the same.
+When a fact the step depends on is `pending` or `unknown`, is not in the file, or says something the table does not know, the step SHALL be a wait that names that fact and since when, until that wait's longest time (`policy/waits.yml`). A merge decision that ended in a wait (`pending`, its value `wait`) did come: with nothing else before it, the step SHALL be to decide again at once, one time while the facts say the same.
 
 #### Scenario: A fact of the row did not come
 - **GIVEN** an item a row of the table answers for
