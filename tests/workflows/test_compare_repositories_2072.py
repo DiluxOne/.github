@@ -31,7 +31,7 @@ def test_c1_the_table_decides_in_diluxone_fm():
 
 
 @pytest.mark.parametrize("name", COMPARE)
-def test_c1_each_of_the_three_compares(name):
+def test_c2_each_of_the_two_compares(name):
     assert engine(name) == "compare"
 
 
