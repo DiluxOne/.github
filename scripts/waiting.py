@@ -73,6 +73,15 @@ What blocks a pull request, read from GitHub, the first that applies:
                        the autopilot's round that corrects it  the autopilot
                        its rounds are spent, or the same
                        description after that round            the maintainer
+  its refusal          the autopilot's own, ready: the merge
+                       decision refuses it again at its head
+                       for a kind of reason whose fix round
+                       there is over (#2080, standing_refusal):
+                       the text names the refusal and asks for
+                       an answer in words, never for a merge;
+                       ahead of a failed check when the red
+                       ones are only the engine's verdict or
+                       ones the refusal names                  the maintainer
   the required         the hourly sweep could not start the
   workflow did not     required workflow at its head (#1500,
   start at its head    `required_unstarted_head`: its run ended
@@ -420,6 +429,11 @@ OWN_SAME = "its own check fails the same way after its round"
 # autopilot's round that corrects it; the same description after that round
 # (`description_fix_text` at `description_fix_head`), on a person.
 DESCRIPTION_SAME = "its description still does not match after its round"
+# #2080: one the merge decision still refuses at its head once the fix round
+# it asked for there is over (standing_refusal): a comment of someone who
+# decides starts a round while one is left (autopilot.py hint_of, #1127).
+REFUSED_STILL = "still refused after its fix round"
+REFUSED_SPENT = "still refused after its fix round, with its rounds spent"
 # #1377: a ready one a round of the autopilot works on (`round_running` on
 # its board, merge-method.py merge_hold), or whose lost round is being made up
 # (`lost_round`, count 1), waits on the autopilot, ahead of its checks and of
@@ -615,6 +629,90 @@ def check_wait(board, head):
     return [str(n) for n in names if isinstance(n, str) and n] if isinstance(names, list) else []
 
 
+def refusal_line(why):
+    """A refusal's reason as data on one line: no backtick, 300 characters
+    at most. Pure."""
+    return " ".join(str(why or "").replace("`", "'").split())[:300]
+
+
+def refusal_kind(board, why):
+    """The kind of the refusal WHY (autopilot.py fixable_refusal, the one
+    definition), "" when no round fixes it. A reason the board cut (it ends
+    in "…", merge-method.py person) is of the kind asked when the reason
+    kept at the ask (`refusal_fix_why`) starts with it. Pure."""
+    if not _AUTOPILOT:
+        _AUTOPILOT.append(_module("autopilot", "autopilot.py"))
+    kind = _AUTOPILOT[0].fixable_refusal(why)
+    if kind or not str(why).endswith("…"):
+        return kind
+    cut, kept = (" ".join(str(t or "").replace("`", "'").split()) for t in (str(why)[:-1], board.get("refusal_fix_why")))
+    return str(board.get("refusal_fix_kind") or "") if cut and kept.startswith(cut) else ""
+
+
+def refusal_over(board, head, verdict=False, red=()):
+    """#2080: why the merge decision still refuses the pull request at HEAD
+    once the fix round it asked for there is over, on one line; "" when it
+    does not, or a round is still to come, under way, lost or sent back.
+    From its board: the ask is of this head (`refusal_fix_head`), its round
+    ran (`rounds` grew since, or merge-method.py refusal_round_ran), and the
+    reason is of a kind asked there (`refusal_fix_kinds`): the engine's
+    verdict's (`verdict_refused_why`) when VERDICT says that check is red,
+    else the decision's (`person_merges`). It must name each other RED check
+    of the head (a job `<check> (…)` is that check's): one it does not name
+    is the sweep's, as before. Pure but for the clock."""
+    if not head or board.get("refusal_fix_head") != head or not isinstance(board.get("refusal_fix_rounds"), int):
+        return ""
+    mm = _merge_method()
+    if mm.merge_hold(board, now_()) or board.get("silent_retry") == head:
+        return ""
+    if rounds_spent((), board) <= board["refusal_fix_rounds"] and not mm.refusal_round_ran(board, head, now_()):
+        return ""
+    kinds = board.get("refusal_fix_kinds")
+    kinds = [k for k in (kinds if isinstance(kinds, list) else [board.get("refusal_fix_kind")]) if k]
+    for key in (("verdict_refused_why", "verdict_refused_head") if verdict else None, ("person_merges", "person_merges_head")):
+        why = str(board.get(key[0]) or "") if key and board.get(key[1]) == head else ""
+        named = re.findall(r"[`']([^`']+)[`']", why)
+        if why and refusal_kind(board, why) in kinds and all(any(r == n or r.startswith(f"{n} (") for n in named) for r in red):
+            return refusal_line(why)
+    return ""
+
+
+def standing_refusal(pr, board, head):
+    """refusal_over for the pull request PR as read: "" but for the
+    autopilot's own, ready for review, and for a head whose failed checks
+    were not all read. Pure but for org.yml and the clock."""
+    if "autopilot" not in names(pr.get("labels")) or ((pr.get("author") or {}).get("login") or "") not in BOT_LOGINS or pr.get("isDraft"):
+        return ""
+    commits = (pr.get("commits") or {}).get("nodes") or []
+    rollup = ((commits[-1] if commits else {}).get("commit") or {}).get("statusCheckRollup") or {}
+    counted, other = uncounted_red(rollup)
+    failed = failed_checks(rollup)
+    if checks_state(rollup) in ("FAILURE", "ERROR") and (not failed or ((rollup.get("contexts") or {}).get("pageInfo") or {}).get("hasNextPage")):
+        return ""
+    return refusal_over(board, head, verdict=len(failed) > len(counted) + len(other), red=counted + other)
+
+
+def refusal_wait(pr, board, head, rounds=None):
+    """(what blocks it, on whom it waits) for a pull request whose refusal
+    stands after its round (standing_refusal), or None: the maintainer, or
+    the autopilot's round once one is asked for again (`autopilot:continue`
+    on an issue it closes, which an answer adds)."""
+    if not standing_refusal(pr, board, head):
+        return None
+    if any("autopilot:continue" in names(i.get("labels")) for i in (pr.get("closingIssuesReferences") or {}).get("nodes") or []):
+        return FIX_ROUND, AUTOPILOT
+    spent = rounds_spent(names(pr.get("labels")), board) >= (rounds_cap() if rounds is None else rounds)
+    return (REFUSED_SPENT if spent else REFUSED_STILL), MAINTAINER
+
+
+def refused_wait(board, head):
+    """The board's `waits` for a pull request the engine's verdict still
+    refuses at HEAD after its round, with rounds left (autopilot.py
+    verdict_ask_apply), worded as waits_of does; None when none stands."""
+    why = refusal_over(board, head, verdict=True)
+    return {"role": MAINTAINER, "what": f"{action(REFUSED_STILL)}: {why}"} if why else None
+
+
 def blocker_of(pr, rounds=None, deciders=None):
     """(what blocks it, on whom it waits) for one pull request; `rounds`,
     autopilot-rounds (policy/autonomy.yml when None); `deciders`, whose
@@ -690,6 +788,11 @@ def blocker_of(pr, rounds=None, deciders=None):
         # rounds are left. A draft's checks are its own run's work.
         if pr.get("isDraft"):
             return "the autopilot's work", AUTOPILOT
+        # #2080: red only for what the merge decision still refuses after
+        # its round: no sweep runs the verdict again nor fixes a gate here.
+        refused = refusal_wait(pr, board, head, rounds)
+        if refused:
+            return refused
         repo = (pr.get("repository") or {}).get("nameWithOwner") or None
         if not any(fix_check(n, repo) for n in failed_checks(rollup)):
             # #1745: a check of code scanning whose alerts stayed after its
@@ -736,6 +839,10 @@ def blocker_of(pr, rounds=None, deciders=None):
     # does not match the code: the autopilot's round corrects it, under the
     # rounds' cap; the same description after it, a person.
     if description_waits(pr, board, head):
+        # #2080: refused again for it after the round G7 asked for, with or
+        # without a push: no other round is asked.
+        if (refusal_wait(pr, board, head, rounds) or ("", ""))[1] == MAINTAINER:
+            return DESCRIPTION_SAME, MAINTAINER
         done = rounds_spent(labels, board)
         fix_rounds = board.get("description_fix_rounds")
         if ("body" in pr and board.get("description_fix_head") == head and board.get("description_fix_text") == body_text(pr.get("body"))
@@ -786,6 +893,11 @@ def blocker_of(pr, rounds=None, deciders=None):
     # GitHub may still expect a check: the maintainer's merge, and why.
     person = str(board.get("person_merges") or "")
     if person and head and board.get("person_merges_head") == head:
+        # #2080: refused again after its round: an answer in words, which
+        # starts another, never a merge.
+        refused = refusal_wait(pr, board, head, rounds)
+        if refused:
+            return refused
         return f"a person's merge: {person}", MAINTAINER
     if state in ("PENDING", "EXPECTED"):
         # #1392 C9: "checks running" only while one is queued or in
@@ -973,6 +1085,10 @@ ACTIONS = {
     "its required checks have not run": "find why its required checks did not start (a workflow that does not trigger on it, or one cancelled before its jobs)",
     OWN_SAME: "its own check fails the same way after the autopilot's round: read it and decide (take it over, or close it)",
     DESCRIPTION_SAME: "the review still finds its description does not match the code after the autopilot's round: correct it, or take it over",
+    # #2080: what to do first, then the refusal: the board's row and the
+    # mention keep 200 characters, and waits_of adds the reason.
+    REFUSED_STILL: f"answer in words here (its next round starts from it), take it over or close it: {REFUSED_STILL}",
+    REFUSED_SPENT: f"take it over, close it, or give it one more round with `/autopilot more <hint>` on the issue: {REFUSED_STILL}",
     "a draft": "finish the draft and mark it ready",
     "a person's merge": "review it and merge it",
     "the claimed work": "open the pull request for the claimed issue",
@@ -1025,7 +1141,9 @@ def step_of(item, what):
     added, or a pull request's head commit; a new one is a new step."""
     if is_pr(item):
         commits = (item.get("commits") or {}).get("nodes") or []
-        return f"{what}@{((commits[-1] if commits else {}).get('commit') or {}).get('oid') or ''}"
+        # #2080: each round that ends in vain at a head is a new step.
+        ran = f"@{board_of(item)[0].get('round_started') or ''}" if what in (REFUSED_STILL, REFUSED_SPENT) else ""
+        return f"{what}@{((commits[-1] if commits else {}).get('commit') or {}).get('oid') or ''}{ran}"
     when = board_of(item)[0].get("asked") if what == "its question" else None
     if isinstance(when, str) and when:
         # #802: when the question was asked, on the board.
@@ -1093,7 +1211,14 @@ def waits_of(item, maintainers):
         if unknown and head and board.get("main_red_unknown_head") == head:
             out["what"] += f"; it could not compare the failed `make pre-pr` with main ({unknown})"
     if is_pr(item):
-        for note in (queue_rounds_note(item, what), verdict_refused_note(item), passed_second_note(item), reran_runs_note(item), too_old_note(item),
+        refused = ""
+        if what in (REFUSED_STILL, REFUSED_SPENT):
+            commits = (item.get("commits") or {}).get("nodes") or []
+            refused = standing_refusal(item, board_of(item)[0], ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or "")
+            out["what"] += f": {refused}"
+        verdict = verdict_refused_note(item)
+        for note in (queue_rounds_note(item, what), "" if refused and verdict.endswith(f": {refused}") else verdict,
+                     g7_refused_note(item) if what == "needs-human" and not verdict else "", passed_second_note(item), reran_runs_note(item), too_old_note(item),
                      optional_red_note(item)):
             if note:
                 out["what"] += f"; {note}"
@@ -1126,6 +1251,21 @@ def verdict_refused_note(item):
     if not head or board.get("verdict_refused_head") != head or not why:
         return ""
     return f"`Merge verdict` refused it at this head: {why}"
+
+
+def g7_refused_note(item):
+    """#2080: what the merge decision (G7) refused at the head its own stop
+    is for (`stop_kind` g7 at `stop_head`), in the words kept when it asked
+    that refusal's round there (`refusal_fix_why`, of the kind
+    `stop_refusal` names), as data on one line; "" otherwise. Pure."""
+    board = board_of(item)[0]
+    commits = (item.get("commits") or {}).get("nodes") or []
+    head = ((commits[-1] if commits else {}).get("commit") or {}).get("oid") or ""
+    why = refusal_line(board.get("refusal_fix_why"))
+    if (not head or not why or board.get("stop_kind") != "g7" or board.get("stop_head") != head
+            or board.get("refusal_fix_head") != head or board.get("stop_refusal") != board.get("refusal_fix_kind")):
+        return ""
+    return f"the merge decision refused it at this head: {why}"
 
 
 def optional_red_note(item):
@@ -1857,6 +1997,13 @@ def self_test():
             ready = {"number": 1, "isDraft": False, "author": own["author"], "labels": own["labels"], "body": "",
                      "commits": {"nodes": [{"commit": {"oid": own_head, "statusCheckRollup": {"state": "SUCCESS"}}}]}}
             check(f"#1345 C3 G7's finding, {sorted(keys)}, rounds {keys['rounds']}: {want[0]}", blocker(ready, rounds=3), want)
+        # #2080: refused again after a round that pushed nothing: the refusal, on the maintainer, never a merge.
+        keys = {"refusal_fix_head": own_head, "refusal_fix_kind": "criteria", "refusal_fix_kinds": ["criteria"], "refusal_fix_rounds": 1, "rounds": 1, "refusal_fix_started": "",
+                "round_started": "2026-12-19T08:00:00Z", "person_merges": "the review does not find C5 met (G6)", "person_merges_head": own_head}
+        globals()["board_of"] = lambda item, read_all=None, k=keys: (dict(k), True)
+        check("#2080 a refusal that stands after its round", (blocker(ready, rounds=3), waits_of(ready, boss)["what"]),
+              ((REFUSED_STILL, MAINTAINER), f"{action(REFUSED_STILL)}: the review does not find C5 met (G6)"))
+        check("#2080 at the rounds cap", blocker(ready, rounds=1), (REFUSED_SPENT, MAINTAINER))
     finally:
         globals()["board_of"] = real_board
     # #1267: a merge the auto-merge could not turn on at this head waits on
