@@ -212,6 +212,47 @@ def test_a_main_red_that_could_not_be_told_is_waited_for_only_so_long():
     assert mod.decide(facts, {k: v for k, v in longest().items() if k != "unread"}, {}, NOW)["step"] == "wait"
 
 
+def test_a_decision_that_ended_in_a_wait_is_taken_again_at_once_and_only_once():
+    """#2113: what it waited for is over once the rows before its own are
+    passed, and only another decision changes it."""
+    mod, minutes = table(), limit("decision", tried=True)[0]
+    waited = {"decision": {"state": "pending", "value": "wait"}}
+    facts = item(mod, PULL, waited)
+    got = mod.decide(facts, longest(), {}, NOW)
+    assert got["step"] == "decide" and "waited" in got["reason"], got
+    # A wait the board wrote a minute ago, as the table gave before, holds nothing.
+    assert mod.decide(facts, longest(), written(mod, facts, "wait", NOW), NOW)["step"] == "decide"
+    # Taken, with the same answer: its time, then a person, once.
+    for ago, want in ((0, "wait"), (minutes - 1, "wait"), (minutes, "ask")):
+        got = mod.decide(facts, longest(), written(mod, facts, "decide", NOW - datetime.timedelta(minutes=ago)), NOW)
+        assert (got["step"], got["fact"]) == (want, "decision"), (ago, got)
+    got = mod.decide(facts, longest(), written(mod, facts, "ask", LONG_AGO), NOW)
+    assert got["step"] == "wait" and "a person was asked" in got["reason"], got
+
+
+@pytest.mark.parametrize("state,value", [("pending", None), ("pending", "elsewhere"), ("pending", ["wait"]), ("unknown", "wait")], ids=str)
+def test_a_decision_that_did_not_end_in_a_wait_is_waited_for(state, value):
+    """Not made yet, made to wait on another repository, or not read: no
+    answer that a decision ended with here."""
+    mod, minutes = table(), limit("decision")[0]
+    for ago, want in ((0, "wait"), (minutes - 1, "wait"), (minutes, "decide")):
+        facts = item(mod, PULL, {"decision": {"state": state, "value": value, "since": stamp(NOW - datetime.timedelta(minutes=ago))}})
+        got = mod.decide(facts, longest(), {}, NOW)
+        assert (got["step"], got["fact"]) == (want, "decision" if want == "wait" else None), (ago, got)
+
+
+@pytest.mark.parametrize("name,now,step,why", [
+    ("checks_finished", fact("pending", ["unit"]), "wait", None), ("required_started", fact("pending", ["pipeline"]), "wait", None),
+    ("review", fact("pending"), "wait", None), ("verdict", fact("pending"), "wait", None), ("round_running", fact("yes", "https://x/actions/runs/1"), "wait", None),
+    ("checks_green", fact("no", ["unit"]), "round", "checks")])
+def test_a_decision_that_ended_in_a_wait_comes_after_what_it_may_wait_for(name, now, step, why):
+    """A check that still runs, or a round, is waited for by its own name, and
+    a red check is for a round: none of them is decided over."""
+    mod = table()
+    got = mod.decide({**item(mod, PULL, {"decision": {"state": "pending", "value": "wait"}}), name: now}, longest(), {}, NOW)
+    assert (got["step"], got["why"], got["fact"]) == (step, why, name if step == "wait" else None), got
+
+
 @pytest.mark.parametrize("name", ["model_limited", "rate_limited"])
 @pytest.mark.parametrize("job,step", [("review", "review"), ("decision", "decide"), ("fix", "start"), (None, "start")])
 def test_c9_a_limit_counts_from_its_reset_and_runs_the_job_it_stopped(name, job, step):
